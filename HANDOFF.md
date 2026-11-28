@@ -1,6 +1,23 @@
 # Handoff
 
-**Written:** 2026-11-28 night, by Claude Code. **State:** **v105 LIVE** (`42891ef`, check 204/204, after-publish ALL GOOD).
+**Written:** 2026-11-29, by Claude Code. **State:** **v106 LIVE** (`034dadc`, check 207/207, after-publish ALL GOOD).
+
+## v106 (2026-11-29): more zoom, Settings in fold-open parts
+- Owner: "for next update- increase zoom level in pdfs , make available dropdown so that settings tab can be not so long
+  like for signed in devices". Owner said "okay" to the check + release.
+- Zoom: `MAX_S` 6 -> 20 (editor-consts.js). editor.js `maxScale()` = min(20, 3e7 / world length), never below 6: a very
+  long notebook at high zoom would place far pages past the browser's ~33 million px limit. Sharpness comes from the
+  existing region drawing (only the visible part at full resolution). Check: ctrl+wheel all the way in = 20x.
+- Settings (sync.js openSettings): helper `sec(key, title, openFirst, ...kids)` = `<details class="set-sec">`; open/closed
+  per part remembered in localStorage `inkleaf.setOpen`. Order: account card, Live sync (open at first), Signed-in
+  devices (n) and Allowed users (n) (hidden when not available), Annotated PDFs in Google Drive (header note: "x of y up
+  to date" / "working…" / "n left out" / "off"), Storage and limits (storage + Drive link + Cloudflare meter; note
+  "Google Drive not linked"), Handwriting search, This device, Backup file, Automatic backups. CSS `.set-sec` in app.css.
+  Check: only Live sync open at first, opening a part makes the page longer, and it stays open next time.
+- **No screenshots shown:** the owner was watching a full-screen video during the demo grab (4 pictures caught the video;
+  deleted). The demo script (pretend sync service with 4 devices, a PDF with 2.5 pt print) was in the session scratchpad.
+  Next time ask the owner to have Chrome on screen first.
+- Owner should see it on each device: reload (the Reload toast), Settings, and pinch in on a PDF.
 
 ## v105 (2026-11-28): this device's meters and Drive progress bars
 - Owner asked: "can we integrate its own data meter, speed meter, ram usage in pc/phone/ipad, ... google drive files
