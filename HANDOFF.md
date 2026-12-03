@@ -1,7 +1,7 @@
 # Handoff
 
-**Written:** 2026-12-03, by Claude Code. **State:** **v107 committed locally, NOT pushed** (check 229/229 "ready to
-publish"); v106 is live. Waiting for the owner's OK to publish (then run `tests/after-publish.cmd`).
+**Written:** 2026-12-03, by Claude Code. **State:** **v107 LIVE** (`0c09ed0`, check 229/229, after-publish ALL GOOD;
+live server answers POST /drive-pass and /meter). Owner said "yes publish it".
 
 ## v107 (2026-12-03): sync speed + Google Drive as the backup sync route
 - Owner asked for the two agreed ideas (Drive as backup route, live-sharing switch). On the switch the owner said the
