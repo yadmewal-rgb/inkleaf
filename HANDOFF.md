@@ -1,8 +1,10 @@
 # Handoff
 
-**Written:** 2026-12-03 (evening), by Claude Code. **State:** **v110 committed locally, NOT pushed, NOT yet checked in
-the browser** (code + server checks 73/73). v109 + meter fix (ab6849e) are live. Next: ask the owner, run `tests/check.cmd`
-(12 new browser checks may need tuning), then publish + `tests/after-publish.cmd`.
+**Written:** 2026-12-03 (evening), by Claude Code. **State:** **v110 committed locally (d75da61), NOT pushed.** Full
+browser check `tests/check.cmd` PASSED 244/244 "ready to publish" (2026-12-03 18:16, pictures in
+tests/shots/2026-12-03_18-16-50). v109 + meter fix (ab6849e) are live. Claude Code's push was blocked by its own
+permission check; the owner may review v110 in Antigravity first. Next: owner's OK -> `git push origin main` ->
+`tests/after-publish.cmd` (must say ALL GOOD).
 
 ## v110 (2026-12-03): fixes from a code review the owner pasted (another agent's, no files changed by it)
 Every claim was checked against the code first. Real and fixed:
