@@ -1,10 +1,8 @@
 # Handoff
 
-**Written:** 2026-12-03 (night), by Claude Code. **State:** **vB11 (= v111) committed locally, NOT pushed; v110 is live.**
-Full check passed 256/256 twice in a row on the vB11 code; then one check was made to look again like real use
-(below), and the final full run was stopped because the check tab was out of sight 10 minutes (the owner was using
-the PC). Next: ask the owner for 4 minutes of Chrome, run `tests/check.cmd`, and push only when the owner says "push"
-(then `tests/after-publish.cmd`).
+**Written:** 2026-12-03 (night), by Claude Code. **State:** **vB11 (= v111) LIVE (612679d, check 256/256 "ready to
+publish", after-publish ALL GOOD).** Pushed after the owner said "push". Next: wait for the owner (first real
+"Tap for Drive" / mixed choices on real devices; iPad feedback; timer in split screen still to look at).
 
 ## vB11 (2026-12-03): new version names, mixed sync choices, one-tap Drive pass
 - Owner: "reduce version number by 100, v111 can be written as vB11, v200 can be as C00": hundreds as a letter
