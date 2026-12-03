@@ -140,17 +140,18 @@ const METER_ASK = {
   rows: ['durableObjectsPeriodicGroups', 'date_geq', 'Date', ['rowsRead', 'rowsWritten']],
   requests: ['workersInvocationsAdaptive', 'datetime_geq', 'Time', ['requests']]
 };
-let meterMemo = null; // { t, p }: the last answer (or the one on its way), shared by every caller for 5 minutes
+// { t, r }: the last FINISHED answer, shared by every caller for 5 minutes. Never a promise: Cloudflare does not let a
+// request wait for a promise made by another request, and when that one ended early (the app was closed) every /meter
+// for the next 5 minutes failed with "This promise was created by a request that has since ended" (2026-12-03).
+let meterMemo = null;
 
 // Today's use of the free limits, as Cloudflare itself counts it (its analytics run a few minutes behind).
 // Never a guess: a figure Cloudflare did not give is null, with the reason in `problems`.
 async function meter(env) {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT) return { ok: false, why: 'no-key', limits: FREE };
-  if (meterMemo && Date.now() - meterMemo.t < 300e3) return meterMemo.p;
-  const memo = { t: Date.now(), p: readMeter(env) };
-  meterMemo = memo;
-  const r = await memo.p;
-  if (!r.ok) memo.t = Date.now() - 240e3; // a failed answer is asked again after 1 minute, not 5
+  if (meterMemo && Date.now() - meterMemo.t < 300e3) return meterMemo.r;
+  const r = await readMeter(env);
+  meterMemo = { t: r.ok ? Date.now() : Date.now() - 240e3, r }; // a failed answer is asked again after 1 minute, not 5
   return r;
 }
 
