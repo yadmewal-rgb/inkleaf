@@ -1373,7 +1373,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
         onclick: () => syncNow(true)
       },
         h('span', { class: 'side-sync-dot' }),
-        h('span', null, curSync.state === 'syncing' ? 'Syncing...' : curSync.state === 'signin' ? 'Sign in' : 'Synced')
+        h('span', null, curSync.state === 'syncing' ? 'Syncing...' : curSync.state === 'signin' ? 'Sign in' : curSync.state === 'paused' ? 'Paused' : 'Synced')
       ),
       h('div', { class: 'row', style: 'gap: 2px; flex-shrink: 0;' },
         h('button', {
@@ -1954,15 +1954,15 @@ export async function mountLibrary(root, folderId, opts = {}) {
 
   function showSync(s) {
     syncBtn.classList.toggle('spin', s.state === 'syncing');
-    syncBtn.classList.toggle('warn', s.state === 'error' || s.state === 'signin');
+    syncBtn.classList.toggle('warn', s.state === 'error' || s.state === 'signin' || s.state === 'paused');
     syncBtn.title = s.text;
     const footStatus = sidebar.querySelector('.side-sync-status');
     if (footStatus) {
       footStatus.classList.toggle('spin', s.state === 'syncing');
-      footStatus.classList.toggle('warn', s.state === 'error' || s.state === 'signin');
+      footStatus.classList.toggle('warn', s.state === 'error' || s.state === 'signin' || s.state === 'paused');
       footStatus.title = s.text;
       const lbl = footStatus.querySelector('span:last-child');
-      if (lbl) lbl.textContent = s.state === 'syncing' ? 'Syncing...' : s.state === 'signin' ? 'Sign in' : 'Synced';
+      if (lbl) lbl.textContent = s.state === 'syncing' ? 'Syncing...' : s.state === 'signin' ? 'Sign in' : s.state === 'paused' ? 'Paused' : 'Synced';
     }
     const so = sidebar.querySelector('.side-signout-btn');
     if (so) so.hidden = !isSignedIn();

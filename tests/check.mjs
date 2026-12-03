@@ -174,6 +174,8 @@ export default { async fetch(req, env) {
   const r = await env.USER.get(env.USER.idFromName(sub)).newSession(email, 'test', null, sub);
   return Response.json({ token: sub + '.' + r.secret, email });
 } };`;
+// The same, with a Google refresh token kept for the person (?rt=).
+const ENTRY_RT = ENTRY.replace("newSession(email, 'test', null, sub)", "newSession(email, 'test', u.searchParams.get('rt'), sub)");
 let mf = null, API = '';
 console.log('\n2. Sync server');
 if (want('server') || want('devices')) await tstep('', 'the server starts', async () => {
@@ -219,6 +221,41 @@ await tstep('server', 'limits meter', async () => {
   ok('a figure Cloudflare did not give stays "not known"', m1.used.requests === null && /unknown field/.test(m1.problems.requests || ''), m1);
   ok('it asks Cloudflare with the key, for this account and today', asks.length === 2 && asks.every(a => a.host === 'api.cloudflare.com' && a.key === 'Bearer k1' && a.b.variables.a === 'acc1' && String(a.b.variables.d).startsWith(day)), asks.map(a => a.b.variables));
   ok('everyone together asks Cloudflare at most every 5 minutes', asks.length === 2 && m2.at === m1.at, `${asks.length} questions`);
+});
+// v107: the sealed Drive pass. A device keeps it, so it gets a Google Drive pass from POST /drive-pass, which needs
+// no database: it still works when Cloudflare's rows for the day are used up (sync then goes through Google Drive).
+// Here a pretend Google answers (refresh token "rt-good" works, "rt-gone" was withdrawn).
+await tstep('server', 'drive pass', async () => {
+  const entry = ENTRY_RT;
+  const google = async req => {
+    const b = new URLSearchParams(await req.text());
+    if (new URL(req.url).host !== 'oauth2.googleapis.com') return new Response('no', { status: 404 });
+    return b.get('refresh_token') === 'rt-good' ? Response.json({ access_token: 'at-' + b.get('client_secret'), expires_in: 3600 }) : Response.json({ error: 'invalid_grant' }, { status: 400 });
+  };
+  const make = secret => new Miniflare({
+    modules: [{ type: 'ESModule', path: 'entry.mjs', contents: entry }, { type: 'ESModule', path: 'worker.js', contents: read('server/worker.js') }],
+    compatibilityDate: '2025-09-01', durableObjects: { USER: { className: 'User', useSQLite: true } },
+    bindings: { ALLOWED: 'owner@test.local', GOOGLE_SECRET: secret }, outboundService: google
+  });
+  const a = make('s1'), fresh2 = make('s1'), other = make('s2');
+  const post = (mf, seal) => mf.dispatchFetch('http://x/drive-pass', { method: 'POST', body: JSON.stringify({ seal }) });
+  const who = await (await a.dispatchFetch('http://x/test-auth?sub=12345&email=owner@test.local&rt=rt-good')).json();
+  const gt = await (await a.dispatchFetch('http://x/google-token', { headers: { Authorization: 'Bearer ' + who.token } })).json();
+  const seal = gt.seal || '';
+  const p1 = await post(a, seal), j1 = await p1.json().catch(() => ({}));
+  ok('the Drive pass comes with a sealed pass, and the sealed pass gives a Drive pass', gt.access_token === 'at-s1' && !!seal && p1.status === 200 && j1.access_token === 'at-s1' && j1.exp > Date.now(), { gt, j1 });
+  let plain = '';
+  try { plain = Buffer.from(seal.split('.')[1] || '', 'base64url').toString('latin1'); } catch {}
+  ok('the sealed pass does not show the Google key inside', !seal.includes('rt-good') && !plain.includes('rt-good'));
+  const p2 = await post(fresh2, seal);
+  ok('it needs no database (works on a service that has never seen this person)', p2.status === 200 && (await p2.json()).access_token === 'at-s1');
+  const bad = seal.slice(0, -3) + (seal.endsWith('AAA') ? 'BBB' : 'AAA');
+  ok('a changed or made-up sealed pass is refused', (await post(a, bad)).status === 400 && (await post(a, 'x.y')).status === 400 && (await post(a, '')).status === 400);
+  ok('a sealed pass from another service key is refused', (await post(other, seal)).status === 400);
+  const gone = await (await a.dispatchFetch('http://x/test-auth?sub=12399&email=owner@test.local&rt=rt-gone')).json();
+  const gt2 = await a.dispatchFetch('http://x/google-token', { headers: { Authorization: 'Bearer ' + gone.token } });
+  ok('a withdrawn Google key gives no pass (the app then asks to link Drive again)', gt2.status === 404);
+  await Promise.all([a.dispose(), fresh2.dispose(), other.dispose()]);
 });
 const js = async r => { const t = await r.text(); try { return JSON.parse(t); } catch { return t.slice(0, 120); } };
 const auth = async (sub, who) => js(await fetch(`${API}/test-auth?sub=${sub}&email=${who}@test.local`));
@@ -833,6 +870,122 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const nb = await backups();
     const bkOf = f => on(f, `${E.D}const l=(await D.db.getMeta('autobk'))||[];const n=(await D.db.all('docs')).filter(d=>!d.deleted&&!d.sys).length;return JSON.stringify({notebooks:n,local:l.map(x=>({t:x.t,cloud:!!x.cloud}))})`).catch(e => 'unreadable: ' + e.message);
     ok('each device makes its first backup once, not more', nb === 2, nb === 2 ? '' : `${nb} backups from 2 devices; A ${await bkOf('a')}; B ${await bkOf('b')}`);
+
+    // v107 (owner, 2026-12-03: save Cloudflare's daily limit). Sync speed Auto: real time under 50% of the limit, every
+    // minute from 50%, through Google Drive from 80% or when Cloudflare refuses. A pretend Google Drive (FD) and a
+    // pretend limits meter (METER) in this tab; the sync server is the real one. CF.n counts requests to the server.
+    // The check's "minute" is 1.5 s.
+    await c.ev(String.raw`
+      const files=new Map();let n=0,clock=Date.now();
+      const J=(x,s=200)=>new Response(JSON.stringify(x),{status:s,headers:{'Content-Type':'application/json'}});
+      const now=()=>new Date(clock=Math.max(Date.now(),clock+1)).toISOString();
+      const bin=u8=>{let s='';for(let i=0;i<u8.length;i+=8192)s+=String.fromCharCode.apply(null,u8.subarray(i,i+8192));return s;};
+      const parts=async body=>{const u8=new Uint8Array(await new Response(body).arrayBuffer()),s=bin(u8),b=s.slice(2,s.indexOf('\r\n'));
+        const h1=s.indexOf('\r\n\r\n')+4,e1=s.indexOf('\r\n--'+b,h1),h2=s.indexOf('\r\n\r\n',e1)+4,e2=s.lastIndexOf('\r\n--'+b+'--');
+        return {meta:JSON.parse(s.slice(h1,e1)),data:u8.slice(h2,e2)};};
+      const pick=f=>({id:f.id,name:f.name,modifiedTime:f.modifiedTime,appProperties:f.appProperties,mimeType:f.mimeType,description:f.description,size:String(f.data?f.data.length:0)});
+      window.FD={files,async fetch(u,o={}){const url=new URL(u),m=o.method||'GET',p=url.pathname;
+        if(p==='/drive/v3/files'&&m==='GET'){const q=url.searchParams.get('q')||'';let L=[...files.values()].filter(f=>!f.trashed);
+          const nm=/name = '([^']+)'/.exec(q);if(nm)L=L.filter(f=>f.name===nm[1]);
+          for(const a of q.matchAll(/appProperties has \{ key='([^']+)' and value='([^']+)' \}/g))L=L.filter(f=>f.appProperties&&f.appProperties[a[1]]===a[2]);
+          const mt=/modifiedTime > '([^']+)'/.exec(q);if(mt)L=L.filter(f=>f.modifiedTime>mt[1]);
+          if(/name contains 'zbackup'/.test(q))L=L.filter(f=>/^zbackup/.test(f.name||''));
+          L.sort((a,b)=>a.modifiedTime<b.modifiedTime?-1:1);return J({files:L.map(pick)});}
+        if(p==='/drive/v3/files'&&m==='POST'){const f={id:'d'+(++n),...JSON.parse(o.body),modifiedTime:now()};files.set(f.id,f);return J(pick(f));}
+        const up=/^\/upload\/drive\/v3\/files(?:\/(\w+))?$/.exec(p);
+        if(up){const {meta,data}=await parts(o.body);let f;
+          if(up[1]){f=files.get(up[1]);if(!f)return J({},404);Object.assign(f,meta,{data,modifiedTime:now()});}
+          else{f={id:'d'+(++n),...meta,data,modifiedTime:now()};files.set(f.id,f);}
+          return J(pick(f));}
+        const one=/^\/drive\/v3\/files\/(\w+)$/.exec(p);
+        if(one){const f=files.get(one[1]);if(!f)return J({error:'not found'},404);
+          if(m==='DELETE'){files.delete(f.id);return J({});}
+          if(m==='PATCH'){Object.assign(f,JSON.parse(o.body),{modifiedTime:now()});return J(pick(f));}
+          if(url.searchParams.get('alt')==='media')return new Response(f.data||new Uint8Array(0));
+          return J(pick(f));}
+        return J({error:'not in the pretend Drive: '+m+' '+p},400);}};
+      window.CF={n:{a:0,b:0},quota:false};window.METER={pct:10};
+      window.FDW=async(f,u,o={})=>{u=String(u);
+        if(u.startsWith('https://www.googleapis.com'))return FD.fetch(u,o);
+        if(u.endsWith('/google-token'))return J({access_token:'gt',exp:Date.now()+3e6,seal:'seal1'});
+        if(u.endsWith('/drive-pass'))return J({access_token:'gt',exp:Date.now()+3e6});
+        if(u.endsWith('/meter')){const day=new Date().toISOString().slice(0,10);return J({ok:true,day,at:Date.now(),limits:{rowsRead:5e6,rowsWritten:1e5,requests:1e5},used:{rowsRead:METER.pct*5e4,rowsWritten:0,requests:0},problems:{}});}
+        CF.n[f]++;
+        if(CF.quota)return J({error:'quota_exceeded',message:'Exceeded allowed rows read in Durable Objects free tier.'},429);
+        return fetch(u,o);};
+      localStorage.removeItem('inkleaf.meterWarned');localStorage.removeItem('inkleaf.syncSpeed');`);
+    const S_ = `const S=await import('/js/sync.js');`;
+    const wire = f => on(f, `${S_}localStorage.setItem('inkleaf.annotated','off');S._setMinute(1500);S._setHttp((u,o)=>parent.FDW('${f}',u,o));
+      if(!window.__lw){window.__lw=1;window.__live=0;(await import('/js/util.js')).bus.on('live-message',()=>window.__live++);}
+      await S.initSync();await S.readMeter();return S.syncRoute().route`);
+    const meterAt = async pct => { await c.ev(`METER.pct=${pct}`); for (const f of ['a', 'b']) await on(f, `${S_}await S.readMeter()`); };
+    const routes = async () => (await on('a', `${S_}return S.syncRoute().route`)) + ',' + (await on('b', `${S_}return S.syncRoute().route`));
+    const toastsOn = f => on(f, `return [...document.querySelectorAll('#toasts .toast')].map(t=>t.textContent).join(' | ')`);
+    const pg1 = (await doc('a', one)).pages[0];
+    // A stroke written on a device (as the editor saves it): returns at once; sync takes it from there.
+    const stroke = (f, id) => on(f, `${E.D}const p=await D.db.get('pages','${pg1}');p.items=[...(p.items||[]),{id:'${id}',t:'s',tool:'pen',c:'#1d4e89',w:2,p:[10,10,.5,60,40,.5],z:(p.items||[]).length+1,m:Date.now()}];p.modified=Date.now();await D.db.put('pages',p);`);
+    const strokesOn = f => on(f, `${E.D}return ((await D.db.get('pages','${pg1}'))?.items||[]).map(i=>i.id).join(',')`);
+    await wire('a'); await wire('b');
+    ok('sync speed Auto: real time under 50% of Cloudflare\'s limit', await routes() === 'live,live', await routes());
+    await until(async () => await on('a', `${S_}return S.syncHealth().live`) && await on('b', `${S_}return S.syncHealth().live`), 8000);
+    await on('b', 'window.__live=0'); await on('a', `${S_}S.sendLiveDelta('${one}','${pg1}',{add:[]})`);
+    await until(() => on('b', 'return window.__live>0'), 3000);
+    const liveRT = await on('b', 'return window.__live');
+    await meterAt(60);
+    ok('from 50%: every minute, and the 50% message says so', await routes() === 'minute,minute' && /once a minute/.test(await toastsOn('a') + await toastsOn('b')), { routes: await routes(), toasts: await toastsOn('a') });
+    await on('b', 'window.__live=0'); await on('a', `${S_}S.sendLiveDelta('${one}','${pg1}',{add:[]})`); await sleep(700);
+    ok('every minute: no single strokes are sent live (real time: they are)', liveRT > 0 && await on('b', 'return window.__live') === 0, { realTime: liveRT });
+    await settle();
+    const s0 = await seq();
+    await stroke('a', 'm1'); await sleep(250); await stroke('a', 'm2'); await sleep(250);
+    const sentSoon = (await seq()) !== s0;
+    await until(async () => (await strokesOn('b')).includes('m2'), 10000);
+    ok('every minute: writing goes out together, not at once', !sentSoon && (await strokesOn('b')).includes('m1') && (await strokesOn('b')).includes('m2'), { sentSoon, b: await strokesOn('b') });
+    // 80%: through Google Drive; Cloudflare is not asked anything
+    await meterAt(85);
+    await settle();
+    const s1q = await seq(), n0 = await c.ev('return CF.n.a+CF.n.b');
+    ok('from 80%: through Google Drive, and the 80% message says so', await routes() === 'drive,drive' && /Google Drive/.test(await toastsOn('a') + await toastsOn('b')), { routes: await routes(), toasts: await toastsOn('a') });
+    await on('a', `${E.D}const d=await D.db.get('docs','${one}');d.title='BY DRIVE';d.modified=Date.now();await D.db.put('docs',d);`);
+    await stroke('a', 'd1'); await sleep(300); await stroke('b', 'd2'); // both write on the same page at once
+    await until(async () => (await doc('b', one)).title === 'BY DRIVE' && (await strokesOn('b')).includes('d1') && (await strokesOn('a')).includes('d2'), 15000);
+    ok('through Drive: a rename and writing reach the other device', (await doc('b', one)).title === 'BY DRIVE' && (await strokesOn('b')).includes('d1'), { title: (await doc('b', one)).title, b: await strokesOn('b') });
+    ok('through Drive: writing on both devices at once is all kept on both', (await strokesOn('a')).includes('d1') && (await strokesOn('a')).includes('d2') && (await strokesOn('b')).includes('d2'), { a: await strokesOn('a'), b: await strokesOn('b') });
+    const driveFiles = await c.ev(`return [...FD.files.values()].map(f=>f.name).filter(n=>/^r_/.test(n)).sort().join(',')`);
+    ok('through Drive: only what changed goes to Drive (not the whole library)', driveFiles.includes('r_d_' + one) && driveFiles.includes('r_p_' + pg1) && driveFiles.split(',').length <= 4, driveFiles);
+    ok('through Drive: Cloudflare is not used at all', (await c.ev('return CF.n.a+CF.n.b')) === n0 && (await seq()) === s1q, { requests: (await c.ev('return CF.n.a+CF.n.b')) - n0 });
+    // Back under 50% (the next day): Cloudflare again, and what went by Drive goes there too
+    await meterAt(10);
+    await until(async () => (await routes()) === 'live,live', 5000);
+    await settle();
+    const onCf = async id => { const b = await call(s1.token, `/blob/d/${id}/0`); const buf = Buffer.from(await b.arrayBuffer()); try { return JSON.parse(zlib.gunzipSync(buf).toString()); } catch { return JSON.parse(buf.toString()); } };
+    ok('back on Cloudflare: what went through Drive reaches it too', (await onCf(one)).title === 'BY DRIVE' && await routes() === 'live,live', { routes: await routes(), title: (await onCf(one)).title });
+    await quiet('no uploads afterwards (after going through Drive)');
+    // Cloudflare refuses (its limit is used up), whatever the meter says: Drive takes over at once
+    await c.ev('CF.quota=true');
+    await stroke('b', 'q1');
+    await on('a', `${S_}await S.syncNow(false)`);
+    await until(async () => (await routes()) === 'drive,drive' && (await strokesOn('a')).includes('q1'), 15000);
+    ok('Cloudflare refuses (limit used up): Google Drive takes over at once', await routes() === 'drive,drive' && (await strokesOn('a')).includes('q1') && /used up/.test(await on('b', `${S_}return S.routeText(S.syncRoute())`)), { routes: await routes(), a: await strokesOn('a') });
+    await c.ev('CF.quota=false');
+    for (const f of ['a', 'b']) await on(f, `${S_}S._setCfOut(null);await S.readMeter();`);
+    await until(async () => (await routes()) === 'live,live', 5000);
+    await settle();
+    // Choices: forced on (real time at 85%), off, back to Auto
+    await meterAt(85);
+    const forced = await on('a', `${S_}S.setSyncSpeed('live');const r=S.syncRoute();const o=JSON.parse(localStorage.getItem('inkleaf.syncSpeed'));return JSON.stringify({route:r.route,untilOk:o.until>Date.now()&&o.until<=Date.now()+864e5})`).then(JSON.parse);
+    ok('"Real time" can be forced on above 80%, until the limits start again', forced.route === 'live' && forced.untilOk, forced);
+    const offNow = await on('a', `${S_}S.setSyncSpeed('off');await new Promise(r=>setTimeout(r,100));return S.syncRoute().route+'|'+S.syncStatus().state+'|'+(document.querySelector('.side-sync-status')?.textContent||'')`);
+    ok('"Off" pauses sync, and the library says Paused', offNow.startsWith('paused|paused'), offNow);
+    await on('a', `${S_}S.setSyncSpeed('minute');await S.openSettings();await new Promise(r=>setTimeout(r,300));`);
+    const box = await on('a', `const b=document.querySelector('dialog .sync-speed');return JSON.stringify({text:b?b.textContent:'',on:b?.querySelector('[aria-pressed=true]')?.dataset.speed||'',n:b?b.querySelectorAll('[data-speed]').length:0,note:b?.closest('details')?.querySelector('.set-note')?.textContent||''})`).then(JSON.parse);
+    ok('Settings > Live sync shows Sync speed with its four choices and what happens now', box.n === 4 && box.on === 'minute' && /Now: Changes go out together once a minute/.test(box.text) && box.note === 'every minute', box);
+    await on('a', `document.querySelector('dialog [data-speed=auto]')?.click();await new Promise(r=>setTimeout(r,100));`);
+    ok('back to Auto from Settings', !(await on('a', `return localStorage.getItem('inkleaf.syncSpeed')`)) && (await on('a', `return document.querySelector('dialog .sync-speed [aria-pressed=true]')?.dataset.speed`)) === 'auto');
+    await on('a', `document.querySelector('dialog .modal-head .ic')?.click();`);
+    await meterAt(10);
+    for (const f of ['a', 'b']) await on(f, `${S_}S._setMinute(60000);S._setHttp((u,o)=>fetch(u,o));`);
+    await c.ev(`localStorage.removeItem('inkleaf.syncSpeed');localStorage.removeItem('inkleaf.meterWarned');`);
     // a view-only guest
     const sh = await js(await call(s1.token, '/share/' + one, { method: 'POST', body: JSON.stringify({ allowedEmails: 'friend@test.local' }) }));
     await c.ev(`b.src='/?profile=dg${run}#/live/${sh.shareId}'`);

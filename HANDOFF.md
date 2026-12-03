@@ -1,6 +1,27 @@
 # Handoff
 
-**Written:** 2026-11-29, by Claude Code. **State:** **v106 LIVE** (`034dadc`, check 207/207, after-publish ALL GOOD).
+**Written:** 2026-12-03, by Claude Code. **State:** **v107 committed locally, NOT pushed** (check 229/229 "ready to
+publish"); v106 is live. Waiting for the owner's OK to publish (then run `tests/after-publish.cmd`).
+
+## v107 (2026-12-03): sync speed + Google Drive as the backup sync route
+- Owner asked for the two agreed ideas (Drive as backup route, live-sharing switch). On the switch the owner said the
+  aim is saving the usage limit: options "1 minute interval", "turn off all sync", "real time" (default); at the 50%
+  message switch to 1 minute automatically, at 80% turn off completely, "although we should have option to turn it on
+  forcefully". Claude suggested Drive instead of "off" at 80% (joins both ideas); owner: "yes".
+- Built: Settings > Live sync > **Sync speed** (Auto / Real time / Every minute / Off), see AGENTS.md. Every minute =
+  saves go out a minute after the first unsent one, other devices pull at most once a minute, no single live strokes.
+  Drive route: no Cloudflare calls at all (no socket, no shares list, no cloud backups, no OCR); friends' live links
+  and stroke-by-stroke pause. Every device also looks at Drive at start and every 15 min, so changes made through
+  Drive are never stranded. Back on Cloudflare, what went by Drive is sent there (fullRun).
+- Server: `POST /drive-pass` (no database) and `/google-token` now also returns the sealed pass.
+- Measured (rows.mjs): one page upload = 9 rows written, 7 read. Real time sends after every pause in writing;
+  every minute sends once a minute.
+- Checks added: server "drive pass" (6), devices part: Auto at 10/60/85%, messages, minute batching, live strokes,
+  through Drive (rename + writing both ways, merge, only changed records, zero Cloudflare requests), back on
+  Cloudflare, 429 quota -> Drive, forced Real time, Off, Settings box.
+- First run found: an offline device (Wi-Fi on, no internet) was taken for "Cloudflare down"; now only 5xx counts.
+- Not tried yet with the REAL Google Drive (only the pretend one). After publishing: watch the first real switch.
+- Not done: removing old `r_` files from Drive (tiny; kept).
 
 ## v106 (2026-11-29): more zoom, Settings in fold-open parts
 - Owner: "for next update- increase zoom level in pdfs , make available dropdown so that settings tab can be not so long

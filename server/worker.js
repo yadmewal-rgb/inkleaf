@@ -99,6 +99,39 @@ async function allowedEmail(email, env) {
   return extra.includes(e);
 }
 
+// A fresh Google access token (an hour long) from a refresh token. Returns Google's answer ({access_token,
+// expires_in} or {error}).
+async function googleRefresh(env, rt) {
+  return (await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ refresh_token: rt, client_id: env.CLIENT_ID || CLIENT_ID, client_secret: env.GOOGLE_SECRET, grant_type: 'refresh_token' })
+  })).json().catch(() => ({}));
+}
+
+// The sealed Drive pass (v107): the person's Google refresh token, locked (AES-GCM) with a key made from GOOGLE_SECRET,
+// which only this service has. Each device keeps one, so it can still get a Google Drive pass from POST /drive-pass
+// when the database cannot be used (Cloudflare's daily rows used up): sync then goes through the person's Google
+// Drive. It opens only that person's own Drive files of Inkleaf, which their signed-in device can reach anyway.
+const b64u = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = s => Uint8Array.from(atob(String(s).replace(/-/g, '+').replace(/_/g, '/')), ch => ch.charCodeAt(0));
+async function sealKey(env) {
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('inkleaf-drive-seal:' + env.GOOGLE_SECRET));
+  return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+async function sealPass(env, rt, sub) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await sealKey(env), new TextEncoder().encode(JSON.stringify({ rt, sub })));
+  return b64u(iv) + '.' + b64u(new Uint8Array(ct));
+}
+async function openPass(env, sealed) {
+  try {
+    const [iv, ct] = String(sealed || '').split('.');
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64u(iv) }, await sealKey(env), unb64u(ct));
+    const o = JSON.parse(new TextDecoder().decode(pt));
+    return o && o.rt ? o : null;
+  } catch { return null; } // made up, changed, or sealed with another GOOGLE_SECRET
+}
+
 // Cloudflare's free plan, per account and per day (it starts again at 00:00 UTC).
 const FREE = { rowsRead: 5_000_000, rowsWritten: 100_000, requests: 100_000 };
 // Each figure is its own small question to Cloudflare's analytics, so one that fails leaves the others standing.
@@ -175,6 +208,17 @@ export default {
         const stub = env.USER.get(env.USER.idFromName(who.sub));
         const r = await stub.newSession(who.email, String(label || '').slice(0, 80), rt, who.sub);
         return withCors(json({ token: who.sub + '.' + r.secret, email: who.email, drive: r.drive }), cors);
+      }
+
+      // A Google Drive pass from a sealed pass ({seal}), without the database (see sealPass).
+      if (url.pathname === '/drive-pass' && req.method === 'POST') {
+        if (!env.GOOGLE_SECRET) return withCors(json({ error: 'no-google-secret' }, 500), cors);
+        const { seal } = await req.json().catch(() => ({}));
+        const o = await openPass(env, seal);
+        if (!o) return withCors(json({ error: 'bad-seal' }, 400), cors);
+        const t = await googleRefresh(env, o.rt);
+        if (t.access_token) return withCors(json({ access_token: t.access_token, exp: Date.now() + (Number(t.expires_in) || 3600) * 1000 }), cors);
+        return withCors(json({ error: t.error === 'invalid_grant' ? 'no-google' : 'google-busy' }, t.error === 'invalid_grant' ? 404 : 502), cors);
       }
 
       // Only the service itself (one Durable Object asking another) may use these.
@@ -315,10 +359,7 @@ export class User extends DurableObject {
     if (this.gat && Date.now() < this.gexp - 120e3) return this.gat;
     const rt = this.kvGet('grt');
     if (!rt || !this.env.GOOGLE_SECRET) return null;
-    const t = await (await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ refresh_token: rt, client_id: this.env.CLIENT_ID || CLIENT_ID, client_secret: this.env.GOOGLE_SECRET, grant_type: 'refresh_token' })
-    })).json().catch(() => ({}));
+    const t = await googleRefresh(this.env, rt);
     if (!t.access_token) {
       if (t.error === 'invalid_grant') this.kvDel('grt'); // revoked or expired: sign in again links it anew
       return null;
@@ -963,7 +1004,11 @@ export class User extends DurableObject {
     // GET /google-token : a fresh pass for this person's Google Drive app folder, where PDFs and pictures are kept.
     if (p[0] === 'google-token' && req.method === 'GET') {
       const t = await this.googleToken();
-      return t ? json({ access_token: t, exp: this.gexp }) : json({ error: 'no-google' }, 404);
+      if (!t) return json({ error: 'no-google' }, 404);
+      // With it, the device's sealed pass (made once per refresh token and kept in memory).
+      const rt = this.kvGet('grt');
+      if (rt && (!this._seal || this._sealRt !== rt)) { this._seal = await sealPass(this.env, rt, this.kvGet('sub') || ''); this._sealRt = rt; }
+      return json({ access_token: t, exp: this.gexp, seal: rt ? this._seal : undefined });
     }
 
     // POST /ocr : Handwriting transcription via Gemini Flash

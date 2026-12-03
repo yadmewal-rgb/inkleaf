@@ -46,6 +46,13 @@ raise the version in BOTH `sw.js` (CACHE) and `js/sync.js` (APP_VER, shown in Se
   refresh token, secret GOOGLE_SECRET); secret ALLOWED = allowed e-mails (set in the Cloudflare dashboard, never in
   the repo). PDFs under 500 MB (`BIG` in sync.js) on Cloudflare, bigger ones in the owner's Google Drive (app folder), and every PDF
   also copied to a visible "Inkleaf" Drive folder. Quota: owner 2000 MB, friends 500 MB.
+  **Sync speed + Google Drive route (v107, sync.js "sync speed" block):** per device, Settings > Live sync > Sync speed:
+  Auto (default: real time under 50% of Cloudflare's daily limit, every minute 50-80%, through Google Drive from 80%),
+  Real time, Every minute, Off; a non-Auto choice lasts until 00:00 UTC. Cloudflare refusing (429 quota) -> Drive for
+  the day; 3 server errors (5xx, not "no internet") -> Drive for 5 min. Drive route: records as `r_<k>_<id>` files in
+  the Drive app folder (appProperties ink=r), `dst`/`dcur` bookkeeping, merged like Cloudflare records; only records
+  newer than both copies are sent. Drive passes then come from `POST /drive-pass` with the device's sealed pass (AES-GCM
+  of the refresh token, key from GOOGLE_SECRET), which needs no database. Test switches `_setMinute`, `_setCfOut`.
   Friends need: e-mail in ALLOWED, or added by the owner in Settings > Allowed users (v97; stored in the server's
   `app_config` Durable Object). Removing someone signs out all their devices at once (v99, `revokeAll`); `allowedNow`
   checks everyone at most every 5 min, and a check without an answer must never sign anybody out.
