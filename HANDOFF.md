@@ -1,9 +1,29 @@
 # Handoff
 
-**Written:** 2026-12-03 (evening), by Claude Code. **State:** **v110 LIVE (a5af129, after-publish ALL GOOD).** Full browser
-check `tests/check.cmd` PASSED 247/247 "ready to publish" (2026-12-03 18:40, after the agy-review fixes below).
-Pushed after the owner said "push" (Claude Code's own push is blocked until then). Next: wait for the owner (iPad
-feedback; timer in split screen still to look at).
+**Written:** 2026-12-03 (night), by Claude Code. **State:** **vB11 (= v111) committed locally, NOT pushed; v110 is live.**
+Full check passed 256/256 twice in a row on the vB11 code; then one check was made to look again like real use
+(below), and the final full run was stopped because the check tab was out of sight 10 minutes (the owner was using
+the PC). Next: ask the owner for 4 minutes of Chrome, run `tests/check.cmd`, and push only when the owner says "push"
+(then `tests/after-publish.cmd`).
+
+## vB11 (2026-12-03): new version names, mixed sync choices, one-tap Drive pass
+- Owner: "reduce version number by 100, v111 can be written as vB11, v200 can be as C00": hundreds as a letter
+  (A=0, B=1, C=2). APP_VER 'vB11', CACHE 'inkleaf-vB11'; check.mjs reads `v[A-Z]?d+`. Rule in AGENTS.md.
+- Owner asked how sync works when one device's choice differs. Found: a Real-time device (Cloudflare) and an Auto device
+  on Drive (>= 50%) did not see each other's writing until the next day (Real time only looked at Drive every 5 min,
+  the Drive device never read Cloudflare). Owner: "yes" to the fix: `bridge` in sync.js (see AGENTS.md).
+- Owner asked what happens at 0 left: own sync -> Drive; weak point = Drive passes come from Cloudflare (/drive-pass),
+  so with requests used up Drive sync stops within the hour. Owner: "yes add that": one tap, pass straight from Google
+  (GIS token client, same account only), status "Tap for Drive" (`drivetap`). Also found: Cloudflare blocking answers
+  with an unreadable page (looked like "offline", a Real-time device never went to Drive); now "Google answers" ->
+  Cloudflare out for 5 min.
+- Checks added (8): mixed choices both ways, Settings text, Cloudflare down on one device, Cloudflare has all after,
+  tap asked, tap works, other account refused, Real time while Cloudflare blocks.
+- Flaky once: "Cloudflare not answering on one device" failed in 2 of 4 full runs (1st: the check waited for any recent
+  Drive change, fixed; 2nd: probably B's writing reached Drive after the 8 s wait). The check now looks again until
+  found (12 s) and reports `inDrive` and `_bridgeInfo` if it fails. If it fails again, read those first.
+- Not tried for real: the Google window on iPad/phone (popup must open at once after the tap; gsi script is loaded
+  when the tap is first needed), Cloudflare's real blocking page.
 
 ## v110, second part (2026-12-03): agy reviewed d75da61; each point checked against the code
 - Friend's notebook opened by link showed in the owner's own Library (liveDocs did not filter it): now hidden

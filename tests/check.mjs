@@ -115,7 +115,9 @@ await tstep('code', 'styles', async () => {
   });
   ok('no style rule contradicts another', !clash.length, clash.join('; '));
 });
-const cache = (/const CACHE = 'inkleaf-(v\d+)'/.exec(read('sw.js')) || [])[1], ver = (/APP_VER = '(v\d+)'/.exec(read('js/sync.js')) || [])[1];
+// Version names (owner, 2026-12-03): the hundreds are a letter (vB11 = v111, vC00 = v200).
+const VER_RE = /const CACHE = 'inkleaf-(v[A-Z]?\d+)'/;
+const cache = (VER_RE.exec(read('sw.js')) || [])[1], ver = (/APP_VER = '(v[A-Z]?\d+)'/.exec(read('js/sync.js')) || [])[1];
 await tstep('code', 'versions', async () => {
   ok('sw.js and Settings show the same version', cache && cache === ver, `${cache} / ${ver}`);
   const list = [...read('sw.js').split('SHELL = [')[1].split('];')[0].matchAll(/'([^']+)'/g)].map(m => m[1]);
@@ -124,7 +126,7 @@ await tstep('code', 'versions', async () => {
   if (!process.env.INKLEAF_ROOT) {
     const git = (...a) => execFileSync('C:\\Program Files\\Git\\cmd\\git.exe', a, { cwd: ROOT }).toString().trim();
     const appChanged = git('diff', '--name-only', 'origin/main', '--', 'js', 'css', 'index.html', 'sw.js', 'vendor', 'icons');
-    const live = (/const CACHE = 'inkleaf-(v\d+)'/.exec(git('show', 'origin/main:sw.js')) || [])[1];
+    const live = (VER_RE.exec(git('show', 'origin/main:sw.js')) || [])[1];
     ok('the version number was raised', !appChanged || live !== cache, `still ${cache}, but these changed: ${appChanged.split('\n').join(', ')}`);
   }
 });
@@ -968,6 +970,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       window.FDW=async(f,u,o={})=>{u=String(u);
         if(CF.failReadFor===f&&u.includes('alt=media')){CF.failReadFor='';return J({error:{message:'busy'}},503);} // one read fails (weak internet)
         if(u.startsWith('https://www.googleapis.com'))return FD.fetch(u,o);
+        if(CF.blocked)return Promise.reject(new TypeError('Failed to fetch')); // Cloudflare blocking every call: its own page, unreadable
         if(u.endsWith('/google-token'))return J({access_token:'gt',exp:Date.now()+3e6,seal:'seal1'});
         if(u.endsWith('/drive-pass'))return J({access_token:'gt',exp:Date.now()+3e6});
         if(u.endsWith('/meter')){const day=new Date().toISOString().slice(0,10);return J({ok:true,day,at:Date.now(),limits:{rowsRead:5e6,rowsWritten:1e5,requests:1e5},used:{rowsRead:METER.rr*5e4,rowsWritten:METER.rw*1e3,requests:METER.rq*1e3},problems:{}});}
@@ -1094,6 +1097,72 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const left = await on('b', `${S_}return S.chosenSpeed()+'|'+[...document.querySelectorAll('#toasts .toast')].map(t=>t.textContent).join(' ')`);
     ok('leaving "Google Drive only" on one device brings the others back to Auto', left.startsWith('auto|') && /left "Google Drive only"/.test(left), left);
     await until(async () => (await routes()) === 'live,live', 5000);
+    await settle();
+    // vB11 (owner, 2026-12-03): different choices on different devices. A on Real time above 50% (B on Auto goes to
+    // Drive): A also sends to Drive and reads it, so writing goes both ways within seconds, not the next day.
+    for (const f of ['a', 'b']) await on(f, `${S_}S._setDrivePace(300,1500,1500)`);
+    await on('a', `${S_}S._setSpeed('live')`);
+    await meterAt(60);
+    await until(async () => (await routes()) === 'live,drive' && await on('a', `${S_}return S.syncRoute().bridge`), 5000);
+    await settle();
+    await stroke('a', 'm1');
+    await until(async () => (await strokesOn('b')).includes('m1'), 12000);
+    await stroke('b', 'm2');
+    await until(async () => (await strokesOn('a')).includes('m2'), 12000);
+    const mix = { routes: await routes(), a: await strokesOn('a'), b: await strokesOn('b'), text: await on('a', `${S_}return S.routeText(S.syncRoute())`) };
+    ok('Real time on one device, Auto through Drive on another: writing reaches both ways', mix.routes === 'live,drive' && mix.b.includes('m1') && mix.a.includes('m2'), mix);
+    ok('the Real time device says it also sends through Drive', /through Drive too/.test(mix.text), mix.text);
+    await on('a', `${S_}S._setSpeed(null)`);
+    await meterAt(10);
+    await until(async () => (await routes()) === 'live,live', 5000);
+    await on('a', `${S_}S._bridgeOff()`);
+    await settle();
+    // Cloudflare not answering on B only: A finds B's writing at its look at Drive, and from then sends there too.
+    await on('b', `${S_}S._setCfOut({why:'down'})`);
+    await stroke('b', 'n1');
+    const inDrive = !!await until(async () => (await fdFile('r_p_' + pg1)).includes('n1'), 12000); // B's writing is in Drive (not just any recent change)
+    // A looks at Drive (every 5 minutes in real use; here again until it is found)
+    await until(async () => { await on('a', `${S_}await S._lookDrive()`); return (await strokesOn('a')).includes('n1'); }, 12000);
+    const afterLook = await on('a', `${S_}return S._bridgeInfo('p_${pg1}')`);
+    await stroke('a', 'n2');
+    await until(async () => (await strokesOn('b')).includes('n2'), 12000);
+    const down = { routes: await routes(), a: await strokesOn('a'), b: await strokesOn('b'), bridge: await on('a', `${S_}return S.syncRoute().bridge`), info: await on('a', `${S_}return S._bridgeInfo('p_${pg1}')`), afterLook, inDrive, file: await c.ev(`const f=[...FD.files.values()].find(f=>f.name==='r_p_${pg1}');return f?f.modifiedTime:''`), at: new Date().toISOString() };
+    ok('Cloudflare not answering on one device: the other finds its writing in Drive and sends there too', down.routes === 'live,drive' && down.bridge && down.a.includes('n1') && down.b.includes('n2'), down);
+    await on('b', `${S_}S._setCfOut(null)`);
+    await until(async () => (await routes()) === 'live,live', 5000);
+    await on('a', `${S_}S._bridgeOff()`);
+    await settle();
+    await until(async () => { const t = await pgOnCf(); return ['m1', 'm2', 'n1', 'n2'].every(x => t.includes(x)); }, 8000);
+    const cfPage = await pgOnCf();
+    ok('after mixed choices, Cloudflare has all the writing', ['m1', 'm2', 'n1', 'n2'].every(x => cfPage.includes(x)), ['m1', 'm2', 'n1', 'n2'].filter(x => !cfPage.includes(x)));
+    await quiet('no uploads afterwards (after mixed choices)');
+    // vB11 (owner: "yes add that"): Cloudflare blocks every call (its daily requests used up), so it cannot give the
+    // Google Drive pass. B (on Drive) asks for one tap; the tap gets the pass straight from Google (the pretend Google
+    // here gives the account it was asked for). A (Real time) takes the blocking for "not answering" and goes to Drive.
+    for (const f of ['a', 'b']) await on(f, `${S_}S._setDirect(async h=>({access_token:'gt',expires_in:3600,email:h}))`);
+    await on('b', `${S_}S._setSpeed('drive')`);
+    await until(async () => (await routes()) === 'live,drive', 5000);
+    await settle();
+    await c.ev('CF.blocked=true');
+    await on('b', `${S_}S._dropDrivePass()`);
+    await stroke('b', 't1');
+    await until(async () => (await on('b', `${S_}return S.syncStatus().state`)) === 'drivetap', 10000);
+    const tap = { state: await on('b', `${S_}return S.syncStatus().state`), toasts: await toastsOn('b') };
+    ok('Cloudflare blocking every call: the device asks for one tap to connect Google Drive directly', tap.state === 'drivetap' && /connect Google Drive directly/.test(tap.toasts), tap);
+    await on('b', `${S_}await S.syncNow(true)`);
+    await until(async () => (await fdFile('r_p_' + pg1)).includes('t1'), 8000);
+    const tapped = { state: await on('b', `${S_}return S.syncStatus().state`), inDrive: (await fdFile('r_p_' + pg1)).includes('t1') };
+    ok('after the tap: the pass comes straight from Google and writing reaches Drive (no Cloudflare)', tapped.state !== 'drivetap' && tapped.inDrive, tapped);
+    const other = await on('b', `${S_}S._setDirect(async()=>({access_token:'gt',expires_in:3600,email:'someone.else@test.local'}));try{await S.driveDirect();return 'taken'}catch(e){return e.message}`);
+    ok('a pass for another Google account is refused', /another Google account/.test(other), other);
+    await on('a', `${S_}await S.syncNow(false);await S.syncNow(false)`);
+    await until(async () => (await routes()) === 'drive,drive', 8000);
+    await stroke('a', 't2');
+    await until(async () => (await strokesOn('b')).includes('t2'), 12000);
+    ok('Real time while Cloudflare blocks every call (Google answers): goes through Drive, writing still arrives', (await routes()) === 'drive,drive' && (await strokesOn('b')).includes('t2'), { routes: await routes(), b: await strokesOn('b') });
+    await c.ev('CF.blocked=false');
+    for (const f of ['a', 'b']) await on(f, `${S_}S._setSpeed(null);S._setCfOut(null)`);
+    await until(async () => (await routes()) === 'live,live', 8000);
     await settle();
     await meterAt(10);
     for (const f of ['a', 'b']) await on(f, `${S_}S._setDrivePace(2000,10000,5000);S._setHttp((u,o)=>fetch(u,o));`);

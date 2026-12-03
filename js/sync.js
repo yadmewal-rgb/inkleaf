@@ -17,7 +17,8 @@ import { countedFetch, countSocket, driveTrack, trackDownload, dataNow, speedNow
 import { hwOn, setHwOn, status as hwStatus, setCloudOcr, setDirectOcrReport, getHwUsage, setHwLimit, setHwModel, getHwModelConfig, getActiveHwModel, formatModelName, updateHwUsageFromServer } from './hwsearch.js';
 export { updateHwUsageFromServer };
 
-export const APP_VER = 'v110';
+// Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
+export const APP_VER = 'vB11';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -254,9 +255,72 @@ export async function signIn() {
 // used (its limit used up, or the Drive route), the pass comes from POST /drive-pass with it, which needs no database.
 let gTok = null, driveOn = null; // {t, exp}; driveOn: null = not asked yet
 let sealCheck = false; // just signed in again: get a fresh pass (and seal) from the sync service before using the old seal
+// vB11 (owner, 2026-12-03, "yes add that"): when Cloudflare cannot give the pass (its daily requests are used up, so it
+// blocks every call, or it does not answer) but Google answers, the device asks for one tap: the pass then comes
+// straight from Google (a Google window, the same account only), lasts about an hour, and needs no Cloudflare at all.
+// Cloudflare is asked again every 5 minutes meanwhile; once it answers, no tap is needed any more.
+let directNeed = false, directAt = 0;
+const DIRECT_RETRY = 5 * 60e3;
+const DRIVE_TAP = 'Tap here to connect Google Drive directly: Cloudflare cannot give the Google Drive pass right now. Your notes are kept here.';
+const tapErr = () => { const e = new Error(DRIVE_TAP); e.driveTap = true; return e; };
+// Does Google answer? (Then a failing Cloudflare call is Cloudflare's doing, not this device's internet.)
+async function googleAnswers() {
+  try { await http('https://www.googleapis.com/generate_204', { mode: 'no-cors', cache: 'no-store' }); return true; } catch { return false; }
+}
+function needDirect() {
+  directAt = Date.now();
+  if (directNeed) return;
+  directNeed = true;
+  loadScript('https://accounts.google.com/gsi/client').catch(() => {}); // ready before the tap (iPad allows the window only at once)
+  setStatus('drivetap', DRIVE_TAP);
+  toast(DRIVE_TAP.replace('Tap here', 'Tap the sync button'), 9000);
+}
+function directDone() {
+  if (!directNeed) return;
+  directNeed = false;
+  setIdle();
+}
+let directAsk = async hint => { // the check replaces this (no Google window there)
+  await loadScript('https://accounts.google.com/gsi/client');
+  const t = await new Promise((res, rej) => {
+    const c = google.accounts.oauth2.initTokenClient({
+      client_id: CLIENT_ID, scope: SCOPE, hint,
+      callback: r => r.error ? rej(new Error(r.error_description || r.error)) : res(r),
+      error_callback: e => rej(new Error(e && e.type === 'popup_closed' ? 'Google Drive was not connected (the window was closed).' : 'The Google window could not open. Allow pop-ups and try again.'))
+    });
+    c.requestAccessToken({ prompt: '' });
+  });
+  const u = await (await http('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + t.access_token } })).json();
+  return { access_token: t.access_token, expires_in: Number(t.expires_in) || 3600, email: u.email || '' };
+};
+export const _setDirect = fn => { directAsk = fn; }; // the check
+export const _dropDrivePass = () => { gTok = null; directAt = 0; }; // the check: as if the hour were over
+// The tap: a pass straight from Google. Only the account this device is signed in with is taken.
+export async function driveDirect() {
+  const j = await directAsk(session && session.email);
+  if (session && session.email && String(j.email).toLowerCase() !== String(session.email).toLowerCase()) throw new Error('That was another Google account. Choose the account this device is signed in with.');
+  gTok = { t: j.access_token, exp: Date.now() + j.expires_in * 1000, direct: true };
+  driveOn = true;
+  directDone();
+  return gTok.t;
+}
+
 async function driveToken() {
   if (gTok && Date.now() < gTok.exp - 60000) return gTok.t;
   if (driveOn === false || !session) return null;
+  if (directNeed && Date.now() - directAt < DIRECT_RETRY) throw tapErr();
+  try {
+    const t = await driveTokenCf();
+    if (t) directDone();
+    return t;
+  } catch (e) {
+    // only while Drive is the way (Drive route, or sending there too); no internet: nothing to tap for
+    if (e.signin || !navigator.onLine || !(viaDrive() || bridge) || !(await googleAnswers())) throw e;
+    needDirect();
+    throw tapErr();
+  }
+}
+async function driveTokenCf() {
   if (!viaDrive() || !driveSeal || sealCheck) {
     let r = null;
     try { r = await http(server + '/google-token', { headers: { Authorization: 'Bearer ' + session.token } }); } catch (e) { if (!driveSeal) throw e; }
@@ -691,7 +755,11 @@ const nextReset = () => { const n = new Date(); return Date.UTC(n.getUTCFullYear
 const LIMITS = Object.keys(METER_NAMES); // rowsRead, rowsWritten, requests
 const SYNC_AT = 50; // Auto: from this share of any limit, the person's own devices sync through Drive
 
+// The check: the two pretend devices share one localStorage, so a choice for one device alone is set here.
+let speedFor = null;
+export const _setSpeed = m => { speedFor = m; applyRoute(false); };
 export function chosenSpeed() {
+  if (speedFor) return speedFor;
   try {
     const o = JSON.parse(localStorage.getItem(SPEED_KEY) || 'null');
     if (o && SPEEDS[o.mode] && o.mode !== 'auto' && (KEEPS.has(o.mode) || o.until > Date.now())) return o.mode;
@@ -794,7 +862,7 @@ export function syncRoute() {
       : (route === 'drive' || route === 'paused') && full ? 'limit'
         : chosen !== 'auto' ? 'chosen' : hi == null ? 'unknown' : 'meter';
   const k = why === 'limit' ? full : hi || null;
-  return { route, chosen, why, k, pct: k ? pctOf(k) : null, until: chosen === 'auto' || KEEPS.has(chosen) ? 0 : nextReset(), noDrive: driveOn === false };
+  return { route, chosen, why, k, pct: k ? pctOf(k) : null, until: chosen === 'auto' || KEEPS.has(chosen) ? 0 : nextReset(), noDrive: driveOn === false, bridge };
 }
 export const routeText = r => {
   const lim = r.k ? METER_NAMES[r.k] : 'limit';
@@ -809,7 +877,8 @@ export const routeText = r => {
     if (r.chosen === 'drive') return 'Google Drive only: your devices sync through your Google Drive (changes arrive within a few seconds). Notebooks you shared still reach your friends through Cloudflare.';
     return `Your devices sync through your Google Drive (changes arrive within a few seconds): ${reason}. Notebooks you shared still reach your friends.`;
   }
-  return 'Real time: changes appear on your other devices within a second or two' + (r.why === 'chosen' ? ' (chosen until ' + meterResetAt() + ').' : '.');
+  return 'Real time: changes appear on your other devices within a second or two' + (r.why === 'chosen' ? ' (chosen until ' + meterResetAt() + ')' : '')
+    + (r.bridge ? '. Your devices that sync through Google Drive get them through Drive too (within a few seconds).' : '.');
 };
 
 // The live connection to Cloudflare: always in real time; on the Drive route only while a notebook shared with friends
@@ -829,9 +898,30 @@ async function isSharedDoc(docId) {
   return false;
 }
 
+// vB11 (owner, 2026-12-03): a device on Cloudflare (Real time chosen) while another of the person's devices may sync
+// through Drive (Auto from 50% of a limit, or that device's Cloudflare refusing or not answering) does both: it also
+// sends its changes to Drive and reads Drive every 5 seconds, so the devices on Drive are not left behind for the day.
+// "May": the meter is at 50% or more, or a change from another device came in through Drive in the last 15 minutes
+// (found by the 5-minute look at Drive, driveLook). Starting, it also sends what changed here in the 15 minutes before.
+let bridge = false, driveSeen = 0, bridgeMiss = false; // driveSeen: a change from another device came by Drive then
+const BRIDGE_SEEN = 15 * 60e3;
+export const _bridgeOff = () => { driveSeen = 0; applyRoute(false); }; // the check: as if 15 minutes had gone by
+export const _bridgeInfo = k => JSON.stringify({ bridge, driveSeen: driveSeen ? Date.now() - driveSeen : 0, dcur: dcur ? new Date(dcur).toISOString() : 0, d: dst[k], route, driveOn, tok: !!gTok, looked: driveLooked ? Date.now() - driveLooked : 0 }); // the check: why
+const bridgeNow = () => route === 'live' && driveOn !== false && !!session && !off
+  && (LIMITS.some(k => (pctOf(k) ?? 0) >= SYNC_AT) || Date.now() - driveSeen < BRIDGE_SEEN);
+function applyBridge(was) {
+  const b = bridgeNow();
+  if (b === bridge) return;
+  bridge = b;
+  bus.emit('sync-route', syncRoute());
+  if (b) { driveSince = Date.now() - SEED; if (was !== 'drive' && ready()) fullRun(false); } // (back from Drive: applyRoute runs it)
+  schedule();
+}
+
 function applyRoute(tell) {
   const was = route;
   route = routeFor();
+  applyBridge(was);
   if (route === was) { if (!wantLive()) closeLive(); return; } // (opening again is left to its own reconnect wait)
   syncLiveSocket();
   bus.emit('sync-route', syncRoute());
@@ -865,11 +955,13 @@ const DRIVE_LOOK = 5 * 60e3;
 let SEED = 15 * 60e3;
 export const _setSeed = ms => { SEED = ms; }; // the check: a short window
 const unsent = (kind, rec) => {
-  const n = kind + '_' + rec.id, onCf = !!st[n] && st[n].lm === rec.modified;
+  const n = kind + '_' + rec.id, onCf = !!st[n] && st[n].lm === rec.modified, onDrive = !!dst[n] && dst[n].lm === rec.modified;
+  if (bridge && !viaDrive()) return !onCf || (!onDrive && (rec.modified || 0) > driveSince); // vB11: to both
   if (!viaDrive()) return !onCf;
-  if (dst[n] && dst[n].lm === rec.modified) return false;
+  if (onDrive) return false;
   return !onCf || (rec.modified || 0) > driveSince;
 };
+const sentDrive = (kind, rec) => !!dst[kind + '_' + rec.id] && dst[kind + '_' + rec.id].lm === rec.modified;
 function saveDriveState() {
   db.setMeta('driveState', dst).catch(() => {});
   db.setMeta('driveCursor', dcur).catch(() => {});
@@ -951,7 +1043,7 @@ async function drivePutRecord(kind, rec) {
 }
 
 // Could not reach Drive (no internet, a Drive or sign-in error), as opposed to a file that cannot be decoded.
-const netErr = e => !!e && (e.name === 'TypeError' || e.status != null || e.signin || !navigator.onLine);
+const netErr = e => !!e && (e.name === 'TypeError' || e.status != null || e.signin || e.driveTap || !navigator.onLine);
 // What other devices put in Drive since this device last looked.
 async function drivePull() {
   if (!(await driveToken().catch(() => null))) return false;
@@ -975,11 +1067,13 @@ async function drivePull() {
     try { R = await driveRecRead(f); } catch (e) { if (netErr(e)) { held = Math.min(held, Date.parse(f.modifiedTime) || 0); continue; } } // read it next round
     const m = await driveTake(f, R);
     if (m === BUSY) { held = Math.min(held, Date.parse(f.modifiedTime) || 0); continue; }
-    if (m) { changed = true; if (viaDrive() && dst[name].lm === -1) await drivePutRecord(p.k, m); }
+    if (!viaDrive() && R && Date.now() - (Date.parse(f.modifiedTime) || 0) < BRIDGE_SEEN) driveSeen = Date.now(); // vB11: another device is on Drive
+    if (m) { changed = true; if ((viaDrive() || bridge) && dst[name].lm === -1) await drivePutRecord(p.k, m); }
   }
   for (const f of files) { const t = Date.parse(f.modifiedTime) || 0; if (t > dcur && t < held) dcur = t; }
   health.checked = Date.now();
   saveDriveState();
+  applyBridge(route);
   return changed;
 }
 
@@ -1309,7 +1403,15 @@ async function merge(kind, L, R) {
 // Send a folder / notebook / page. If another device changed it first, theirs is brought in and merged,
 // and the merged record is sent instead.
 async function pushRecord(kind, rec) {
-  if (!viaDrive()) return pushRecordCf(kind, rec);
+  if (!viaDrive() && !bridge) return pushRecordCf(kind, rec);
+  if (!viaDrive()) { // vB11: to Cloudflare, then to Drive for the devices that sync through it
+    const n = kind + '_' + rec.id;
+    if (!(st[n] && st[n].lm === rec.modified)) await pushRecordCf(kind, rec);
+    const cur = (await db.get(STORES[kind], rec.id)) || rec; // as merged with Cloudflare's copy
+    if (sentDrive(kind, cur) || !(await driveToken().catch(() => null))) return;
+    try { await drivePutRecord(kind, cur); } catch (e) { bridgeMiss = true; console.warn('A change did not reach Google Drive now; tried again soon', e); }
+    return;
+  }
   await drivePutRecord(kind, rec);
   // Friends read a shared notebook from Cloudflare: its records keep going there while that part may run (NEEDS.share).
   if ((kind === 'd' || kind === 'p') && serviceOk('share') && await isSharedDoc(kind === 'd' ? rec.id : rec.docId)) {
@@ -1371,6 +1473,18 @@ function assetPlaced(s, linked) {
   return kept && (!linked || s.vis || visibleOk === false);
 }
 
+// vB11: a picture sent while other devices may sync through Drive also goes to the Drive app folder, where they look
+// (a PDF need not: its visible copy in the "Inkleaf" folder is found by them).
+async function bridgeAsset(id) {
+  const a = await db.get('assets', id);
+  if (!a || a.deleted || !a.data || a.mime === 'application/pdf') return;
+  try {
+    if (!await driveFind(id)) await driveUpload(id, a.data, a.mime || 'application/octet-stream', a.name || '');
+    dst['a_' + id] = { up: 1 };
+    saveDriveState();
+  } catch (e) { bridgeMiss = true; console.warn('A picture did not reach Google Drive now; tried again soon', e); }
+}
+
 async function pushAsset(id) {
   if (viaDrive()) { // to the Drive app folder (as big files always go); on Cloudflare again it goes there as well
     if (dst['a_' + id]) return;
@@ -1384,6 +1498,7 @@ async function pushAsset(id) {
     return;
   }
   const name = 'a_' + id, linked = !!(await driveToken());
+  if (bridge && linked && !dst[name] && !(st[name] && st[name].drive)) await bridgeAsset(id);
   if (assetPlaced(st[name], linked)) return;
   const a = await db.get('assets', id);
   if (!a || a.deleted || !a.data) return;
@@ -1494,6 +1609,7 @@ const IDLE_TEXT = 'Live sync is on. Everything is up to date.';
 const FILES_TEXT = 'Live sync is on. Still transferring files (PDFs, pictures)...';
 
 function setIdle() {
+  if (directNeed) { setStatus('drivetap', DRIVE_TAP); return; } // vB11: waiting for the tap
   if (route === 'paused') { setStatus('paused', routeText(syncRoute())); return; }
   const how = route === 'drive' ? 'Syncing through Google Drive.' : '';
   if (assetActive || assetQ.length) setStatus('syncing', how ? how + ' Still transferring files (PDFs, pictures)...' : FILES_TEXT);
@@ -1637,8 +1753,9 @@ async function pullChanges() {
 // Everything, both directions: bring in what is new there, then send whatever here is not there yet.
 // Used at start-up, on demand, and for library changes.
 async function fullPass() {
-  const changed = viaDrive() ? await drivePull() : await pullChanges();
-  if (viaDrive() && !(await driveToken().catch(() => null))) {
+  let changed = viaDrive() ? await drivePull() : await pullChanges();
+  if (bridge && !viaDrive()) { try { if (await drivePull()) changed = true; } catch (e) { console.warn('Looking at Google Drive failed', e); } } // vB11
+  if (viaDrive() && !(await driveToken().catch(e => { if (e.driveTap) throw e; return null; }))) {
     const e = new Error('Sync through Google Drive needs Google Drive linked on this device (Settings > Storage and limits).');
     e.noDrive = true;
     throw e;
@@ -1667,6 +1784,14 @@ async function fullPass() {
   // files the pages use but this device lacks are fetched.
   const linked = !!(await driveToken().catch(() => null));
   for (const id of await db.keys('assets')) if (!assetPlaced(st['a_' + id], linked)) queueAsset(id, 'up');
+  if (bridge && linked) { // vB11: pictures on pages changed lately reach the devices on Drive too
+    const ids = new Set();
+    for (const p of await db.all('pages')) if (!p.deleted && (p.modified || 0) > driveSince) {
+      if (p.bg) ids.add(p.bg.a);
+      for (const it of p.items || []) if (it.t === 'im') ids.add(it.a);
+    }
+    for (const id of ids) if (id && !dst['a_' + id] && !(st['a_' + id] && st['a_' + id].drive)) await bridgeAsset(id);
+  }
   await fetchMissingFiles(await db.all('pages'));
   saveState();
   return changed;
@@ -1742,7 +1867,7 @@ function closeLive() {
 
 // Bring in what changed: from Cloudflare, or from Drive while sync goes through it.
 const pullAny = () => viaDrive() ? drivePull() : pullChanges();
-let lastPull = 0;
+let lastPull = 0, lastCfAsk = 0;
 // Another device changed something: fetch it at once.
 function pullSoon() {
   clearTimeout(pullT);
@@ -1768,6 +1893,7 @@ function fail(e, interactive) {
   pendingFolders.clear();
   if (!e.signin && e.name !== 'TypeError' && navigator.onLine) health.err = { t: Date.now(), msg: e.message };
   if (e.signin) { setStatus('signin', 'Sync paused. Tap to sign in again.'); return; }
+  if (e.driveTap) { setStatus('drivetap', DRIVE_TAP); return; }
   // Cloudflare refused (its limit is used up): the same work goes through Google Drive at once. Failing three times
   // in a row with a server error (it was reached but did not work): Drive too, and Cloudflare is asked again in
   // 5 minutes. No answer at all is not counted: that is usually this device's own internet, not Cloudflare.
@@ -1775,6 +1901,11 @@ function fail(e, interactive) {
   if (!viaDrive() && !e.quota && !e.noDrive && navigator.onLine && e.status >= 500 && syncFailCount >= 3) {
     markCfOut('down');
     if (viaDrive()) { setIdle(); return; }
+  }
+  // vB11: Cloudflare blocking every call (daily requests used up) answers with its own page, which the browser cannot
+  // read: it looks like "no internet". If Google answers, it is Cloudflare: Drive for 5 minutes, then asked again.
+  if (e.name === 'TypeError' && navigator.onLine && !viaDrive() && syncFailCount >= 2) {
+    googleAnswers().then(ok => { if (ok && !viaDrive() && !cfOutNow()) markCfOut('down'); });
   }
   if (e.name === 'TypeError' || !navigator.onLine) { // the request never reached the service
     setStatus('error', 'Offline. Changes are saved here and will sync when you are back online.');
@@ -1809,7 +1940,8 @@ function run(fn, interactive) {
 
 function schedule() {
   clearTimeout(loopT);
-  const base = route === 'drive' ? DRIVE_PULL : wsLive ? POLL_LIVE : openDocs.size ? POLL_NOLIVE : POLL_IDLE;
+  const cfBase = wsLive ? POLL_LIVE : openDocs.size ? POLL_NOLIVE : POLL_IDLE;
+  const base = route === 'drive' ? DRIVE_PULL : bridge ? Math.min(DRIVE_PULL, cfBase) : cfBase; // vB11: Drive every 5 s too
   const delay = syncFailCount > 0 ? Math.min(Math.max(60000, base), base * Math.pow(1.8, Math.min(syncFailCount, 4))) : base;
   loopT = setTimeout(tick, delay);
 }
@@ -1821,13 +1953,18 @@ async function tick() {
     await exclusive(async () => {
       lastPull = Date.now();
       try {
-        const changed = await pullAny();
+        // vB11: while bridging, Drive every round, Cloudflare only as often as without it (its limits are the point)
+        const cfDue = viaDrive() || !bridge || Date.now() - lastCfAsk >= (wsLive ? POLL_LIVE : openDocs.size ? POLL_NOLIVE : POLL_IDLE) - 50;
+        let changed = cfDue ? await pullAny() : false;
+        if (cfDue && !viaDrive()) lastCfAsk = Date.now();
+        if (bridge && !viaDrive()) { try { if (await drivePull()) changed = true; } catch (e) { console.warn('Looking at Google Drive failed', e); } }
         if (changed) bus.emit('synced');
         if (writeSeq === pushedSeq) syncFailCount = 0;
         setIdle();
       } catch (e) { fail(e, false); }
     });
     retryAssets();
+    if (bridgeMiss && bridge) { bridgeMiss = false; savedPages = null; await fullRun(false); } // something did not reach Drive
     // Something saved earlier has not gone out yet (and is not already waiting for its minute).
     if (writeSeq !== pushedSeq && !(pushAt > Date.now())) await pushNow();
     driveLook();
@@ -1897,6 +2034,9 @@ export async function syncNow(interactive = false) {
   if (!session) {
     if (!interactive) return;
     try { await signIn(); } catch (e) { fail(e, true); return; }
+  }
+  if (interactive && directNeed) { // vB11: the pass straight from Google (opened at once: iPad allows it only now)
+    try { await driveDirect(); toast('Google Drive connected directly for about an hour.'); } catch (e) { toast(e.message, 6000); return; }
   }
   const ok = await fullRun(interactive);
   if (ok && interactive) toast('Synced');

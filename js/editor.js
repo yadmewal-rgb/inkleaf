@@ -104,7 +104,7 @@ export async function mountEditor(root, docId, opts = {}) {
   const showSync = s => {
     syncBtn.hidden = s.state === 'off';
     syncBtn.classList.toggle('spin', s.state === 'syncing');
-    syncBtn.classList.toggle('warn', s.state === 'error' || s.state === 'signin' || s.state === 'paused');
+    syncBtn.classList.toggle('warn', s.state === 'error' || s.state === 'signin' || s.state === 'paused' || s.state === 'drivetap');
     syncBtn.title = s.text;
   };
 

@@ -32,6 +32,8 @@ from SCOWL by commonness level + extra-india.txt/extra-law.txt; rebuild with `ve
 never waiting for the network; a release is fetched whole in the background, then a toast offers Reload (else next
 start). Every file the app loads must be in `SHELL`. On every release
 raise the version in BOTH `sw.js` (CACHE) and `js/sync.js` (APP_VER, shown in Settings).
+**Version names (owner, 2026-12-03):** the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is **vB11**, v112 is vB12,
+v200 is vC00 (CACHE `inkleaf-vB11`). In chat, HANDOFF and commit messages use the same names (vB11, not v111).
 `server/` = Cloudflare Worker sync service (worker.js, wrangler.jsonc). `tests/` = the checks (not part of the app).
 
 ## Live
@@ -66,6 +68,15 @@ raise the version in BOTH `sw.js` (CACHE) and `js/sync.js` (APP_VER, shown in Se
   Friends need: e-mail in ALLOWED, or added by the owner in Settings > Allowed users (v97; stored in the server's
   `app_config` Durable Object). Removing someone signs out all their devices at once (v99, `revokeAll`); `allowedNow`
   checks everyone at most every 5 min, and a check without an answer must never sign anybody out.
+  **Mixed choices (vB11, `bridge` in sync.js):** a device on Cloudflare while another may be on Drive (meter >= 50%,
+  e.g. Real time chosen, or a change from another device found in Drive in the last 15 min) sends to BOTH and reads
+  Drive every 5 s (Cloudflare only at its usual pace); pictures go to the Drive app folder too (PDFs: visible copy).
+  Test switches `_setSpeed` (one pretend device's own choice: the two share localStorage), `_bridgeOff`.
+  **Direct Drive pass (vB11, owner "yes add that"):** Cloudflare blocking every call (daily requests used up) answers
+  with its own page the browser cannot read (looks like no internet). If Google answers (`googleAnswers`), that is
+  Cloudflare: own sync -> Drive for 5 min (after 2 such failures), and a missing Drive pass -> status `drivetap`
+  ("Tap for Drive"); the tap (`syncNow(true)` -> `driveDirect`, GIS token client) gets an hour-long pass straight from
+  Google, same account only. Cloudflare is asked again every 5 min. Test switches `_setDirect`, `_dropDrivePass`.
 
 ## This PC
 - Node 24 is installed (`C:\Program Files\nodejs`); no Python or Flutter. Git is `C:\Program Files\Git\cmd\git.exe` (may not be on PATH). Commits use the
