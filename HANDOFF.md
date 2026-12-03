@@ -2,8 +2,8 @@
 
 **Written:** 2026-12-03 (evening), by Claude Code. **State:** **v110 LIVE (a5af129, after-publish ALL GOOD).** Full browser
 check `tests/check.cmd` PASSED 247/247 "ready to publish" (2026-12-03 18:40, after the agy-review fixes below).
-v109 + meter fix (ab6849e) are live. Claude Code's push was blocked by its own permission check. Next: owner's OK ->
-Next: wait for the owner (iPad feedback; timer in split screen still to look at).
+Pushed after the owner said "push" (Claude Code's own push is blocked until then). Next: wait for the owner (iPad
+feedback; timer in split screen still to look at).
 
 ## v110, second part (2026-12-03): agy reviewed d75da61; each point checked against the code
 - Friend's notebook opened by link showed in the owner's own Library (liveDocs did not filter it): now hidden
