@@ -1059,11 +1059,15 @@ p {
   fill: currentColor;
 }
 .grid.list-view .pin-badge {
-  position: static;
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
-  margin-right: 4px;
+  top: 0;
+  right: 3px;
+  width: 12px;
+  height: 16px;
+  border-radius: 0 0 3px 3px;
+}
+.grid.list-view .pin-badge svg {
+  width: 9px;
+  height: 9px;
 }
 
 /* 4. MULTI-SELECT BAR & CHECKBOXES */
@@ -1119,9 +1123,11 @@ p {
   stroke-width: 2.5;
 }
 .grid.list-view .check-circle {
-  position: static;
-  margin-right: 4px;
-  flex-shrink: 0;
+  top: 50%;
+  left: 50%;
+  width: 20px;
+  height: 20px;
+  transform: translate(-50%, -50%);
 }
 
 /* Mobile responsive drawer */
@@ -1161,6 +1167,9 @@ p {
   .lib-sidebar.collapsed {
     width: 270px;
     transform: translateX(-100%);
+  }
+  .lib-sidebar.collapsed.mobile-open {
+    transform: translateX(0);
   }
 }
 
@@ -4670,7 +4679,7 @@ body.split-dragging canvas {
   pointer-events: auto;
   cursor: pointer;
   box-sizing: border-box;
-  touch-action: manipulation;
+  touch-action: none; /* a finger on it scrolls or writes like the page, not the browser */
   -webkit-tap-highlight-color: transparent;
   border-radius: 4px;
   transition: background .12s;

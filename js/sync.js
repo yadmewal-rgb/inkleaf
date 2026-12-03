@@ -17,7 +17,7 @@ import { countedFetch, countSocket, driveTrack, trackDownload, dataNow, speedNow
 import { hwOn, setHwOn, status as hwStatus, setCloudOcr, setDirectOcrReport, getHwUsage, setHwLimit, setHwModel, getHwModelConfig, getActiveHwModel, formatModelName, updateHwUsageFromServer } from './hwsearch.js';
 export { updateHwUsageFromServer };
 
-export const APP_VER = 'v109';
+export const APP_VER = 'v110';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -278,7 +278,7 @@ async function driveToken() {
 async function drive(path, opts = {}) {
   const t = await driveToken();
   const r = await http(DRIVE + path, { ...opts, headers: { Authorization: 'Bearer ' + t, ...(opts.headers || {}) } });
-  if (r.status === 401) { gTok = null; throw new Error('Google Drive refused the pass; trying again later'); }
+  if (r.status === 401) { gTok = null; const e = new Error('Google Drive refused the pass; trying again later'); e.status = 401; throw e; }
   if (!r.ok) { const e = new Error(`Google Drive error ${r.status}`); e.status = r.status; throw e; }
   return r;
 }
@@ -657,6 +657,9 @@ function warnMeter(m) {
     : `Cloudflare: ${Math.floor(top.pct)}% of today's free ${top.name} used (${fig}). It starts again at ${meterResetAt()}.${then} Details: Settings > Live sync.`, 12000);
 }
 
+// replaceChildren shows a null as the word "null": this leaves out empty parts.
+const setKids = (el, ...kids) => el.replaceChildren(...kids.filter(k => k != null && k !== false));
+
 // ---------------------------------------------------------------- sync speed and the Google Drive route (v107, v109)
 // Owner, 2026-12-03: save Cloudflare's daily free limit. Each device has a choice (Settings > Live sync > Sync speed):
 //   auto    (the default) real time through Cloudflare while every one of its three daily limits is under 50%; from
@@ -922,7 +925,9 @@ async function drivePutRecord(kind, rec) {
     let cur = d.f ? await driveRecFile(d.f) : null;
     if (!cur) cur = await driveRecFind(kind, rec.id);
     if (cur && cur.modifiedTime !== d.t) {
-      const m = await driveTake(cur, await driveRecRead(cur).catch(() => null));
+      let R = null;
+      try { R = await driveRecRead(cur); } catch (e) { if (netErr(e)) throw e; } // not read: never written over unmerged
+      const m = await driveTake(cur, R);
       if (m === BUSY) throw new Error('This record is changing here; it is sent on the next round.');
       rec = m || (await db.get(STORES[kind], rec.id)) || rec;
     }
@@ -940,6 +945,8 @@ async function drivePutRecord(kind, rec) {
   }
 }
 
+// Could not reach Drive (no internet, a Drive or sign-in error), as opposed to a file that cannot be decoded.
+const netErr = e => !!e && (e.name === 'TypeError' || e.status != null || e.signin || !navigator.onLine);
 // What other devices put in Drive since this device last looked.
 async function drivePull() {
   if (!(await driveToken().catch(() => null))) return false;
@@ -959,7 +966,9 @@ async function drivePull() {
     if (!(p.k in rank) || !p.id) continue;
     const name = p.k + '_' + p.id;
     if (dst[name] && dst[name].t === f.modifiedTime) continue; // seen (or written) here already
-    const m = await driveTake(f, await driveRecRead(f).catch(() => null));
+    let R = null;
+    try { R = await driveRecRead(f); } catch (e) { if (netErr(e)) { held = Math.min(held, Date.parse(f.modifiedTime) || 0); continue; } } // read it next round
+    const m = await driveTake(f, R);
     if (m === BUSY) { held = Math.min(held, Date.parse(f.modifiedTime) || 0); continue; }
     if (m) { changed = true; if (viaDrive() && dst[name].lm === -1) await drivePutRecord(p.k, m); }
   }
@@ -1479,7 +1488,6 @@ const IDLE_TEXT = 'Live sync is on. Everything is up to date.';
 const FILES_TEXT = 'Live sync is on. Still transferring files (PDFs, pictures)...';
 
 function setIdle() {
-  syncFailCount = 0;
   if (route === 'paused') { setStatus('paused', routeText(syncRoute())); return; }
   const how = route === 'drive' ? 'Syncing through Google Drive.' : '';
   if (assetActive || assetQ.length) setStatus('syncing', how ? how + ' Still transferring files (PDFs, pictures)...' : FILES_TEXT);
@@ -1629,9 +1637,11 @@ async function fullPass() {
     e.noDrive = true;
     throw e;
   }
+  const guests = new Set(); // friends' notebooks opened through a live link: theirs, never sent into this account
   for (const kind of ['f', 'd', 'p']) {
     const locals = await db.all(STORES[kind]);
-    await pool(6, locals, async L => { if (unsent(kind, L)) await pushRecord(kind, L); });
+    if (kind === 'd') for (const d of locals) if (d.liveShare) guests.add(d.id);
+    await pool(6, locals, async L => { if ((kind === 'd' ? guests.has(L.id) : kind === 'p' && guests.has(L.docId)) || !unsent(kind, L)) return; await pushRecord(kind, L); });
   }
   if (viaDrive()) { // removed files wait for Cloudflare; new ones go to Drive
     for (const id of await db.keys('assets')) if (!st['a_' + id] && !dst['a_' + id]) queueAsset(id, 'up');
@@ -1659,6 +1669,8 @@ async function fullPass() {
 // Upload what changed in one notebook (the one being written in). only = ids of the pages saved since the last
 // push; reading just those back, not the whole notebook, keeps writing smooth in long notebooks.
 export async function pushDoc(docId, only) {
+  const own = await db.get('docs', docId);
+  if (own && own.liveShare) return; // a friend's notebook opened through a live link: never sent into this account
   inFlightDocs.add(docId);
   scheduleTargetsUpdate();
   try {
@@ -1733,7 +1745,7 @@ function pullSoon() {
     if (!ready()) return;
     exclusive(async () => {
       lastPull = Date.now();
-      try { if (await pullAny()) bus.emit('synced'); setIdle(); } catch (e) { fail(e, false); }
+      try { if (await pullAny()) bus.emit('synced'); if (writeSeq === pushedSeq) syncFailCount = 0; setIdle(); } catch (e) { fail(e, false); }
     });
   }, wait);
 }
@@ -1772,6 +1784,7 @@ function run(fn, interactive) {
     try {
       setStatus('syncing', 'Syncing...');
       const changed = await fn();
+      syncFailCount = 0; // sending worked (a check for changes alone does not reset it: 3 failed saves must add up)
       db.setMeta('lastSync', Date.now()).catch(() => {});
       if (!assetActive && !assetQ.length) {
         pendingDocs.clear();
@@ -1804,6 +1817,7 @@ async function tick() {
       try {
         const changed = await pullAny();
         if (changed) bus.emit('synced');
+        if (writeSeq === pushedSeq) syncFailCount = 0;
         setIdle();
       } catch (e) { fail(e, false); }
     });
@@ -1827,10 +1841,13 @@ let savedPages = null;
 const savedFolders = new Set();
 
 function pushNow() {
-  const ids = [...openDocs], seq = writeSeq, only = savedPages, folders = [...savedFolders];
-  savedPages = new Set();
-  savedFolders.clear();
+  let ids = [], seq = 0, only = null, folders = [];
   return run(async () => {
+    // Taken when it runs, not when it was asked for: a push waiting behind one that failed then sees savedPages = null
+    // (check every page) instead of only the pages saved meanwhile.
+    ids = [...openDocs]; seq = writeSeq; only = savedPages; folders = [...savedFolders];
+    savedPages = new Set();
+    savedFolders.clear();
     if (!ids.length) return fullPass();
     for (const id of folders) {
       const f = await db.get('folders', id);
@@ -2148,6 +2165,7 @@ export async function stopLiveShare(docId) {
     const cur = new Set((await db.getMeta('my_shares')) || []);
     cur.delete(docId);
     await db.setMeta('my_shares', [...cur]);
+    if (cachedMyShares) cachedMyShares.delete(docId);
     const d = await db.get('docs', docId);
     if (d) { d.shared = false; await db.put('docs', d); }
   } catch {}
@@ -2475,7 +2493,7 @@ export async function shareNotebook(docId) {
 
   const drawLive = async () => {
     if (!session || !navigator.onLine) {
-      liveBox.replaceChildren(
+      setKids(liveBox, 
         h('h3', null, 'Real-time live sharing'),
         h('p', { class: 'modal-text small' }, 'Sign in to sync to get a live share link so friends can watch your annotations in real time.')
       );
@@ -2522,7 +2540,7 @@ export async function shareNotebook(docId) {
           }, '✏️ Can edit')
         );
 
-        liveBox.replaceChildren(
+        setKids(liveBox, 
           h('h3', null, 'Real-time live sharing'),
           h('p', { class: 'modal-text' }, 'Share with your friend so they can view the notebook and see your annotations live.'),
           modeChips,
@@ -2581,7 +2599,7 @@ export async function shareNotebook(docId) {
         });
         picker.refreshChips(serverFriends);
 
-        liveBox.replaceChildren(
+        setKids(liveBox, 
           h('h3', null, 'Real-time live sharing'),
           h('div', { class: 'row', style: 'align-items: center; gap: 8px; margin: 8px 0;' },
             h('input', { class: 'inp sm', type: 'text', readonly: true, value: shareUrl, style: 'flex: 1;' }),
@@ -3152,7 +3170,7 @@ export async function openSettings() {
     if (key === speedKey) return; // unchanged (redrawn every 2 s while open)
     speedKey = key;
     const signed = !!session && !cfg.off;
-    speedBox.replaceChildren(
+    setKids(speedBox, 
       h('b', { style: 'font-size: 13px; display: block; margin-bottom: 6px;' }, 'Sync speed'),
       h('div', { class: 'row', style: 'gap: 6px; flex-wrap: wrap;' }, ...Object.entries(SPEEDS).map(([k, label]) => h('button', {
         class: 'btn sm' + (r.chosen === k ? ' primary' : ''), type: 'button', 'data-speed': k, 'aria-pressed': r.chosen === k ? 'true' : 'false',

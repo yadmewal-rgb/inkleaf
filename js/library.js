@@ -173,7 +173,13 @@ export async function appendPdfToDoc(file, docId) {
 
 export async function promptImportPdf(file, currentFolderId = null) {
   if (!file) return null;
-  const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name);
+  // The name decides first: a file shared from another app often comes without a type (it was then taken for a PDF).
+  if (/\.goodnotes$/i.test(file.name)) {
+    const doc = await importGoodnotes(file, currentFolderId);
+    if (doc && doc.id) location.hash = '#/d/' + doc.id;
+    return doc ? [doc.id] : null;
+  }
+  const isPdf = !/\.(inkleaf|json)$/i.test(file.name) && (/pdf$/i.test(file.type) || /\.pdf$/i.test(file.name));
   if (!isPdf) {
     if (/\.(inkleaf|json)$/i.test(file.name)) {
       const ids = await importBackup(file);
@@ -992,6 +998,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
         label: 'Stop sharing', icon: I.close, danger: true, onClick: async () => {
           if (!await confirmBox('Stop sharing', `Stop sharing "${d.title}"? Anyone looking at it will be disconnected.`, 'Stop sharing', true)) return;
           await stopLiveShare(d.id);
+          myShares.delete(d.id);
           toast(`Stopped sharing "${d.title}"`);
           render();
         }
@@ -1045,9 +1052,11 @@ export async function mountLibrary(root, folderId, opts = {}) {
       isFolderShared ? {
         label: 'Stop sharing folder', icon: I.close, danger: true, onClick: async () => {
           if (!await confirmBox('Stop sharing folder', `Stop sharing all notebooks in "${f.name}"?`, 'Stop sharing', true)) return;
-          const allDocs = await db.all('docs');
-          for (const d of allDocs.filter(x => x.folderId === f.id)) await stopLiveShare(d.id);
-          mySharedFolders.delete(f.id);
+          const [allDocs, allF] = await Promise.all([db.all('docs'), db.all('folders')]);
+          const inside = new Set([f.id]); // the folder and every folder within it
+          for (let grew = true; grew;) { grew = false; for (const x of allF) if (x.parentId && inside.has(x.parentId) && !inside.has(x.id)) { inside.add(x.id); grew = true; } }
+          for (const d of allDocs.filter(x => inside.has(x.folderId) && (x.shared || myShares.has(x.id)))) { await stopLiveShare(d.id); myShares.delete(d.id); }
+          for (const id of inside) mySharedFolders.delete(id);
           await db.setMeta('my_shared_folders', [...mySharedFolders]);
           toast(`Stopped sharing folder "${f.name}"`);
           render();
@@ -1091,13 +1100,14 @@ export async function mountLibrary(root, folderId, opts = {}) {
                   try {
                     const { doc: liveDoc } = await fetchLiveDoc(item.shareId);
                     const fresh = await db.get('docs', liveDoc.id);
-                    if (fresh) {
-                      delete fresh.liveShare;
-                      fresh.title = (item.title || fresh.title) + ' (Copy)';
-                      fresh.id = Math.random().toString(36).slice(2, 18);
-                      fresh.modified = Date.now();
-                      fresh.created = Date.now();
-                      await db.put('docs', fresh);
+                    if (fresh) { // a whole copy, pages included, of the user's own (it copied only the title before)
+                      const copy = await duplicateDoc(fresh);
+                      delete copy.liveShare;
+                      delete copy.canWrite;
+                      delete copy.shared;
+                      copy.title = (item.title || fresh.title) + ' (Copy)';
+                      copy.folderId = null;
+                      await db.put('docs', copy);
                     }
                     b.done();
                     toast(`Saved copy of "${item.title}" to your Library!`);

@@ -531,6 +531,24 @@ export function textLines(it) {
 
 export const textHeight = it => textLines(it).length * it.fs * LH;
 
+// Where each word of a typed box is drawn (lines wrapped exactly as drawText does): for the spelling marks.
+// at = where the word starts in it.s.
+export function textWordBoxes(it) {
+  const lines = textLines(it), lh = it.fs * LH, out = [];
+  mctx.font = fontOf(it);
+  let cur = 0;
+  lines.forEach((l, i) => {
+    const lw = mctx.measureText(l).width;
+    const x0 = it.al === 'c' ? it.x + (it.w - lw) / 2 : it.al === 'r' ? it.x + it.w - lw : it.x;
+    for (const m of l.matchAll(/\S+/g)) {
+      const at = it.s.indexOf(m[0], cur);
+      if (at >= 0) cur = at + m[0].length;
+      out.push({ word: m[0], at, x0: x0 + mctx.measureText(l.slice(0, m.index)).width, y0: it.y + i * lh, w: mctx.measureText(m[0]).width, h: lh });
+    }
+  });
+  return out;
+}
+
 function drawText(ctx, it, ox = it.x, oy = it.y) {
   ctx.font = fontOf(it);
   ctx.fillStyle = it.c;

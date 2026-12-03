@@ -932,12 +932,27 @@ export async function mountEditor(root, docId, opts = {}) {
     if (prefs.spellcheck === false) return;
     for (const mark of activeSpellMarks) {
       const line = h('div', { class: 'spell-mark-line' });
+      // A press here belongs to the page: writing and erasing start on an underlined word as anywhere (the mark took
+      // the press before, so nothing could be written or erased there). A finger tap or a click opens the suggestions.
       const el = h('div', {
         class: 'spell-mark',
         title: `Spelling: "${mark.word}" — tap for suggestions`,
-        onclick: e => {
-          e.stopPropagation();
-          showSpellPopover(el, mark);
+        onpointerdown: e => {
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          const x0 = e.clientX, y0 = e.clientY, t0 = performance.now(), pid = e.pointerId;
+          onDown(e);
+          if (e.pointerType === 'pen') return; // the Pencil always writes (a tap is a dot)
+          const up = ev => {
+            if (ev.pointerId !== pid) return;
+            vp.removeEventListener('pointerup', up, true);
+            vp.removeEventListener('pointercancel', up, true);
+            if (ev.type === 'pointerup' && performance.now() - t0 < 400 && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) {
+              if (action) cancelAction();
+              showSpellPopover(el, mark);
+            }
+          };
+          vp.addEventListener('pointerup', up, true);
+          vp.addEventListener('pointercancel', up, true);
         }
       }, line);
       mark.el = el;
@@ -1066,16 +1081,15 @@ export async function mountEditor(root, docId, opts = {}) {
       toast(`Copied "${replacement}" to clipboard. Correct with pen or eraser anytime.`);
       return;
     } else if (mark.kind === 'tx' && mark.item) {
-      const oldItem = { ...mark.item };
-      const idx = mark.item.s.indexOf(mark.word);
+      const oldItem = mark.item;
+      const idx = mark.at != null && oldItem.s.startsWith(mark.word, mark.at) ? mark.at : oldItem.s.indexOf(mark.word);
       if (idx !== -1) {
-        mark.item.s = mark.item.s.slice(0, idx) + replacement + mark.item.s.slice(idx + mark.word.length);
-        mark.item.m = Date.now();
-        pushUndo({
-          pageId: pv.page.id,
-          add: [{ ...mark.item }],
-          remove: [oldItem]
-        });
+        // A new box object: the drawn lines are kept per box object, so changing the old one kept the old word on screen.
+        const fixed = { ...oldItem, s: oldItem.s.slice(0, idx) + replacement + oldItem.s.slice(idx + mark.word.length) };
+        removeItems(pv.page, [oldItem]);
+        addItems(pv.page, [fixed]);
+        pushUndo({ pageId: pv.page.id, add: [fixed], remove: [oldItem] });
+        queueInk(pv);
         dirty(pv.page);
         renderPv(pv);
         toast(`Corrected to "${replacement}" (undo anytime)`);
@@ -1399,6 +1413,7 @@ export async function mountEditor(root, docId, opts = {}) {
   }
 
   function undo() {
+    commitText(); // a text box being typed in is closed first: its text becomes the change undone (Redo kept)
     const op = undoStack.pop();
     if (!op) return;
     redoStack.push(op);
@@ -1407,6 +1422,7 @@ export async function mountEditor(root, docId, opts = {}) {
   }
 
   function redo() {
+    commitText();
     const op = redoStack.pop();
     if (!op) return;
     undoStack.push(op);
@@ -1468,7 +1484,12 @@ export async function mountEditor(root, docId, opts = {}) {
 
     if (pencilOnly() && e.pointerType === 'touch') {
       p.ignored = false;
-      if ((action && action.ptype === 'pen') || performance.now() - lastPenT < PALM_MS) clearPointerHold(); // a resting hand does not open the hold menu
+      if ((action && action.ptype === 'pen') || performance.now() - lastPenT < PALM_MS) { // the resting hand while writing
+        p.ignored = true;
+        clearPointerHold();
+        if (dbg) dbgEv(e, 'palm');
+        return;
+      }
       const ts = [...ptrs.values()].filter(q => q.type === 'touch' && !q.ignored);
       if (ts.length >= 2) {
         clearPointerHold();
@@ -2391,6 +2412,9 @@ export async function mountEditor(root, docId, opts = {}) {
   function endErase(a, e) {
     if (!e || e.pointerType === 'touch') eraserCur.hidden = true;
     if (!a.removed.size && !a.added.size) return;
+    const send = opts.liveShare ? sendGuestLiveDelta : sendLiveDelta; // erasing was never streamed live
+    if (a.removed.size) send(doc.id, a.pv.page.id, { remove: [...a.removed.keys()] });
+    if (a.added.size) send(doc.id, a.pv.page.id, { add: [...a.added.values()] });
     pushUndo({ pageId: a.pv.page.id, remove: [...a.removed.values()], add: [...a.added.values()] });
     dirty(a.pv.page);
   }
@@ -4475,7 +4499,8 @@ export async function mountEditor(root, docId, opts = {}) {
 
   async function duplicatePage(i) {
     const src = pages[i], t = Date.now();
-    const pg = { ...src, id: uid(), dels: {}, modified: t, items: src.items.map(it => ({ ...it, id: uid(), m: t })) };
+    const { hw, ...rest } = src; // its handwriting-search data names the old strokes: made afresh for the copy
+    const pg = { ...rest, id: uid(), dels: {}, modified: t, items: src.items.map(it => ({ ...it, id: uid(), m: t })) };
     pages.splice(i + 1, 0, pg);
     dirtyPages.add(pg);
     structureChanged(i + 1);
@@ -5197,7 +5222,7 @@ export async function mountEditor(root, docId, opts = {}) {
     const selectPreset = (p) => {
       TM.activeTag = p.name;
       TM.activeColor = p.color || '#e03131';
-      TM.dur = (p.dur || 25) * 60000;
+      TM.dur = TM.focusDur = (p.dur || 25) * 60000;
       TM.breakDur = (p.breakDur || 5) * 60000;
       TM.loops = p.loops || 4;
       TM.autoStart = p.autoStart !== false;
@@ -5307,7 +5332,7 @@ export async function mountEditor(root, docId, opts = {}) {
               TM.type = selMode;
               TM.activeTag = name;
               TM.activeColor = selColor;
-              TM.dur = dur * 60000;
+              TM.dur = TM.focusDur = dur * 60000;
               TM.breakDur = breakDur * 60000;
               TM.loops = loops;
               TM.autoStart = selAutoStart;
@@ -5356,8 +5381,8 @@ export async function mountEditor(root, docId, opts = {}) {
       if (TM.type === 'stopwatch') return;
       const maxRounds = TM.loops || 4;
       const curPreset = (TM.presets || []).find(p => p.name === TM.activeTag);
-      const focusMs = (curPreset ? curPreset.dur : 25) * 60000;
-      const breakMs = (curPreset ? curPreset.breakDur : 5) * 60000;
+      const focusMs = TM.focusDur || (curPreset ? curPreset.dur : 25) * 60000; // the lengths in use (a custom one was lost on Skip)
+      const breakMs = TM.breakDur || (curPreset ? curPreset.breakDur : 5) * 60000;
 
       if (TM.mode === 'focus') {
         const isLast = (TM.round || 1) >= maxRounds;
@@ -5497,8 +5522,8 @@ export async function mountEditor(root, docId, opts = {}) {
 
           const maxRounds = TM.loops || 4;
           const curPreset = (TM.presets || []).find(p => p.name === TM.activeTag);
-          const focusMs = (curPreset ? curPreset.dur : 25) * 60000;
-          const breakMs = (curPreset ? curPreset.breakDur : 5) * 60000;
+          const focusMs = TM.focusDur || (curPreset ? curPreset.dur : 25) * 60000;
+          const breakMs = TM.breakDur || (curPreset ? curPreset.breakDur : 5) * 60000;
           const shouldAutoStart = TM.autoStart !== false;
 
           if (TM.mode === 'focus') {

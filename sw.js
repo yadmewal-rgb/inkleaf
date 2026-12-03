@@ -1,7 +1,7 @@
 // Offline first: the app opens from the copy kept on this device, without waiting for the network (fast on weak
 // Wi-Fi, and it opens when the connection is on but answers nothing). A new version comes as a new sw.js (every
 // release raises CACHE): it fetches the whole new copy in the background, takes over, and the page offers a reload.
-const CACHE = 'inkleaf-v109';
+const CACHE = 'inkleaf-v110';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/util.js', 'js/icons.js', 'js/ui.js', 'js/db.js', 'js/render.js',
@@ -66,7 +66,7 @@ self.addEventListener('fetch', e => {
           await cache.put('shared_file', new Response(targetFile, {
             headers: {
               'X-File-Name': encodeURIComponent(targetFile.name || 'shared.pdf'),
-              'X-File-Type': targetFile.type || 'application/pdf'
+              'X-File-Type': targetFile.type || '' // no type: the app goes by the name (.inkleaf, .goodnotes, .pdf)
             }
           }));
           return Response.redirect('./?shared=1', 303);

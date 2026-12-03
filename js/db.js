@@ -171,6 +171,14 @@ export async function trashFolder(f) {
 export async function restoreItem(store, rec) {
   const r = { ...rec, modified: Date.now() };
   delete r.trashed;
+  const key = store === 'folders' ? 'parentId' : 'folderId';
+  if (r[key]) { // its folder (or one around it) is in the Bin or gone: then it comes back at the top level, not out of sight
+    const folders = new Map((await db.all('folders')).map(f => [f.id, f]));
+    for (let id = r[key], n = 0; id && n < 50; id = (folders.get(id) || {}).parentId, n++) {
+      const f = folders.get(id);
+      if (!f || f.deleted || f.trashed) { r[key] = null; break; }
+    }
+  }
   await db.put(store, r);
 }
 
@@ -331,8 +339,9 @@ export async function duplicateDoc(doc) {
   for (const pid of doc.pages) {
     const p = byId.get(pid);
     if (!p) continue;
+    const { hw, ...rest } = p; // its handwriting-search data names the old strokes: made afresh for the copy
     pages.push({
-      ...p, id: uid(), docId: copyId, dels: {}, modified: t,
+      ...rest, id: uid(), docId: copyId, dels: {}, modified: t,
       items: p.items.map(it => ({ ...it, id: uid(), m: t }))
     });
   }

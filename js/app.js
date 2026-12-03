@@ -194,7 +194,7 @@ window.addEventListener('hashchange', go);
       if (res) {
         const blob = await res.blob();
         const name = decodeURIComponent(res.headers.get('X-File-Name') || 'shared.pdf');
-        const type = res.headers.get('X-File-Type') || 'application/pdf';
+        const type = res.headers.get('X-File-Type') || '';
         const file = new File([blob], name, { type });
         await cache.delete('shared_file');
         setTimeout(() => promptImportPdf(file), 400);

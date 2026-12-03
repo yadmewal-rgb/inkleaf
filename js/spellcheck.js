@@ -7,6 +7,7 @@
 // Each line is a commonness level (10 = most common) and its words; suggestions put common words first.
 // It is read after the app has started, in small steps so writing never stutters; until then nothing is marked.
 import { bus } from './util.js';
+import { textWordBoxes } from './render.js';
 
 const DICT_STORAGE_KEY = 'inkleaf.user_dict';
 
@@ -338,19 +339,12 @@ export function findSpellingErrorsOnPage(page, hwData) {
   // 2. Check typed text items (it.t === 'tx')
   for (const it of page.items) {
     if (it.t !== 'tx' || !it.s) continue;
-    const words = it.s.split(/\s+/).filter(Boolean);
-    const fs = it.fs || 16;
-    for (const w of words) {
+    // Each word where it is really drawn (lines wrapped as on screen; this was a guess of 40 letters a line).
+    for (const b of textWordBoxes(it)) {
+      const w = b.word;
       const res = checkWord(w);
       if (res.misspelled) {
-        // Approximate word position in text box
-        const idx = it.s.indexOf(w);
-        const prefix = it.s.slice(0, idx);
-        const charW = fs * 0.55;
-        const wx0 = it.x + (prefix.length % 40) * charW;
-        const line = Math.floor(prefix.length / 40);
-        const wy0 = it.y + line * fs * 1.3;
-        const ww = Math.max(20, w.length * charW);
+        const idx = b.at, wx0 = b.x0, wy0 = b.y0, ww = Math.max(8, b.w), fs = b.h;
         const markId = `sp-tx-${it.id}-${idx}`;
         if (!seenIds.has(markId)) {
           seenIds.add(markId);
@@ -361,6 +355,7 @@ export function findSpellingErrorsOnPage(page, hwData) {
             clean: res.clean,
             box: { x0: wx0, y0: wy0, x1: wx0 + ww, y1: wy0 + fs, w: ww, h: fs },
             item: it,
+            at: idx,
             color: it.c || '#1a1a1a',
             pageId: page.id
           }, res));

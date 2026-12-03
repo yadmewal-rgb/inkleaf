@@ -722,6 +722,7 @@ export class User extends DurableObject {
       if (!sh) return json({ error: 'invalid-share' }, 404);
 
       // Access control if restricted to specific emails
+      let guestEmail = ''; // kept with a live connection, so removing this friend can end it
       if (sh.allowedEmails && sh.allowedEmails.trim()) {
         const allowed = sh.allowedEmails.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
         const ownerEmail = String(this.kvGet('email') || '').toLowerCase();
@@ -736,7 +737,6 @@ export class User extends DurableObject {
         if (!guestSub || !/^\d+$/.test(guestSub)) {
           return json({ error: 'signin-required', message: 'Invalid session. Please sign in with Google.' }, 401);
         }
-        let guestEmail = '';
         try {
           const guestStub = this.env.USER.get(this.env.USER.idFromName(guestSub));
           guestEmail = await guestStub.emailFor(guestToken);
@@ -755,7 +755,7 @@ export class User extends DurableObject {
         if (req.headers.get('Upgrade') !== 'websocket') return json({ error: 'websocket' }, 426);
         const pair = new WebSocketPair();
         this.ctx.acceptWebSocket(pair[1]);
-        pair[1].serializeAttachment({ ok: true, guest: true, docId: sh.docId, canWrite: !!sh.canWrite, secret });
+        pair[1].serializeAttachment({ ok: true, guest: true, docId: sh.docId, canWrite: !!sh.canWrite, secret, email: guestEmail || '' });
         pair[1].send(JSON.stringify({ hello: true, live: true, docId: sh.docId, canWrite: !!sh.canWrite }));
         return new Response(null, { status: 101, webSocket: pair[0] });
       }
@@ -921,14 +921,18 @@ export class User extends DurableObject {
       } else {
         this.sql.exec('UPDATE shares SET canWrite = ?, folderId = ?, folderName = ? WHERE docId = ?', canWrite ? 1 : 0, effFolderId, effFolderName, docId);
       }
+      this.broadcastLive(docId, { live: true, type: 'perm', docId, canWrite: !!canWrite, allowedEmails });
+      // A friend taken off the list loses the live connection now, not when they reload (they could still see and send strokes).
+      const stillAllowed = allowedEmails === undefined ? null : String(allowedEmails || '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
+      const ownerEmail = String(this.kvGet('email') || '').toLowerCase();
       for (const ws of this.ctx.getWebSockets()) {
         const a = ws.deserializeAttachment() || {};
         if (a.guest && a.docId === docId) {
+          if (stillAllowed && stillAllowed.length && a.email !== ownerEmail && !stillAllowed.includes(a.email || '')) { try { ws.close(4003, 'removed'); } catch { /* closing */ } continue; }
           a.canWrite = !!canWrite;
           ws.serializeAttachment(a);
         }
       }
-      this.broadcastLive(docId, { live: true, type: 'perm', docId, canWrite: !!canWrite, allowedEmails });
 
       // Update registry
       try {
@@ -975,6 +979,11 @@ export class User extends DurableObject {
       const docId = p[1];
       this.sql.exec('DELETE FROM shares WHERE docId = ?', docId);
       this.broadcastLive(docId, { live: true, type: 'revoked', docId });
+      // and their live connections end (they stayed open, still able to see and send strokes)
+      for (const ws of this.ctx.getWebSockets()) {
+        const a = ws.deserializeAttachment() || {};
+        if (a.guest && a.docId === docId) { try { ws.close(4003, 'revoked'); } catch { /* closing */ } }
+      }
       try {
         const reg = this.env.USER.get(this.env.USER.idFromName('shares_registry'));
         await reg.fetch(new Request('http://internal/registry/del', {

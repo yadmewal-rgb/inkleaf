@@ -1,7 +1,32 @@
 # Handoff
 
-**Written:** 2026-12-03, by Claude Code. **State:** **v109 LIVE** (44a9e35, check 235/235 "ready to publish",
-after-publish ALL GOOD), plus the meter fix ab6849e (live, ALL GOOD, live /meter gives real figures again). v108 (2ca25d9) and v107 also went live today. Nothing half-done.
+**Written:** 2026-12-03 (evening), by Claude Code. **State:** **v110 committed locally, NOT pushed, NOT yet checked in
+the browser** (code + server checks 73/73). v109 + meter fix (ab6849e) are live. Next: ask the owner, run `tests/check.cmd`
+(12 new browser checks may need tuning), then publish + `tests/after-publish.cmd`.
+
+## v110 (2026-12-03): fixes from a code review the owner pasted (another agent's, no files changed by it)
+Every claim was checked against the code first. Real and fixed:
+- "Save a personal copy" copied only the title: now duplicateDoc (pages too). A friend's notebook opened by link
+  (doc.liveShare) was uploaded into the owner's account by fullPass/pushDoc: now skipped.
+- "Apple Pencil only": a resting palm scrolled and a 2nd touch cancelled the stroke: now ignored like normal mode.
+- Drive: a read failure (network / 5xx / 401) marked the file seen for good, and drivePutRecord overwrote unmerged:
+  now held for next round / thrown (`netErr`). Drive 401 errors now carry status.
+- syncFailCount reset by every successful pull, so 3 failed pushes never switched to Drive: now reset by a successful
+  run (or a pull with nothing unsent). pushNow takes savedPages when it RUNS (a push queued behind a failed one checks all).
+- Undo/Redo with a text box open: commitText first (Redo was wiped).
+- Spell marks: overlay is a sibling of .vp, so a press on a mark never reached the page: marks forward pointerdown to
+  onDown; finger tap/click (not the Pencil) opens suggestions. Typed fix made a new item (render.js lineCache is per
+  object, old text stayed). Marks placed with render.js `textWordBoxes` (was "40 letters a line").
+- CSS: phone drawer when collapsed on desktop; list view pin/check circle clipped (now absolute on the cover).
+- "nullnull" under Sync speed (my v109 bug) + share box: `setKids` drops nulls.
+- Server: guest live sockets closed on stop sharing / when a friend is removed (attachment keeps `email`); library badge
+  and cachedMyShares updated at once; stopping a folder share includes subfolders.
+- Erasing streamed live; copied page/notebook drops `hw`; restore from Bin into a trashed folder -> top level;
+  shared .inkleaf/.goodnotes go by name (sw no longer defaults the type to PDF); timer Skip uses TM.focusDur/breakDur.
+Wrong in the review (not changed): deleted pages "coming back" (loadPages filters them), "page 1 overwritten"
+(lastPage is 1-based), images missing from Drive (all assets get a Drive copy once linked).
+Not done: timer split-screen toggle / overlap (not confirmed by reading; look on the iPad), scan.js canvases not zeroed.
+No check for the failure counter (backoff makes it take > 2 min).
 
 ## Meter fix (2026-12-03, after v109)
 - Owner pasted Settings showing all three limits "not known". Live `GET /meter` answered 500 "This promise was

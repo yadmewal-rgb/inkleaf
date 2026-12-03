@@ -455,6 +455,43 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await key('y', 'ctrlKey:true,'); ok('redo', (await items(count(3))).length === 3);
     await key('z', 'ctrlKey:true,');
     noErrors('drawing');
+    // Review 2026-12-03: Undo while a text box was open closed it (a change of its own) and wiped Redo.
+    await sleep(500);
+    await key('t'); await draw([[720, 620], [721, 620]]);
+    const tbox = await until(() => c.ev(`return !!document.querySelector('.overlay textarea')`), 3000);
+    const ur = tbox && await c.ev(`const ta=document.querySelector('.overlay textarea');ta.value='NOTE1';ta.dispatchEvent(new Event('input',{bubbles:true}));
+      const btn=t=>[...document.querySelectorAll('button')].find(b=>b.title.startsWith(t)&&b.offsetParent);const wait=ms=>new Promise(r=>setTimeout(r,ms));
+      btn('Undo').click();await wait(300);const afterUndo={redo:!btn('Redo').disabled,box:!!document.querySelector('.overlay textarea')};
+      btn('Redo').click();await wait(300);return afterUndo`);
+    const urItems = await items(v => v.some(i => i.t === 'tx' && i.s === 'NOTE1'));
+    ok('Undo with a text box open: the typing is undone and Redo brings it back', !!tbox && ur && ur.redo && !ur.box && urItems.some(i => i.t === 'tx' && i.s === 'NOTE1'), { tbox, ur, items: urItems.map(i => i.t) });
+    await key('z', 'ctrlKey:true,'); await key('p');
+    // Review 2026-12-03: "Apple Pencil only" did not ignore a resting palm: it scrolled, and a second touch ended the stroke.
+    await c.ev(`${E.D}const p=(await D.db.getMeta('prefs'))||{};p.applePencilOnly=true;await D.db.setMeta('prefs',p);`);
+    await reopen();
+    const nPen0 = (await items(() => true)).length;
+    const palm = await c.ev(`const v=document.querySelector('.vp'),w=document.querySelector('.world'),before=w.style.transform;
+      const P=(t,id,type,x,y)=>v.dispatchEvent(new PointerEvent(t,{pointerId:id,pointerType:type,pressure:.6,clientX:x,clientY:y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true}));
+      const wait=ms=>new Promise(r=>setTimeout(r,ms));
+      P('pointerdown',31,'pen',300,640);for(let i=1;i<=4;i++){P('pointermove',31,'pen',300+i*20,640);await wait(10);}
+      P('pointerdown',32,'touch',800,700);for(let i=1;i<=5;i++){P('pointermove',32,'touch',800,700-i*30);await wait(10);}
+      P('pointerdown',33,'touch',860,720);P('pointermove',33,'touch',860,650);
+      for(let i=5;i<=8;i++){P('pointermove',31,'pen',300+i*20,640);await wait(10);}
+      P('pointerup',31,'pen',460,640);P('pointerup',32,'touch',800,550);P('pointerup',33,'touch',860,650);await wait(600);
+      return {moved:w.style.transform!==before}`);
+    const nPen1 = (await items(v => v.length === nPen0 + 1)).length;
+    ok('"Apple Pencil only": a resting palm neither scrolls nor ends the stroke', nPen1 === nPen0 + 1 && !palm.moved, { strokes: nPen1 - nPen0, palm });
+    await c.ev(`${E.D}const p=(await D.db.getMeta('prefs'))||{};p.applePencilOnly=false;await D.db.setMeta('prefs',p);`);
+    await reopen();
+    // Review 2026-12-03: an item put back from the Bin into a folder that is itself in the Bin vanished; a copied page or
+    // notebook kept the old page's handwriting-search data (it names the old strokes).
+    const binx = await c.ev(`${E.D}const f=await D.createFolder('BINF');const d=await D.createDoc({title:'IN BINF',folderId:f.id});
+      await D.trashDoc(await D.db.get('docs',d.id));await D.trashFolder(await D.db.get('folders',f.id));
+      await D.restoreItem('docs',await D.db.get('docs',d.id));const r=await D.db.get('docs',d.id);
+      const p=(await D.db.byDoc(d.id))[0];p.hw={v:1,r:[{ids:['old']}]};await D.db.put('pages',p);
+      const cp=await D.duplicateDoc(r);const cpp=(await D.db.byDoc(cp.id))[0];return {folder:r.folderId,trashed:!!r.trashed,hw:!!cpp.hw}`);
+    ok('put back from the Bin into a folder still in the Bin: it shows at the top level', binx.folder === null && !binx.trashed, binx);
+    ok('a copied notebook does not keep the old handwriting-search data', !binx.hw, binx);
     await sleep(500); // (pen input just now would make the next touches count as a palm)
     await key('l'); await draw([[270, 240], [400, 235], [510, 240], [515, 300], [510, 345], [400, 350], [270, 345], [268, 300], [270, 242]]);
     ok('the lasso selects', await c.ev(`return !document.querySelector('.selbar').hidden`));
@@ -515,9 +552,31 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await c.ev(noPops + `location.hash='#/d/${spDoc}'`);
     const marks = await until(() => c.ev(`return document.querySelectorAll('.spell-mark').length`), 5000);
     ok('a page is checked when the notebook opens', marks === 1, marks);
-    await c.ev(`document.querySelector('.spell-mark')?.click()`); await sleep(300);
+    // A finger tap on the mark (press on the mark, the rest goes to the page as in the app)
+    const tapMark = type => c.ev(`const m=document.querySelector('.spell-mark'),v=document.querySelector('.vp'),r=m.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+      const o=t=>({pointerId:9,pointerType:'${type}',pressure:.6,clientX:x,clientY:y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true});
+      m.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown')));await new Promise(r=>setTimeout(r,60));v.dispatchEvent(new PointerEvent('pointerup',o('pointerup')));await new Promise(r=>setTimeout(r,300));`);
+    await tapMark('touch');
     const sugBtn = await c.ev(`return [...document.querySelectorAll('.spell-sug-word')].map(s=>s.textContent).join(',')`);
     ok('tapping the mark shows the suggestion', sugBtn.split(',')[0] === 'government', sugBtn);
+    // Review 2026-12-03: choosing it changes the box at once on screen (the old word stayed drawn), and the Pencil
+    // writes on an underlined word (the mark took the press).
+    const fix = await c.ev(`const R=await import('/js/render.js');[...document.querySelectorAll('.spell-sug-btn')][0].click();await new Promise(r=>setTimeout(r,700));${E.D}
+      const it=(await D.db.byDoc('${spDoc}'))[0].items.find(i=>i.t==='tx');return {s:it&&it.s,lines:it?R.textLines(it).join('|'):''}`);
+    ok('choosing a suggestion fixes the typed box and draws the new word at once', fix.s === 'The government of India' && fix.lines.includes('government'), fix);
+    await c.ev(`${E.D}const p=(await D.db.byDoc('${spDoc}'))[0];p.items=[{id:'tx2',t:'tx',x:80,y:80,w:300,s:'The goverment of India',fs:16,c:'#000',z:1,m:Date.now()}];p.modified=Date.now();await D.db.put('pages',p);`);
+    await c.ev(noPops + `location.hash='#/'`); await until(() => c.ev(edGone), 6000);
+    await c.ev(noPops + `location.hash='#/d/${spDoc}'`);
+    await until(() => c.ev(`return document.querySelectorAll('.spell-mark').length`), 5000);
+    await key('p');
+    await c.ev(`const m=document.querySelector('.spell-mark'),v=document.querySelector('.vp'),r=m.getBoundingClientRect(),x=r.left+4,y=r.top+r.height/2;
+      const o=(t,dx)=>({pointerId:11,pointerType:'pen',pressure:.6,clientX:x+dx,clientY:y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true});
+      m.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown',0)));for(let i=1;i<=8;i++){v.dispatchEvent(new PointerEvent('pointermove',o('pointermove',i*8)));await new Promise(r=>setTimeout(r,10));}
+      v.dispatchEvent(new PointerEvent('pointerup',o('pointerup',64)));await new Promise(r=>setTimeout(r,900));`);
+    const penOnMark = await until(async () => (await c.ev(`${E.D}return (await D.db.byDoc('${spDoc}'))[0].items.filter(i=>i.t==='s').length`)) || 0, 4000);
+    ok('the Pencil writes over an underlined word', penOnMark === 1, penOnMark);
+    const ml = await c.ev(`const S=await import('/js/spellcheck.js');const e=S.findSpellingErrorsOnPage({id:'x',items:[{id:'t3',t:'tx',x:50,y:100,w:400,s:'Hello there\\nThe goverment',fs:20,c:'#000'}]});return e.map(m=>Math.round(m.box.y0))`);
+    ok('a mark on the second line of a typed box sits on that line', ml.length === 1 && ml[0] === 126, ml);
     // Owner, 2026-11-28: "increase zoom level in pdfs". Ctrl + wheel all the way in now goes to 20x (was 6x).
     await c.ev(`document.querySelectorAll('.pop').forEach(p=>p.remove())`);
     const zm = await c.ev(`${E.D}const pw=(await D.db.byDoc('${spDoc}'))[0].w;const vp=document.querySelector('.vp'),r=vp.getBoundingClientRect();
@@ -907,6 +966,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         return J({error:'not in the pretend Drive: '+m+' '+p},400);}};
       window.CF={n:{a:0,b:0},quota:''};window.METER={rr:10,rw:0,rq:0};
       window.FDW=async(f,u,o={})=>{u=String(u);
+        if(CF.failReadFor===f&&u.includes('alt=media')){CF.failReadFor='';return J({error:{message:'busy'}},503);} // one read fails (weak internet)
         if(u.startsWith('https://www.googleapis.com'))return FD.fetch(u,o);
         if(u.endsWith('/google-token'))return J({access_token:'gt',exp:Date.now()+3e6,seal:'seal1'});
         if(u.endsWith('/drive-pass'))return J({access_token:'gt',exp:Date.now()+3e6});
@@ -950,6 +1010,11 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const driveFiles = await c.ev(`return [...FD.files.values()].map(f=>f.name).filter(n=>/^r_/.test(n)).sort().join(',')`);
     ok('through Drive: only what changed goes to Drive (not the whole library)', driveFiles.includes('r_d_' + one) && driveFiles.includes('r_p_' + pg1) && driveFiles.split(',').length <= 4, driveFiles);
     ok('through Drive: Cloudflare is not used for own sync', (await c.ev('return CF.n.a+CF.n.b')) === n0 && (await seq()) === s1q, { requests: (await c.ev('return CF.n.a+CF.n.b')) - n0 });
+    // Review 2026-12-03: a Drive file that could not be read once was taken as seen and skipped for good.
+    await c.ev("CF.failReadFor='b'");
+    await stroke('a', 'w1');
+    await until(async () => (await strokesOn('b')).includes('w1'), 15000);
+    ok('through Drive: a file that could not be read once (weak internet) is read again, not skipped', (await strokesOn('b')).includes('w1') && !(await c.ev('return CF.failReadFor')), { b: await strokesOn('b'), left: await c.ev('return CF.failReadFor') });
     // Back under 50% (the next day): Cloudflare again, and what went by Drive goes there too
     await meterAt(10);
     await until(async () => (await routes()) === 'live,live', 5000);
@@ -1028,6 +1093,11 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await meterAt(10);
     for (const f of ['a', 'b']) await on(f, `${S_}S._setDrivePace(2000,10000,5000);S._setHttp((u,o)=>fetch(u,o));`);
     await c.ev(`localStorage.removeItem('inkleaf.syncSpeed');localStorage.removeItem('inkleaf.meterWarned');`);
+    // Review 2026-12-03: a friend's notebook opened through a live link was sent into this person's own account.
+    const gid = await on('a', `${E.D}const d=await D.createDoc({title:'FRIENDS'});const x=await D.db.get('docs',d.id);x.liveShare='x_y';x.modified=Date.now();await D.db.put('docs',x);return d.id`);
+    await on('a', `${S_}await S.syncNow(false)`); await settle();
+    const gOnCf = (await call(s1.token, `/blob/d/${gid}/0`)).status;
+    ok("a friend's notebook opened through a link is never sent into your own account", gOnCf === 404, gOnCf);
     // a view-only guest
     const sh = await js(await call(s1.token, '/share/' + one, { method: 'POST', body: JSON.stringify({ allowedEmails: 'friend@test.local' }) }));
     await c.ev(`b.src='/?profile=dg${run}#/live/${sh.shareId}'`);
