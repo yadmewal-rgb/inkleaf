@@ -1,7 +1,14 @@
 # Handoff
 
 **Written:** 2026-12-03, by Claude Code. **State:** **v109 LIVE** (44a9e35, check 235/235 "ready to publish",
-after-publish ALL GOOD). v108 (2ca25d9) and v107 also went live today. Nothing half-done.
+after-publish ALL GOOD), plus the meter fix ab6849e (live, ALL GOOD, live /meter gives real figures again). v108 (2ca25d9) and v107 also went live today. Nothing half-done.
+
+## Meter fix (2026-12-03, after v109)
+- Owner pasted Settings showing all three limits "not known". Live `GET /meter` answered 500 "This promise was
+  created by a request that has since ended": the 5-minute memo stored the in-progress PROMISE; when the request that
+  made it ended early, every other /meter in that isolate failed. Now only finished answers are shared. Bug since v102.
+  Miniflare does not enforce this rule, so no local check can reproduce it (tried an aborted request: passes on old code).
+- While the meter was "not known", Auto stayed on Real time (no early switch to Drive); a 429 still switched at once.
 
 ## v109 (2026-12-03): 4 sync choices, Drive in seconds, per-limit rule, check pictures
 - Owner: "the average time taken in sync though google is 5-6 seconds but our setting now limit it to 1 minutes?" ->
