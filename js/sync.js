@@ -238,6 +238,10 @@ export async function signIn() {
   // Signing in again on this device (e.g. "Link Google Drive") replaces its earlier sign-in instead of adding one.
   if (old && old.token !== j.token) http(server + '/signout', { method: 'POST', headers: { Authorization: 'Bearer ' + old.token } }).catch(() => {});
   gTok = null; driveOn = null; visibleOk = null; visFolder = null;
+  // The sealed Drive pass belongs to the earlier sign-in: another account's must never be used, and the person's own
+  // may be the old link. Ask the sync service for a fresh one first, even on the Drive route (review 2026-12-03).
+  sealCheck = true;
+  if (!old || String(old.email || '').toLowerCase() !== String(j.email || '').toLowerCase()) { driveSeal = null; db.setMeta('driveSeal', null).catch(() => {}); }
   await db.setMeta('cloud', session);
 }
 
@@ -249,17 +253,18 @@ export async function signIn() {
 // v107: the answer also brings this device's sealed pass (worker.js sealPass). While Cloudflare's database cannot be
 // used (its limit used up, or the Drive route), the pass comes from POST /drive-pass with it, which needs no database.
 let gTok = null, driveOn = null; // {t, exp}; driveOn: null = not asked yet
+let sealCheck = false; // just signed in again: get a fresh pass (and seal) from the sync service before using the old seal
 async function driveToken() {
   if (gTok && Date.now() < gTok.exp - 60000) return gTok.t;
   if (driveOn === false || !session) return null;
-  if (!viaDrive() || !driveSeal) {
+  if (!viaDrive() || !driveSeal || sealCheck) {
     let r = null;
     try { r = await http(server + '/google-token', { headers: { Authorization: 'Bearer ' + session.token } }); } catch (e) { if (!driveSeal) throw e; }
     if (r && r.status === 404) { driveOn = false; return null; }
     if (r && r.status === 401) { const e = new Error('Sign-in needed'); e.signin = true; throw e; }
     if (r && r.ok) {
       const j = await r.json();
-      driveOn = true;
+      driveOn = true; sealCheck = false;
       gTok = { t: j.access_token, exp: j.exp || Date.now() + 3000e3 };
       if (j.seal && j.seal !== driveSeal) { driveSeal = j.seal; db.setMeta('driveSeal', driveSeal).catch(() => {}); }
       return gTok.t;
@@ -1146,7 +1151,8 @@ export async function call(path, opts = {}) {
 }
 
 export async function syncOcr(imageB64, n = 1, model = 'gemini-4-hydrogen') {
-  if (!serviceOk('hw')) return null; // stopped by the limits it uses (NEEDS.hw)
+  // stop = not the model's fault (paused at 80%, limit refused, no internet, signed out): don't step down the models
+  if (!serviceOk('hw')) return { error: 'paused', stop: true }; // stopped by the limits it uses (NEEDS.hw)
   try {
     const r = await call('/ocr', {
       method: 'POST',
@@ -1156,7 +1162,7 @@ export async function syncOcr(imageB64, n = 1, model = 'gemini-4-hydrogen') {
     const j = await r.json().catch(() => null);
     return j && j.text ? j.text : null;
   } catch (e) {
-    return { error: e.status ? `HTTP_${e.status}` : 'network-failed', detail: e.serverMessage || e.message };
+    return { error: e.status ? `HTTP_${e.status}` : 'network-failed', detail: e.serverMessage || e.message, stop: !!(e.quota || !e.status || e.status === 401) };
   }
 }
 setCloudOcr(syncOcr);
@@ -1640,7 +1646,7 @@ async function fullPass() {
   const guests = new Set(); // friends' notebooks opened through a live link: theirs, never sent into this account
   for (const kind of ['f', 'd', 'p']) {
     const locals = await db.all(STORES[kind]);
-    if (kind === 'd') for (const d of locals) if (d.liveShare) guests.add(d.id);
+    if (kind === 'd') for (const d of locals) if (isGuestDoc(d)) guests.add(d.id);
     await pool(6, locals, async L => { if ((kind === 'd' ? guests.has(L.id) : kind === 'p' && guests.has(L.docId)) || !unsent(kind, L)) return; await pushRecord(kind, L); });
   }
   if (viaDrive()) { // removed files wait for Cloudflare; new ones go to Drive
@@ -1670,7 +1676,7 @@ async function fullPass() {
 // push; reading just those back, not the whole notebook, keeps writing smooth in long notebooks.
 export async function pushDoc(docId, only) {
   const own = await db.get('docs', docId);
-  if (own && own.liveShare) return; // a friend's notebook opened through a live link: never sent into this account
+  if (isGuestDoc(own)) return; // a friend's notebook opened through a live link: never sent into this account
   inFlightDocs.add(docId);
   scheduleTargetsUpdate();
   try {
@@ -2189,6 +2195,16 @@ function joinBuffers(bufs) {
   return out;
 }
 
+// A notebook opened through someone else's live link (doc.liveShare = "<owner's account>_<secret>"): theirs, so never
+// sent into this account and not shown in this library. The owner opening their OWN link is not a guest: that notebook
+// stays theirs and keeps syncing (v110 review: it was marked and then never sent again from that device).
+const mySub = () => (session && session.token ? String(session.token).split('.')[0] : '');
+export function isGuestDoc(d) {
+  if (!d || !d.liveShare) return false;
+  const me = mySub();
+  return !!me && String(d.liveShare).split('_')[0] !== me; // signed out: nothing is sent anyway, keep showing it
+}
+
 export async function fetchLiveDoc(shareId) {
   const base = server || SERVER;
   const authHeaders = session?.token ? { 'Authorization': 'Bearer ' + session.token } : {};
@@ -2216,9 +2232,14 @@ export async function fetchLiveDoc(shareId) {
     return { bytes: joinBuffers(bufs), gz: isGz };
   };
 
+  const mine = !!mySub() && String(shareId).split('_')[0] === mySub();
+  if (mine) { // the person's own notebook: keep this device's copy (it may hold writing not yet sent), open it as theirs
+    const own = await db.get('docs', j.docId);
+    if (own && !own.deleted) return { doc: own, canWrite: true, own: true };
+  }
   const docBlob = await fetchBlob('d', j.docId);
   const docData = await decode(docBlob.bytes, docBlob.gz || !!(j.doc && j.doc.gz));
-  docData.liveShare = shareId;
+  if (mine) delete docData.liveShare; else docData.liveShare = shareId;
   docData.canWrite = j.canWrite;
   await db.put('docs', docData);
 
@@ -2245,7 +2266,7 @@ export async function fetchLiveDoc(shareId) {
       console.warn('Live page fetch error:', e);
     }
   }
-  return { doc: docData, canWrite: j.canWrite };
+  return { doc: docData, canWrite: j.canWrite, own: mine };
 }
 
 let guestWs = null;

@@ -1038,6 +1038,11 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const byLimit = {};
     for (const [k, o] of [['rows read 85%', { rr: 85, rw: 0, rq: 0 }], ['rows written 85%', { rr: 10, rw: 85, rq: 0 }], ['requests 85%', { rr: 10, rw: 0, rq: 85 }], ['rows written 60%', { rr: 10, rw: 60, rq: 0 }]]) { await meterSet(o); byLimit[k] = (await routes()).split(',')[0] + ' ' + await parts('a'); }
     ok('each Cloudflare limit stops only what uses it', byLimit['rows read 85%'] === 'drive 1001' && byLimit['rows written 85%'] === 'drive 1011' && byLimit['requests 85%'] === 'drive 1000' && byLimit['rows written 60%'] === 'drive 1111', byLimit);
+    // v110 review (agy): handwriting search paused at 80% stepped down through all nine AI models (not their fault)
+    await meterSet({ rr: 10, rw: 0, rq: 85 });
+    const hwM = await on('a', `const H=await import('/js/hwsearch.js');localStorage.removeItem('inkleaf.geminiModel');H.setHwModel('auto');const cv=document.createElement('canvas');cv.width=cv.height=20;const can=H.canMakeHwCall()&&navigator.onLine;await H._read(cv);return (can?'':'cannot call ')+H.getActiveHwModel()`);
+    ok('handwriting search paused at 80%: the AI model is not stepped down', hwM === 'gemini-4-hydrogen', hwM);
+    await meterSet({ rr: 10, rw: 60, rq: 0 });
     // A notebook shared with friends keeps reaching Cloudflare while own sync goes through Drive (friends read it there)
     await js(await call(s1.token, '/share/' + one, { method: 'POST', body: JSON.stringify({ allowedEmails: 'friend@test.local' }) }));
     await on('a', `${S_}await S.fetchMyShares(true)`);
@@ -1105,6 +1110,19 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('a view-only guest sees the notebook, read-only', await on('b', `return !!document.querySelector('.vp') && document.querySelector('.ro')!==null`));
     await on('b', `const x=[...document.querySelectorAll('button')].find(q=>/Read-only/.test(q.title));if(x)x.click();await new Promise(r=>setTimeout(r,300));`);
     ok('and cannot switch writing on', await on('b', `return document.querySelector('.ro')!==null`));
+    // v110 review (agy): a friend's notebook opened through a link is not shown in the library; the owner opening their
+    // OWN live link stays the owner (v110 marked it a friend's notebook, and that device never sent it again).
+    const libIds = await on('a', `const L=await import('/js/library.js');return (await L.liveDocs()).map(d=>d.id).join(',')`);
+    ok("a friend's notebook opened through a link is not shown in your library", !libIds.includes(gid) && libIds.includes(one), { gid, one, libIds });
+    await on('a', `location.hash='#/live/${sh.shareId}'`);
+    await until(() => on('a', `return location.hash==='#/d/${one}' && !!document.querySelector('.vp')`).catch(() => false), 12000);
+    const ownLink = { hash: await on('a', 'return location.hash'), marked: ((await doc('a', one)) || {}).liveShare || '' };
+    await stroke('a', 'own1');
+    await on('a', `${S_}await S.syncNow(false)`);
+    await until(async () => (await pgOnCf()).includes('own1'), 10000);
+    ownLink.sent = (await pgOnCf()).includes('own1');
+    ok('opening your own live link opens your own notebook, and it still syncs', ownLink.hash === `#/d/${one}` && !ownLink.marked && ownLink.sent, ownLink);
+    await on('a', `location.hash='#/'`);
     const e = [...new Set(c.errors)].filter(x => !/offline/.test(x));
     ok('two devices: no errors', !e.length, e.slice(0, 3).join(' ; '));
   });

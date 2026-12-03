@@ -1,10 +1,23 @@
 # Handoff
 
-**Written:** 2026-12-03 (evening), by Claude Code. **State:** **v110 committed locally (d75da61), NOT pushed.** Full
-browser check `tests/check.cmd` PASSED 244/244 "ready to publish" (2026-12-03 18:16, pictures in
-tests/shots/2026-12-03_18-16-50). v109 + meter fix (ab6849e) are live. Claude Code's push was blocked by its own
-permission check; the owner may review v110 in Antigravity first. Next: owner's OK -> `git push origin main` ->
-`tests/after-publish.cmd` (must say ALL GOOD).
+**Written:** 2026-12-03 (evening), by Claude Code. **State:** **v110 committed locally, NOT pushed.** Full browser
+check `tests/check.cmd` PASSED 247/247 "ready to publish" (2026-12-03 18:40, after the agy-review fixes below).
+v109 + meter fix (ab6849e) are live. Claude Code's push was blocked by its own permission check. Next: owner's OK ->
+`git push origin main` -> `tests/after-publish.cmd` (must say ALL GOOD).
+
+## v110, second part (2026-12-03): agy reviewed d75da61; each point checked against the code
+- Friend's notebook opened by link showed in the owner's own Library (liveDocs did not filter it): now hidden
+  (`isGuestDoc` in sync.js; it stays in the Shared tab).
+- Found while checking: the owner opening their OWN live link wrote liveShare onto their own notebook, so v110 would
+  never send it again from that device (and the page copies overwrote unsent writing). A share id is
+  "<owner sub>_<secret>": own link -> fetchLiveDoc keeps the local copy, app.js opens #/d/<id>. isGuestDoc = liveShare
+  of ANOTHER account (old own markers from before are therefore harmless).
+- Signing in again on the Drive route kept the old sealed Drive pass (another account's, if the account changed): now
+  the seal is dropped for a different account, and the next pass is asked from /google-token first (`sealCheck`).
+  No check (Google sign-in cannot run in the check).
+- Handwriting search paused at 80% stepped down through all 9 AI models (syncOcr returned null): now `{stop}` for
+  pause / limit / no internet / 401 and the waterfall stops instead.
+- Not done (minor, need the iPad to see): timer in split screen, scan/export canvases not zeroed.
 
 ## v110 (2026-12-03): fixes from a code review the owner pasted (another agent's, no files changed by it)
 Every claim was checked against the code first. Real and fixed:

@@ -82,7 +82,8 @@ async function route() {
       h('p', { class: 'modal-text' }, 'Fetching annotations and page data.')
     ));
     try {
-      const { doc: liveDoc, canWrite } = await fetchLiveDoc(shareId);
+      const { doc: liveDoc, canWrite, own } = await fetchLiveDoc(shareId);
+      if (own) { location.replace('#/d/' + liveDoc.id); return; } // the person's own notebook: open it as theirs
       openLiveGuestSocket(shareId);
       root.replaceChildren();
       const ed = await mountEditor(root, liveDoc.id, { liveShare: shareId, readOnly: !canWrite });

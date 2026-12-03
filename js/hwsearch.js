@@ -367,6 +367,7 @@ async function readBatch(runs) {
             break; // Successful transcription via Cloudflare!
           } else if (raw && raw.error) {
             console.warn(`[Cloudflare OCR] Model ${currentModel} returned error:`, raw.error);
+            if (raw.stop) break; // paused / limit / no internet: the next model would fail the same way
             currentModel = stepDownModel(currentModel);
           } else {
             // Null or empty response
@@ -446,6 +447,7 @@ async function read(img) {
                 recordHwCall(0);
                 return String(txt[0]).trim();
               }
+              if (txt && txt.stop) break; // paused / limit / no internet: not the model's fault
               currentModel = stepDownModel(currentModel);
             } catch {
               break;

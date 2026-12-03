@@ -11,7 +11,7 @@ import { importGoodnotes } from './goodnotes.js';
 import { pdfPagesText } from './pdftools.js';
 import { exportFlow } from './export.js';
 import { renderPageTo } from './render.js';
-import { openSettings, syncNow, syncStatus, syncTargets, isSignedIn, signOut, initSync, shareNotebook, shareFolder, stopLiveShare, importBackup, fetchSharedWithMe, fetchLiveDoc, fetchMyShares } from './sync.js';
+import { openSettings, syncNow, syncStatus, syncTargets, isSignedIn, signOut, initSync, shareNotebook, shareFolder, stopLiveShare, importBackup, fetchSharedWithMe, fetchLiveDoc, fetchMyShares, isGuestDoc } from './sync.js';
 import { pageIndex, matchIndex, hwOn, getActiveHwModel, formatModelName } from './hwsearch.js';
 
 const SIZE_OPTS = [{ v: 'a4', label: 'A4 portrait' }, { v: 'a4l', label: 'A4 landscape' }, { v: 'letter', label: 'Letter' }];
@@ -317,11 +317,12 @@ export async function promptImportPdf(file, currentFolderId = null) {
   });
 }
 
-// Notebooks that show in the library: not deleted, not in the bin, not inside a folder that is in the bin, not hidden.
+// Notebooks that show in the library: not deleted, not in the bin, not inside a folder that is in the bin, not hidden,
+// not a friend's notebook opened through a live link (that one is in the Shared tab; review 2026-12-03).
 export async function liveDocs() {
   const [F, D] = await Promise.all([db.all('folders'), db.all('docs')]);
   const hidden = hiddenFolders(F);
-  return D.filter(d => !d.deleted && !d.trashed && !d.sys && !(d.folderId && hidden.has(d.folderId)));
+  return D.filter(d => !d.deleted && !d.trashed && !d.sys && !isGuestDoc(d) && !(d.folderId && hidden.has(d.folderId)));
 }
 
 function hiddenFolders(F) {
