@@ -1,7 +1,17 @@
 # Handoff
 
-**Written:** 2026-12-03, by Claude Code. **State:** **v107 LIVE** (`0c09ed0`, check 229/229, after-publish ALL GOOD;
-live server answers POST /drive-pass and /meter). Owner said "yes publish it".
+**Written:** 2026-12-03, by Claude Code. **State:** **v108 committed locally, NOT pushed** (check 234/234 "ready to publish");
+v107 is live. Waiting for the owner's OK to publish (then run `tests/after-publish.cmd`).
+
+## v108 (2026-12-03): "Google Drive only" sync speed
+- Owner: "i forgot to tell to add option to use google sync only with these", "place this before off".
+- Fifth choice (before Off). Always the Drive route; stays until changed (uses no Cloudflare limit). Holds for ALL the
+  person's devices: kept in Drive as speed.json ({driveOnly, at}); each device reads it every 5 min (driveLook, was 15)
+  and follows a newer one with a message. Going over to Drive (any reason) a device also sends what it changed in the
+  15 min before (driveSince/SEED), since another device may already have stopped reading Cloudflare.
+- Checks added (5): kept in Drive, writing from before the switch sent, another device follows, writing reaches it,
+  leaving brings the others back to Auto.
+- Owner asked whether the check tab's left list can show a picture of each moment: not possible yet (it is text only).
 
 ## v107 (2026-12-03): sync speed + Google Drive as the backup sync route
 - Owner asked for the two agreed ideas (Drive as backup route, live-sharing switch). On the switch the owner said the

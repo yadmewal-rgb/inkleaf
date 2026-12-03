@@ -915,7 +915,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         return fetch(u,o);};
       localStorage.removeItem('inkleaf.meterWarned');localStorage.removeItem('inkleaf.syncSpeed');`);
     const S_ = `const S=await import('/js/sync.js');`;
-    const wire = f => on(f, `${S_}localStorage.setItem('inkleaf.annotated','off');S._setMinute(1500);S._setHttp((u,o)=>parent.FDW('${f}',u,o));
+    const wire = f => on(f, `${S_}localStorage.setItem('inkleaf.annotated','off');S._setMinute(1500);S._setSeed(3000);S._setHttp((u,o)=>parent.FDW('${f}',u,o));
       if(!window.__lw){window.__lw=1;window.__live=0;(await import('/js/util.js')).bus.on('live-message',()=>window.__live++);}
       await S.initSync();await S.readMeter();return S.syncRoute().route`);
     const meterAt = async pct => { await c.ev(`METER.pct=${pct}`); for (const f of ['a', 'b']) await on(f, `${S_}await S.readMeter()`); };
@@ -979,10 +979,37 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('"Off" pauses sync, and the library says Paused', offNow.startsWith('paused|paused'), offNow);
     await on('a', `${S_}S.setSyncSpeed('minute');await S.openSettings();await new Promise(r=>setTimeout(r,300));`);
     const box = await on('a', `const b=document.querySelector('dialog .sync-speed');return JSON.stringify({text:b?b.textContent:'',on:b?.querySelector('[aria-pressed=true]')?.dataset.speed||'',n:b?b.querySelectorAll('[data-speed]').length:0,note:b?.closest('details')?.querySelector('.set-note')?.textContent||''})`).then(JSON.parse);
-    ok('Settings > Live sync shows Sync speed with its four choices and what happens now', box.n === 4 && box.on === 'minute' && /Now: Changes go out together once a minute/.test(box.text) && box.note === 'every minute', box);
+    ok('Settings > Live sync shows Sync speed with its five choices and what happens now', box.n === 5 && box.on === 'minute' && /Now: Changes go out together once a minute/.test(box.text) && box.note === 'every minute', box);
     await on('a', `document.querySelector('dialog [data-speed=auto]')?.click();await new Promise(r=>setTimeout(r,100));`);
     ok('back to Auto from Settings', !(await on('a', `return localStorage.getItem('inkleaf.syncSpeed')`)) && (await on('a', `return document.querySelector('dialog .sync-speed [aria-pressed=true]')?.dataset.speed`)) === 'auto');
     await on('a', `document.querySelector('dialog .modal-head .ic')?.click();`);
+    // "Google Drive only" (owner, 2026-12-03): always through Drive, for all devices (kept in Drive as speed.json), and
+    // what changed in the minutes before goes to Drive too. (The two pretend devices share one localStorage, so the
+    // other device's own choice is set back by hand to see it follow.)
+    await meterAt(10);
+    await until(async () => (await routes()) === 'live,live', 5000);
+    await stroke('b', 'k1');
+    await until(async () => (await strokesOn('a')).includes('k1'), 10000);
+    await on('a', `${S_}S.setSyncSpeed('drive')`);
+    const fdFile = name => c.ev(`const f=[...FD.files.values()].find(f=>f.name===${JSON.stringify(name)});if(!f)return '';let b=f.data;if(f.appProperties&&f.appProperties.gz==='1')b=new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());return new TextDecoder().decode(b)`);
+    await until(async () => /"driveOnly":true/.test(await fdFile('speed.json')) && (await fdFile('r_p_' + pg1)).includes('k1'), 8000);
+    const dOnly = { route: await on('a', `${S_}return S.syncRoute().route`), speed: await fdFile('speed.json'), seeded: (await fdFile('r_p_' + pg1)).includes('k1') };
+    ok('"Google Drive only": through Drive, kept in Drive for the other devices', dOnly.route === 'drive' && /"driveOnly":true/.test(dOnly.speed), dOnly);
+    ok('"Google Drive only": writing from just before the switch goes to Drive too', dOnly.seeded, dOnly);
+    await on('b', `localStorage.removeItem('inkleaf.syncSpeed');localStorage.setItem('inkleaf.syncSpeedAt','0');${S_}await S._lookDrive();`);
+    const follows = await on('b', `${S_}return S.chosenSpeed()+'|'+[...document.querySelectorAll('#toasts .toast')].map(t=>t.textContent).join(' ')`);
+    ok('another device follows "Google Drive only", and says so', follows.startsWith('drive|') && /chosen on another of your devices/.test(follows), follows);
+    await until(async () => (await routes()) === 'drive,drive', 5000);
+    await stroke('a', 'g1');
+    await until(async () => (await strokesOn('b')).includes('g1'), 10000);
+    ok('"Google Drive only": writing reaches the other device', (await strokesOn('b')).includes('g1') && await routes() === 'drive,drive', { routes: await routes(), b: await strokesOn('b') });
+    await on('a', `${S_}S.setSyncSpeed('auto')`);
+    await until(async () => /"driveOnly":false/.test(await fdFile('speed.json')), 5000);
+    await on('b', `localStorage.setItem('inkleaf.syncSpeed',JSON.stringify({mode:'drive',until:0}));localStorage.setItem('inkleaf.syncSpeedAt','0');${S_}await S._lookDrive();`);
+    const left = await on('b', `${S_}return S.chosenSpeed()+'|'+[...document.querySelectorAll('#toasts .toast')].map(t=>t.textContent).join(' ')`);
+    ok('leaving "Google Drive only" on one device brings the others back to Auto', left.startsWith('auto|') && /left "Google Drive only"/.test(left), left);
+    await until(async () => (await routes()) === 'live,live', 5000);
+    await settle();
     await meterAt(10);
     for (const f of ['a', 'b']) await on(f, `${S_}S._setMinute(60000);S._setHttp((u,o)=>fetch(u,o));`);
     await c.ev(`localStorage.removeItem('inkleaf.syncSpeed');localStorage.removeItem('inkleaf.meterWarned');`);
