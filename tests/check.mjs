@@ -19,7 +19,7 @@ const ROOT = path.resolve(process.env.INKLEAF_ROOT || path.join(here, '..'));
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 let passed = 0;
 const failed = [];
-const c = ownChrome(); // the tab in the owner's Chrome
+const c = ownChrome({ shots: path.join(here, 'shots') }); // the tab in the owner's Chrome; pictures of each check in tests/shots
 const ONLY = ((process.argv.find(a => a.startsWith('--only=')) || '').slice(7)).split(',').map(x => x.trim()).filter(Boolean);
 const want = part => !ONLY.length || ONLY.includes(part);
 // Time report: how long each check took since the one before it, and how much of that was fixed waiting.
@@ -871,10 +871,11 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const bkOf = f => on(f, `${E.D}const l=(await D.db.getMeta('autobk'))||[];const n=(await D.db.all('docs')).filter(d=>!d.deleted&&!d.sys).length;return JSON.stringify({notebooks:n,local:l.map(x=>({t:x.t,cloud:!!x.cloud}))})`).catch(e => 'unreadable: ' + e.message);
     ok('each device makes its first backup once, not more', nb === 2, nb === 2 ? '' : `${nb} backups from 2 devices; A ${await bkOf('a')}; B ${await bkOf('b')}`);
 
-    // v107 (owner, 2026-12-03: save Cloudflare's daily limit). Sync speed Auto: real time under 50% of the limit, every
-    // minute from 50%, through Google Drive from 80% or when Cloudflare refuses. A pretend Google Drive (FD) and a
-    // pretend limits meter (METER) in this tab; the sync server is the real one. CF.n counts requests to the server.
-    // The check's "minute" is 1.5 s.
+    // v107/v109 (owner, 2026-12-03: save Cloudflare's daily limit). Sync speed Auto: real time under 50% of each limit,
+    // through Google Drive from 50% of any of them or when Cloudflare refuses; the other parts stop only for the limits
+    // they use. A pretend Google Drive (FD) and a pretend limits meter (METER: rr/rw/rq = % of rows read / written /
+    // requests) in this tab; the sync server is the real one. CF.n counts own-sync requests to the server. The Drive
+    // pace is quickened for the check (_setDrivePace), except for the 10-second check.
     await c.ev(String.raw`
       const files=new Map();let n=0,clock=Date.now();
       const J=(x,s=200)=>new Response(JSON.stringify(x),{status:s,headers:{'Content-Type':'application/json'}});
@@ -904,21 +905,23 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
           if(url.searchParams.get('alt')==='media')return new Response(f.data||new Uint8Array(0));
           return J(pick(f));}
         return J({error:'not in the pretend Drive: '+m+' '+p},400);}};
-      window.CF={n:{a:0,b:0},quota:false};window.METER={pct:10};
+      window.CF={n:{a:0,b:0},quota:''};window.METER={rr:10,rw:0,rq:0};
       window.FDW=async(f,u,o={})=>{u=String(u);
         if(u.startsWith('https://www.googleapis.com'))return FD.fetch(u,o);
         if(u.endsWith('/google-token'))return J({access_token:'gt',exp:Date.now()+3e6,seal:'seal1'});
         if(u.endsWith('/drive-pass'))return J({access_token:'gt',exp:Date.now()+3e6});
-        if(u.endsWith('/meter')){const day=new Date().toISOString().slice(0,10);return J({ok:true,day,at:Date.now(),limits:{rowsRead:5e6,rowsWritten:1e5,requests:1e5},used:{rowsRead:METER.pct*5e4,rowsWritten:0,requests:0},problems:{}});}
-        CF.n[f]++;
-        if(CF.quota)return J({error:'quota_exceeded',message:'Exceeded allowed rows read in Durable Objects free tier.'},429);
+        if(u.endsWith('/meter')){const day=new Date().toISOString().slice(0,10);return J({ok:true,day,at:Date.now(),limits:{rowsRead:5e6,rowsWritten:1e5,requests:1e5},used:{rowsRead:METER.rr*5e4,rowsWritten:METER.rw*1e3,requests:METER.rq*1e3},problems:{}});}
+        if(/\/(changes|blob|part|commit)\b/.test(u))CF.n[f]++; // own sync only (the other parts have their own rules)
+        if(CF.quota)return J({error:'quota_exceeded',limit:CF.quota,message:'Exceeded allowed rows '+(CF.quota==='rowsWritten'?'written':'read')+' in Durable Objects free tier.'},429);
         return fetch(u,o);};
       localStorage.removeItem('inkleaf.meterWarned');localStorage.removeItem('inkleaf.syncSpeed');`);
     const S_ = `const S=await import('/js/sync.js');`;
-    const wire = f => on(f, `${S_}localStorage.setItem('inkleaf.annotated','off');S._setMinute(1500);S._setSeed(3000);S._setHttp((u,o)=>parent.FDW('${f}',u,o));
+    const wire = f => on(f, `${S_}localStorage.setItem('inkleaf.annotated','off');S._setDrivePace(300,1500,1500);S._setSeed(3000);S._setHttp((u,o)=>parent.FDW('${f}',u,o));
       if(!window.__lw){window.__lw=1;window.__live=0;(await import('/js/util.js')).bus.on('live-message',()=>window.__live++);}
       await S.initSync();await S.readMeter();return S.syncRoute().route`);
-    const meterAt = async pct => { await c.ev(`METER.pct=${pct}`); for (const f of ['a', 'b']) await on(f, `${S_}await S.readMeter()`); };
+    const meterSet = async o => { await c.ev(`Object.assign(METER,${JSON.stringify(o)})`); for (const f of ['a', 'b']) await on(f, `${S_}await S.readMeter()`); };
+    const meterAt = pct => meterSet({ rr: pct, rw: 0, rq: 0 });
+    const parts = f => on(f, `${S_}return S.cfServices().map(x=>x.on?1:0).join('')`); // own sync, friends' links, friends' notebooks, handwriting search
     const routes = async () => (await on('a', `${S_}return S.syncRoute().route`)) + ',' + (await on('b', `${S_}return S.syncRoute().route`));
     const toastsOn = f => on(f, `return [...document.querySelectorAll('#toasts .toast')].map(t=>t.textContent).join(' | ')`);
     const pg1 = (await doc('a', one)).pages[0];
@@ -931,21 +934,14 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await on('b', 'window.__live=0'); await on('a', `${S_}S.sendLiveDelta('${one}','${pg1}',{add:[]})`);
     await until(() => on('b', 'return window.__live>0'), 3000);
     const liveRT = await on('b', 'return window.__live');
-    await meterAt(60);
-    ok('from 50%: every minute, and the 50% message says so', await routes() === 'minute,minute' && /once a minute/.test(await toastsOn('a') + await toastsOn('b')), { routes: await routes(), toasts: await toastsOn('a') });
-    await on('b', 'window.__live=0'); await on('a', `${S_}S.sendLiveDelta('${one}','${pg1}',{add:[]})`); await sleep(700);
-    ok('every minute: no single strokes are sent live (real time: they are)', liveRT > 0 && await on('b', 'return window.__live') === 0, { realTime: liveRT });
     await settle();
-    const s0 = await seq();
-    await stroke('a', 'm1'); await sleep(250); await stroke('a', 'm2'); await sleep(250);
-    const sentSoon = (await seq()) !== s0;
-    await until(async () => (await strokesOn('b')).includes('m2'), 10000);
-    ok('every minute: writing goes out together, not at once', !sentSoon && (await strokesOn('b')).includes('m1') && (await strokesOn('b')).includes('m2'), { sentSoon, b: await strokesOn('b') });
-    // 80%: through Google Drive; Cloudflare is not asked anything
-    await meterAt(85);
+    // v109 (owner: no "every minute"): from 50% of any limit, through Google Drive; Cloudflare is not asked for own sync
+    await meterAt(60);
     await settle();
     const s1q = await seq(), n0 = await c.ev('return CF.n.a+CF.n.b');
-    ok('from 80%: through Google Drive, and the 80% message says so', await routes() === 'drive,drive' && /Google Drive/.test(await toastsOn('a') + await toastsOn('b')), { routes: await routes(), toasts: await toastsOn('a') });
+    ok('from 50%: through Google Drive, and the 50% message says so', await routes() === 'drive,drive' && /Google Drive/.test(await toastsOn('a') + await toastsOn('b')), { routes: await routes(), toasts: await toastsOn('a') });
+    await on('b', 'window.__live=0'); await on('a', `${S_}S.sendLiveDelta('${one}','${pg1}',{add:[]})`); await sleep(700);
+    ok('through Drive: strokes of a notebook not shared with friends are not sent live (real time: they are)', liveRT > 0 && await on('b', 'return window.__live') === 0, { realTime: liveRT });
     await on('a', `${E.D}const d=await D.db.get('docs','${one}');d.title='BY DRIVE';d.modified=Date.now();await D.db.put('docs',d);`);
     await stroke('a', 'd1'); await sleep(300); await stroke('b', 'd2'); // both write on the same page at once
     await until(async () => (await doc('b', one)).title === 'BY DRIVE' && (await strokesOn('b')).includes('d1') && (await strokesOn('a')).includes('d2'), 15000);
@@ -953,7 +949,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('through Drive: writing on both devices at once is all kept on both', (await strokesOn('a')).includes('d1') && (await strokesOn('a')).includes('d2') && (await strokesOn('b')).includes('d2'), { a: await strokesOn('a'), b: await strokesOn('b') });
     const driveFiles = await c.ev(`return [...FD.files.values()].map(f=>f.name).filter(n=>/^r_/.test(n)).sort().join(',')`);
     ok('through Drive: only what changed goes to Drive (not the whole library)', driveFiles.includes('r_d_' + one) && driveFiles.includes('r_p_' + pg1) && driveFiles.split(',').length <= 4, driveFiles);
-    ok('through Drive: Cloudflare is not used at all', (await c.ev('return CF.n.a+CF.n.b')) === n0 && (await seq()) === s1q, { requests: (await c.ev('return CF.n.a+CF.n.b')) - n0 });
+    ok('through Drive: Cloudflare is not used for own sync', (await c.ev('return CF.n.a+CF.n.b')) === n0 && (await seq()) === s1q, { requests: (await c.ev('return CF.n.a+CF.n.b')) - n0 });
     // Back under 50% (the next day): Cloudflare again, and what went by Drive goes there too
     await meterAt(10);
     await until(async () => (await routes()) === 'live,live', 5000);
@@ -962,13 +958,29 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('back on Cloudflare: what went through Drive reaches it too', (await onCf(one)).title === 'BY DRIVE' && await routes() === 'live,live', { routes: await routes(), title: (await onCf(one)).title });
     await quiet('no uploads afterwards (after going through Drive)');
     // Cloudflare refuses (its limit is used up), whatever the meter says: Drive takes over at once
-    await c.ev('CF.quota=true');
+    await c.ev("CF.quota='rowsWritten'");
     await stroke('b', 'q1');
     await on('a', `${S_}await S.syncNow(false)`);
     await until(async () => (await routes()) === 'drive,drive' && (await strokesOn('a')).includes('q1'), 15000);
-    ok('Cloudflare refuses (limit used up): Google Drive takes over at once', await routes() === 'drive,drive' && (await strokesOn('a')).includes('q1') && /used up/.test(await on('b', `${S_}return S.routeText(S.syncRoute())`)), { routes: await routes(), a: await strokesOn('a') });
-    await c.ev('CF.quota=false');
+    const q = { routes: await routes(), a: await strokesOn('a'), text: await on('b', `${S_}return S.routeText(S.syncRoute())`), parts: await parts('b') };
+    ok('Cloudflare refuses (rows written used up): Google Drive takes over at once', q.routes === 'drive,drive' && q.a.includes('q1') && /rows written for today are used up/.test(q.text), q);
+    ok('rows written used up: only what writes stops (friends\' notebooks and handwriting search go on)', q.parts === '1011', q);
+    await c.ev("CF.quota=''");
     for (const f of ['a', 'b']) await on(f, `${S_}S._setCfOut(null);await S.readMeter();`);
+    await until(async () => (await routes()) === 'live,live', 5000);
+    await settle();
+    // Each limit stops only the parts that use it (owner, v109). Order: own sync, friends' links, friends' notebooks, handwriting search.
+    const byLimit = {};
+    for (const [k, o] of [['rows read 85%', { rr: 85, rw: 0, rq: 0 }], ['rows written 85%', { rr: 10, rw: 85, rq: 0 }], ['requests 85%', { rr: 10, rw: 0, rq: 85 }], ['rows written 60%', { rr: 10, rw: 60, rq: 0 }]]) { await meterSet(o); byLimit[k] = (await routes()).split(',')[0] + ' ' + await parts('a'); }
+    ok('each Cloudflare limit stops only what uses it', byLimit['rows read 85%'] === 'drive 1001' && byLimit['rows written 85%'] === 'drive 1011' && byLimit['requests 85%'] === 'drive 1000' && byLimit['rows written 60%'] === 'drive 1111', byLimit);
+    // A notebook shared with friends keeps reaching Cloudflare while own sync goes through Drive (friends read it there)
+    await js(await call(s1.token, '/share/' + one, { method: 'POST', body: JSON.stringify({ allowedEmails: 'friend@test.local' }) }));
+    await on('a', `${S_}await S.fetchMyShares(true)`);
+    await stroke('a', 'sh1');
+    const pgOnCf = async () => { const b = await call(s1.token, `/blob/p/${pg1}/0`); const buf = Buffer.from(await b.arrayBuffer()); try { return zlib.gunzipSync(buf).toString(); } catch { return buf.toString(); } };
+    await until(async () => (await pgOnCf()).includes('sh1') && (await strokesOn('b')).includes('sh1'), 12000);
+    ok('through Drive: a notebook shared with friends still reaches Cloudflare (and the other device)', (await pgOnCf()).includes('sh1') && (await strokesOn('b')).includes('sh1') && await routes() === 'drive,drive', { routes: await routes(), b: await strokesOn('b') });
+    await meterAt(10);
     await until(async () => (await routes()) === 'live,live', 5000);
     await settle();
     // Choices: forced on (real time at 85%), off, back to Auto
@@ -977,9 +989,9 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('"Real time" can be forced on above 80%, until the limits start again', forced.route === 'live' && forced.untilOk, forced);
     const offNow = await on('a', `${S_}S.setSyncSpeed('off');await new Promise(r=>setTimeout(r,100));return S.syncRoute().route+'|'+S.syncStatus().state+'|'+(document.querySelector('.side-sync-status')?.textContent||'')`);
     ok('"Off" pauses sync, and the library says Paused', offNow.startsWith('paused|paused'), offNow);
-    await on('a', `${S_}S.setSyncSpeed('minute');await S.openSettings();await new Promise(r=>setTimeout(r,300));`);
-    const box = await on('a', `const b=document.querySelector('dialog .sync-speed');return JSON.stringify({text:b?b.textContent:'',on:b?.querySelector('[aria-pressed=true]')?.dataset.speed||'',n:b?b.querySelectorAll('[data-speed]').length:0,note:b?.closest('details')?.querySelector('.set-note')?.textContent||''})`).then(JSON.parse);
-    ok('Settings > Live sync shows Sync speed with its five choices and what happens now', box.n === 5 && box.on === 'minute' && /Now: Changes go out together once a minute/.test(box.text) && box.note === 'every minute', box);
+    await on('a', `${S_}S.setSyncSpeed('live');await S.openSettings();await new Promise(r=>setTimeout(r,300));`);
+    const box = await on('a', `const b=document.querySelector('dialog .sync-speed');return JSON.stringify({text:b?b.textContent:'',choices:[...(b?b.querySelectorAll('[data-speed]'):[])].map(x=>x.dataset.speed).join(','),on:b?.querySelector('[aria-pressed=true]')?.dataset.speed||'',parts:b?b.querySelectorAll('.cf-parts > div').length:0,note:b?.closest('details')?.querySelector('.set-note')?.textContent||''})`).then(JSON.parse);
+    ok('Settings > Live sync shows its four choices (no "Every minute"), what happens now, and each Cloudflare part', box.choices === 'auto,live,drive,off' && box.on === 'live' && /Now: Real time/.test(box.text) && box.parts === 4 && box.note === 'real time', box);
     await on('a', `document.querySelector('dialog [data-speed=auto]')?.click();await new Promise(r=>setTimeout(r,100));`);
     ok('back to Auto from Settings', !(await on('a', `return localStorage.getItem('inkleaf.syncSpeed')`)) && (await on('a', `return document.querySelector('dialog .sync-speed [aria-pressed=true]')?.dataset.speed`)) === 'auto');
     await on('a', `document.querySelector('dialog .modal-head .ic')?.click();`);
@@ -1000,9 +1012,12 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const follows = await on('b', `${S_}return S.chosenSpeed()+'|'+[...document.querySelectorAll('#toasts .toast')].map(t=>t.textContent).join(' ')`);
     ok('another device follows "Google Drive only", and says so', follows.startsWith('drive|') && /chosen on another of your devices/.test(follows), follows);
     await until(async () => (await routes()) === 'drive,drive', 5000);
+    for (const f of ['a', 'b']) await on(f, `${S_}S._setDrivePace(2000,10000,5000)`); // Drive's real pace for this one
     await stroke('a', 'g1');
-    await until(async () => (await strokesOn('b')).includes('g1'), 10000);
-    ok('"Google Drive only": writing reaches the other device', (await strokesOn('b')).includes('g1') && await routes() === 'drive,drive', { routes: await routes(), b: await strokesOn('b') });
+    const tG = Date.now();
+    await until(async () => (await strokesOn('b')).includes('g1'), 15000);
+    const msG = Date.now() - tG; // Drive's own pace: 2 s after writing, each device checks every 5 s
+    ok('"Google Drive only": writing reaches the other device within 10 seconds', (await strokesOn('b')).includes('g1') && await routes() === 'drive,drive' && msG < 10000, { ms: msG, routes: await routes(), b: await strokesOn('b') });
     await on('a', `${S_}S.setSyncSpeed('auto')`);
     await until(async () => /"driveOnly":false/.test(await fdFile('speed.json')), 5000);
     await on('b', `localStorage.setItem('inkleaf.syncSpeed',JSON.stringify({mode:'drive',until:0}));localStorage.setItem('inkleaf.syncSpeedAt','0');${S_}await S._lookDrive();`);
@@ -1011,7 +1026,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await until(async () => (await routes()) === 'live,live', 5000);
     await settle();
     await meterAt(10);
-    for (const f of ['a', 'b']) await on(f, `${S_}S._setMinute(60000);S._setHttp((u,o)=>fetch(u,o));`);
+    for (const f of ['a', 'b']) await on(f, `${S_}S._setDrivePace(2000,10000,5000);S._setHttp((u,o)=>fetch(u,o));`);
     await c.ev(`localStorage.removeItem('inkleaf.syncSpeed');localStorage.removeItem('inkleaf.meterWarned');`);
     // a view-only guest
     const sh = await js(await call(s1.token, '/share/' + one, { method: 'POST', body: JSON.stringify({ allowedEmails: 'friend@test.local' }) }));
@@ -1068,6 +1083,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
   });
   await c.close(failed.length ? `${failed.length} of ${passed + failed.length} checks FAILED. Do not publish.` : `All ${passed} checks passed. You can close this tab.`, failed.length > 0);
   if (failed.length && c.hiddenTimes) console.log('\nNote: the check tab was out of sight at times, which can make checks fail. Run it again before judging.');
+  if (c.pictures) console.log(`\nPictures of every check: ${path.join(c.pictures, 'index.html')} (the last 3 runs are kept)`);
 }
 
 if (mf) await mf.dispose().catch(() => {});

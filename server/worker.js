@@ -174,6 +174,13 @@ async function readMeter(env) {
   return { ok: Object.values(used).some(v => v !== null), day, at: Date.now(), limits: FREE, used, problems };
 }
 
+// Which of Cloudflare's free daily limits refused (v109): the app then stops only what needs that limit.
+function quotaLimit(msg) {
+  if (/Exceeded allowed rows written/i.test(msg)) return 'rowsWritten';
+  if (/Exceeded allowed rows read/i.test(msg)) return 'rowsRead';
+  return /free tier/i.test(msg) ? 'rowsRead' : null;
+}
+
 export default {
   async fetch(req, env) {
     const cors = corsHeaders(req, env);
@@ -243,9 +250,7 @@ export default {
       return withCors(await stub.fetch(req), cors);
     } catch (e) {
       const msg = String(e && e.message || e);
-      if (msg.includes('Exceeded allowed rows read') || msg.includes('free tier')) {
-        return withCors(json({ error: 'quota_exceeded', message: 'Exceeded allowed rows read in Durable Objects free tier.' }, 429), cors);
-      }
+      if (quotaLimit(msg)) return withCors(json({ error: 'quota_exceeded', limit: quotaLimit(msg), message: msg }, 429), cors);
       return withCors(json({ error: 'server', message: msg }, 500), cors);
     }
   }
@@ -399,7 +404,7 @@ export class User extends DurableObject {
     const r = this.sql.exec('SELECT h, seen FROM sessions WHERE h = ?', h).toArray()[0];
     if (!r) return null;
     this._sessCache.set(h, Date.now());
-    if (Date.now() - r.seen > 3600e3) this.sql.exec('UPDATE sessions SET seen = ? WHERE h = ?', Date.now(), h);
+    if (Date.now() - r.seen > 3600e3) { try { this.sql.exec('UPDATE sessions SET seen = ? WHERE h = ?', Date.now(), h); } catch { /* rows written used up: reading goes on */ } }
     return h;
   }
 
@@ -440,7 +445,7 @@ export class User extends DurableObject {
       this._usageUnsaved = (this._usageUnsaved || 0) + 1;
       if (this._usageUnsaved >= 10 || isOcr) {
         this._usageUnsaved = 0;
-        this.kvSet('usage_' + today, JSON.stringify(this._dailyUsage));
+        try { this.kvSet('usage_' + today, JSON.stringify(this._dailyUsage)); } catch { /* rows written used up: the count waits */ }
       }
     }
     return this._dailyUsage;
@@ -513,9 +518,7 @@ export class User extends DurableObject {
       return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: h });
     } catch (err) {
       const msg = String(err?.message || err);
-      if (msg.includes('Exceeded allowed rows read') || msg.includes('free tier')) {
-        return json({ error: 'quota_exceeded', message: 'Exceeded allowed rows read in Durable Objects free tier.' }, 429);
-      }
+      if (quotaLimit(msg)) return json({ error: 'quota_exceeded', limit: quotaLimit(msg), message: msg }, 429);
       return json({ error: 'server', message: msg }, 500);
     }
   }

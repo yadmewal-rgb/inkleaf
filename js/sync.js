@@ -17,7 +17,7 @@ import { countedFetch, countSocket, driveTrack, trackDownload, dataNow, speedNow
 import { hwOn, setHwOn, status as hwStatus, setCloudOcr, setDirectOcrReport, getHwUsage, setHwLimit, setHwModel, getHwModelConfig, getActiveHwModel, formatModelName, updateHwUsageFromServer } from './hwsearch.js';
 export { updateHwUsageFromServer };
 
-export const APP_VER = 'v108';
+export const APP_VER = 'v109';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -641,7 +641,7 @@ function warnMeter(m) {
   if (!m || !m.ok) return;
   const top = meterParts(m).filter(x => x.pct != null).sort((a, b) => b.pct - a.pct)[0];
   if (!top) return;
-  const level = top.pct >= 100 ? 100 : top.pct >= 80 ? 80 : top.pct >= 50 ? 50 : 0;
+  const level = top.pct >= 100 ? 100 : top.pct >= 80 ? 80 : top.pct >= 50 ? 50 : 0; // 50: own sync to Drive; 80: other parts pause
   let warned = {};
   try { warned = JSON.parse(localStorage.getItem('inkleaf.meterWarned') || '{}'); } catch {}
   if (warned.day !== m.day) warned = { day: m.day, level: 0 };
@@ -649,40 +649,46 @@ function warnMeter(m) {
   try { localStorage.setItem('inkleaf.meterWarned', JSON.stringify({ day: m.day, level })); } catch {}
   const fig = `${shortNum(top.used)} of ${shortNum(top.limit)} ${top.name}`;
   const auto = chosenSpeed() === 'auto' && session && !off;
-  const then = !auto ? '' : level >= 80 ? (driveOn === false ? ' Sync pauses until then (Google Drive is not linked on this device).' : ' Sync now goes through your Google Drive until then.')
-    : ' To save it, changes now go out together once a minute.';
+  const stopped = Object.keys(NEEDS).filter(s => stoppedBy(s) === top.k).map(s => NEEDS[s].label.replace(/ \(.*\)$/, '').toLowerCase());
+  const then = (!auto ? '' : driveOn === false ? ' Sync between your devices pauses until then (Google Drive is not linked on this device).' : ' Your devices now sync through your Google Drive until then (within a few seconds).')
+    + (stopped.length ? ` Paused until then: ${stopped.join(', ')}.` : '');
   toast(level >= 100
     ? `Cloudflare's free limit for today is used up (${fig}). Your notes are safe on this device. It starts again at ${meterResetAt()}.${then}`
     : `Cloudflare: ${Math.floor(top.pct)}% of today's free ${top.name} used (${fig}). It starts again at ${meterResetAt()}.${then} Details: Settings > Live sync.`, 12000);
 }
 
-// ---------------------------------------------------------------- sync speed and the Google Drive route (v107)
+// ---------------------------------------------------------------- sync speed and the Google Drive route (v107, v109)
 // Owner, 2026-12-03: save Cloudflare's daily free limit. Each device has a choice (Settings > Live sync > Sync speed):
-//   auto    (the default) under 50% of the day's limit: real time; 50-80%: every minute; 80% and over: through the
-//           person's own Google Drive (every minute), so Cloudflare is not used at all.
-//   live    real time, as before v107 (the owner's "turn it on forcefully").
-//   minute  everything saved goes out together once a minute; other devices are told of no single strokes.
-//   drive   Google Drive only (owner, 2026-12-03: "add option to use google sync only"): always the Drive route,
-//           Cloudflare never used for sync. It uses no Cloudflare limit, so it stays until another choice is made.
-//   off     nothing syncs.
-// A choice other than auto (and drive) lasts until the limits start again (00:00 UTC), then the device is on Auto again, so a
-// forced choice never uses up the next day too. Whatever the choice (except off), when Cloudflare refuses (its limit is
-// used up) or does not answer, sync goes through Google Drive until it can be used again.
-// The routes: 'live' | 'minute' (both Cloudflare) | 'drive' | 'paused'.
-export const SPEEDS = { auto: 'Auto', live: 'Real time', minute: 'Every minute', drive: 'Google Drive only', off: 'Off' };
+//   auto    (the default) real time through Cloudflare while every one of its three daily limits is under 50%; from
+//           50% of any of them, through the person's own Google Drive. v109 (owner: "the average time taken in sync
+//           though google is 5-6 seconds ... we dont need 1 minute option"): Drive is fast and has no small daily limit:
+//           a change goes 2 s after the last save (at least every 10 s while writing goes on) and each device asks
+//           Drive every 5 s while Inkleaf is on screen. "Every minute" was removed.
+//   live    real time, as before v107 (the owner's "turn it on forcefully"), until the limits start again.
+//   drive   Google Drive only (v108, all devices, kept in Drive as speed.json): always the Drive route, until changed.
+//   off     nothing syncs, until the limits start again.
+// Whatever the choice (except off), when Cloudflare refuses (a limit is used up) or does not answer, sync between the
+// person's devices goes through Google Drive until it can be used again.
+// The other Cloudflare parts stop only for the limits they use (owner, v109: "only stop or sync that kind of service
+// which is provided by that limit"), see NEEDS: notebooks shared with friends keep going to Cloudflare even while the
+// person's own devices sync through Drive, so friends still see the writing (and live strokes while it is open).
+// The routes: 'live' (Cloudflare) | 'drive' | 'paused'.
+export const SPEEDS = { auto: 'Auto', live: 'Real time', drive: 'Google Drive only', off: 'Off' };
 const KEEPS = new Set(['drive']); // choices that stay until changed
 const SPEED_KEY = 'inkleaf.syncSpeed';
-let MINUTE = 60000; // the "every minute" of the minute and Drive routes
-export const _setMinute = ms => { MINUTE = ms; }; // the check uses a shorter minute
+let DRIVE_PUSH = 2000, DRIVE_PUSH_MAX = 10000, DRIVE_PULL = 5000;
+export const _setDrivePace = (push, max, pull) => { DRIVE_PUSH = push; DRIVE_PUSH_MAX = max; DRIVE_PULL = pull; schedule(); }; // the check
 const utcDay = () => new Date().toISOString().slice(0, 10);
 const nextReset = () => { const n = new Date(); return Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate() + 1); };
+const LIMITS = Object.keys(METER_NAMES); // rowsRead, rowsWritten, requests
+const SYNC_AT = 50; // Auto: from this share of any limit, the person's own devices sync through Drive
 
 export function chosenSpeed() {
   try {
     const o = JSON.parse(localStorage.getItem(SPEED_KEY) || 'null');
     if (o && SPEEDS[o.mode] && o.mode !== 'auto' && (KEEPS.has(o.mode) || o.until > Date.now())) return o.mode;
   } catch { /* none */ }
-  return 'auto';
+  return 'auto'; // also an old "Every minute" choice
 }
 export function setSyncSpeed(mode) {
   const was = chosenSpeed();
@@ -696,69 +702,130 @@ export function setSyncSpeed(mode) {
   if (mode === 'drive' || was === 'drive') shareDriveOnly(mode === 'drive').catch(e => console.warn('Could not tell the other devices', e));
 }
 
-// Cloudflare refused (why 'limit': the day's rows are used up) or did not answer ('down'). A refusal lasts the day;
-// "not answering" is tried again after 5 minutes.
-let cfOut = null; // { why, day, at }
-export const _setCfOut = v => { cfOut = v; applyRoute(false); }; // the check: as if the next day had come
+// Cloudflare did not answer (5xx three times): tried again after 5 minutes.
+let cfOut = null; // { why: 'down', at }
+// Limits Cloudflare refused today (its answer says which; a refusal without one is the requests limit).
+let cfFull = null; // { day, ks: ['rowsRead', ...] }
+export const _setCfOut = v => { // the check: { why: 'down' } | { why: 'limit', ks } | null (as if the next day had come)
+  cfOut = v && v.why === 'down' ? { why: 'down', at: Date.now() } : null;
+  cfFull = v && v.why === 'limit' ? { day: utcDay(), ks: v.ks || ['rowsRead'] } : null;
+  applyRoute(false);
+};
 const DOWN_RETRY = 5 * 60e3;
-const cfOutNow = () => !!cfOut && (cfOut.why === 'limit' ? cfOut.day === utcDay() : Date.now() - cfOut.at < DOWN_RETRY);
-function markCfOut(why) {
-  if (cfOut && cfOut.why === why && cfOutNow()) return;
-  cfOut = { why, day: utcDay(), at: Date.now() };
+const cfOutNow = () => !!cfOut && Date.now() - cfOut.at < DOWN_RETRY;
+const fullNow = k => !!cfFull && cfFull.day === utcDay() && cfFull.ks.includes(k);
+function markCfOut(why, k) {
+  if (why === 'limit') {
+    if (!cfFull || cfFull.day !== utcDay()) cfFull = { day: utcDay(), ks: [] };
+    if (cfFull.ks.includes(k)) return;
+    cfFull.ks.push(k);
+  } else {
+    if (cfOutNow()) return;
+    cfOut = { why, at: Date.now() };
+  }
   applyRoute(true);
+  bus.emit('sync-route', syncRoute());
 }
-const isQuota = e => !!e && (e.status === 429 || /Exceeded allowed rows|free tier/i.test(e.serverMessage || e.message || ''));
 
 // The share of today's free limit used, for the figure closest to its limit; null when not known (or yesterday's).
 export function meterTop() {
+  const pcts = LIMITS.map(pctOf).filter(x => x != null);
+  return pcts.length ? Math.max(...pcts) : null;
+}
+function pctOf(k) {
   const m = meterLast;
   if (!m || !m.ok || m.day !== utcDay()) return null;
-  const pcts = meterParts(m).map(x => x.pct).filter(x => x != null);
-  return pcts.length ? Math.max(...pcts) : null;
+  const p = meterParts(m).find(x => x.k === k);
+  return p ? p.pct : null;
+}
+const over = (k, at) => fullNow(k) || (pctOf(k) ?? 0) >= at;
+
+// What else uses Cloudflare, and the limits each one needs (stops at that share; 100 = only when Cloudflare refuses).
+// Sync between the person's own devices needs all three a lot (sending writes rows, fetching reads them, every call is a
+// request), so it moves to Drive at SYNC_AT of any of them. The rest is small and keeps going longer: to 80% (owner,
+// v109: "keep it 80 instead of 90, we also have other app working on same cloudflare limit"). Requests stop at 80% for
+// everything, so what is left keeps the Google Drive pass (POST /drive-pass), the meter and the other app working.
+export const NEEDS = {
+  share: { label: 'Live links to friends (notebooks you shared)', ks: { rowsRead: 80, rowsWritten: 80, requests: 80 } },
+  view: { label: 'Notebooks friends shared with you, cloud backups list, signed-in devices', ks: { rowsRead: 80, requests: 80 } },
+  hw: { label: 'Handwriting search', ks: { rowsRead: 100, requests: 80 } },
+};
+// The limit that stops this part now (or 'down' / 'off'), or null when it may run.
+function stoppedBy(s) {
+  if (chosenSpeed() === 'off') return 'off';
+  if (cfOutNow()) return 'down';
+  const ks = NEEDS[s].ks;
+  for (const k in ks) if (over(k, ks[k])) return k;
+  return null;
+}
+const serviceOk = s => !!session && !off && navigator.onLine && !stoppedBy(s);
+// For Settings: every Cloudflare part, on or stopped, and why.
+export function cfServices() {
+  const r = syncRoute(), why = k => k === 'off' ? 'sync is Off' : k === 'down' ? 'Cloudflare is not answering'
+    : fullNow(k) ? `Cloudflare's ${METER_NAMES[k]} are used up` : `${Math.floor(pctOf(k))}% of Cloudflare's ${METER_NAMES[k]} used`;
+  const out = [{ label: 'Sync between your devices', on: r.route !== 'paused', text: r.route === 'live' ? 'real time (Cloudflare)' : r.route === 'drive' ? 'through Google Drive' : 'paused' }];
+  for (const s in NEEDS) { const k = stoppedBy(s); out.push({ label: NEEDS[s].label, on: !k, text: k ? 'paused: ' + why(k) : 'on' }); }
+  return out;
 }
 
 function routeFor() {
   const ch = chosenSpeed();
   if (ch === 'off') return 'paused';
-  if (ch === 'drive') return driveOn === false ? 'paused' : 'drive';
-  if (cfOutNow()) return driveOn === false ? 'paused' : 'drive';
-  if (ch === 'live' || ch === 'minute') return ch;
-  const pct = meterTop();
-  if (pct == null || pct < 50) return 'live';
-  if (pct < 80) return 'minute';
-  return driveOn === false ? 'paused' : 'drive';
+  const drive = driveOn === false ? 'paused' : 'drive';
+  if (ch === 'drive' || cfOutNow() || LIMITS.some(fullNow)) return drive;
+  if (ch === 'live') return 'live';
+  return LIMITS.some(k => (pctOf(k) ?? 0) >= SYNC_AT) ? drive : 'live';
 }
 let route = 'live';
-// For Settings: the route now, what was chosen, and why.
+// For Settings: the route now, what was chosen, and why (k: the limit behind it).
 export function syncRoute() {
-  const chosen = chosenSpeed(), pct = meterTop();
+  const chosen = chosenSpeed(), full = LIMITS.find(fullNow);
+  const hi = LIMITS.filter(k => pctOf(k) != null).sort((a, b) => pctOf(b) - pctOf(a))[0];
   const why = (route === 'paused' || route === 'drive') && (chosen === 'off' || chosen === 'drive') ? 'chosen'
-    : (route === 'drive' || route === 'paused') && cfOutNow() ? (cfOut.why === 'limit' ? 'limit' : 'down')
-      : chosen !== 'auto' ? 'chosen' : pct == null ? 'unknown' : 'meter';
-  return { route, chosen, why, pct, until: chosen === 'auto' || KEEPS.has(chosen) ? 0 : nextReset(), noDrive: driveOn === false };
+    : (route === 'drive' || route === 'paused') && cfOutNow() ? 'down'
+      : (route === 'drive' || route === 'paused') && full ? 'limit'
+        : chosen !== 'auto' ? 'chosen' : hi == null ? 'unknown' : 'meter';
+  const k = why === 'limit' ? full : hi || null;
+  return { route, chosen, why, k, pct: k ? pctOf(k) : null, until: chosen === 'auto' || KEEPS.has(chosen) ? 0 : nextReset(), noDrive: driveOn === false };
 }
 export const routeText = r => {
-  const pct = r.pct == null ? '' : ` (${Math.floor(r.pct)}% of today's Cloudflare limit used)`;
+  const lim = r.k ? METER_NAMES[r.k] : 'limit';
+  const reason = r.why === 'limit' ? `Cloudflare's ${lim} for today are used up`
+    : r.why === 'down' ? 'Cloudflare is not answering' : `${Math.floor(r.pct || 0)}% of today's Cloudflare ${lim} used`;
   if (r.route === 'paused') {
     if (r.chosen === 'drive') return 'Sync is paused: "Google Drive only" is chosen, but Google Drive is not linked on this device (Settings > Storage and limits). Your notes are kept here.';
     return r.why === 'chosen' ? `Sync is off on this device until ${meterResetAt()}. Your notes are kept here.`
-      : `Sync is paused: Cloudflare's limit is nearly used up${pct} and Google Drive is not linked on this device. Your notes are kept here.`;
+      : `Sync between your devices is paused: ${reason}, and Google Drive is not linked on this device. Your notes are kept here.`;
   }
   if (r.route === 'drive') {
-    if (r.chosen === 'drive') return 'Google Drive only: syncing through your Google Drive, every minute. Cloudflare is not used for sync; live links to friends and stroke-by-stroke pause.';
-    return 'Syncing through your Google Drive, every minute: ' + (r.why === 'limit' ? 'Cloudflare\'s free limit for today is used up.'
-      : r.why === 'down' ? 'Cloudflare is not answering.' : `Cloudflare's limit is nearly used up${pct}.`) + ' Live links to friends pause meanwhile.';
+    if (r.chosen === 'drive') return 'Google Drive only: your devices sync through your Google Drive (changes arrive within a few seconds). Notebooks you shared still reach your friends through Cloudflare.';
+    return `Your devices sync through your Google Drive (changes arrive within a few seconds): ${reason}. Notebooks you shared still reach your friends.`;
   }
-  if (r.route === 'minute') return 'Changes go out together once a minute' + (r.why === 'meter' ? `, to save Cloudflare's limit${pct}.` : '.');
   return 'Real time: changes appear on your other devices within a second or two' + (r.why === 'chosen' ? ' (chosen until ' + meterResetAt() + ').' : '.');
 };
+
+// The live connection to Cloudflare: always in real time; on the Drive route only while a notebook shared with friends
+// is open (its strokes reach them live; nothing of the person's own sync goes over it).
+const liveShared = new Set(); // open notebooks that are shared with friends
+const wantLive = () => route === 'live' || (route === 'drive' && liveShared.size > 0 && serviceOk('share'));
+function syncLiveSocket() { if (wantLive()) { if (ready()) openLive(); } else closeLive(); }
+// Is this notebook shared with friends (itself, or a folder it is in)?
+async function isSharedDoc(docId) {
+  if (!docId) return false;
+  const shares = cachedMyShares || new Set((await db.getMeta('my_shares').catch(() => null)) || []);
+  if (shares.has(docId)) return true;
+  const folders = new Set((await db.getMeta('my_shared_folders').catch(() => null)) || []);
+  if (!folders.size) return false;
+  await ensureTargetMaps();
+  for (let f = docFolderMap.get(docId), n = 0; f && n < 20; f = folderParentMap.get(f), n++) if (folders.has(f)) return true;
+  return false;
+}
 
 function applyRoute(tell) {
   const was = route;
   route = routeFor();
-  if (route === was) return;
-  if (route === 'drive' || route === 'paused') closeLive();
-  else if (ready()) openLive();
+  if (route === was) { if (!wantLive()) closeLive(); return; } // (opening again is left to its own reconnect wait)
+  syncLiveSocket();
   bus.emit('sync-route', syncRoute());
   if (session && !off) {
     if (route === 'paused') setStatus('paused', routeText(syncRoute()));
@@ -1048,25 +1115,29 @@ export async function call(path, opts = {}) {
   if (r.status === 409) { const e = new Error('Changed elsewhere'); e.conflict = (await r.json().catch(() => ({}))).s || 0; throw e; }
   if (!r.ok) {
     const raw = (await r.text().catch(() => '')).slice(0, 300);
-    let msg = raw;
+    let msg = raw, parsed = null;
     try {
-      const parsed = JSON.parse(raw);
+      parsed = JSON.parse(raw);
       if (parsed.message) msg = parsed.message;
     } catch {}
-    if (msg.includes('Exceeded allowed rows read') || msg.includes('Durable Objects free tier')) {
-      msg = 'Cloudflare free tier daily limit reached (rows read). Your notes are safe on this device and sync will resume automatically once quota resets.';
-    }
+    // Which of Cloudflare's limits refused: the sync service says (v109); a 429 that is not the service's own answer is
+    // Cloudflare's page for the requests limit.
+    const quotaLimit = parsed && parsed.error === 'quota_exceeded' ? (LIMITS.includes(parsed.limit) ? parsed.limit : /written/i.test(msg) ? 'rowsWritten' : 'rowsRead')
+      : !parsed && r.status === 429 ? 'requests'
+        : /Exceeded allowed rows written/i.test(msg) ? 'rowsWritten' : /Exceeded allowed rows read/i.test(msg) ? 'rowsRead' : null;
+    if (quotaLimit) msg = `Cloudflare's free daily limit is used up (${METER_NAMES[quotaLimit]}). Your notes are safe on this device; it starts again at ${meterResetAt()}.`;
     const e = new Error(`Sync service error ${r.status}: ${msg}`);
     e.status = r.status;
     e.serverMessage = msg;
-    if (isQuota(e)) { e.quota = true; markCfOut('limit'); } // Cloudflare's limit is used up: Google Drive takes over
+    e.quotaLimit = quotaLimit;
+    if (quotaLimit) { e.quota = true; markCfOut('limit', quotaLimit); } // only what needs that limit stops; own sync goes through Google Drive
     throw e;
   }
   return r;
 }
 
 export async function syncOcr(imageB64, n = 1, model = 'gemini-4-hydrogen') {
-  if (!session || !navigator.onLine || !cloudOk()) return null; // not while Cloudflare's limit is being saved (Drive route)
+  if (!serviceOk('hw')) return null; // stopped by the limits it uses (NEEDS.hw)
   try {
     const r = await call('/ocr', {
       method: 'POST',
@@ -1223,7 +1294,14 @@ async function merge(kind, L, R) {
 // Send a folder / notebook / page. If another device changed it first, theirs is brought in and merged,
 // and the merged record is sent instead.
 async function pushRecord(kind, rec) {
-  if (viaDrive()) return drivePutRecord(kind, rec);
+  if (!viaDrive()) return pushRecordCf(kind, rec);
+  await drivePutRecord(kind, rec);
+  // Friends read a shared notebook from Cloudflare: its records keep going there while that part may run (NEEDS.share).
+  if ((kind === 'd' || kind === 'p') && serviceOk('share') && await isSharedDoc(kind === 'd' ? rec.id : rec.docId)) {
+    try { await pushRecordCf(kind, rec); } catch (e) { if (!e.quota) console.warn('A shared notebook did not reach Cloudflare now', e); }
+  }
+}
+async function pushRecordCf(kind, rec) {
   const name = kind + '_' + rec.id, store = STORES[kind];
   const targetDoc = kind === 'd' ? rec.id : kind === 'p' ? rec.docId : null;
   const targetFolder = kind === 'f' ? rec.id : null;
@@ -1403,7 +1481,7 @@ const FILES_TEXT = 'Live sync is on. Still transferring files (PDFs, pictures)..
 function setIdle() {
   syncFailCount = 0;
   if (route === 'paused') { setStatus('paused', routeText(syncRoute())); return; }
-  const how = route === 'drive' ? 'Syncing through Google Drive (every minute).' : route === 'minute' ? 'Sync is on (every minute).' : '';
+  const how = route === 'drive' ? 'Syncing through Google Drive.' : '';
   if (assetActive || assetQ.length) setStatus('syncing', how ? how + ' Still transferring files (PDFs, pictures)...' : FILES_TEXT);
   else setStatus('ok', how ? how + ' Everything is up to date.' : IDLE_TEXT);
 }
@@ -1608,7 +1686,7 @@ export async function pushDoc(docId, only) {
 let ws = null, wsLive = false, wsWait = 2000, wsT = 0, pingT = 0;
 
 function openLive() {
-  if (ws || !session || off || !navigator.onLine || route === 'drive' || route === 'paused') return;
+  if (ws || !session || off || !navigator.onLine || !wantLive()) return;
   clearTimeout(wsT);
   const u = session.token.split('.')[0];
   let sock;
@@ -1619,7 +1697,7 @@ function openLive() {
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.hello) { wsLive = true; wsWait = 2000; schedule(); }
-    if ((m.s || 0) > cursor) pullSoon();
+    if ((m.s || 0) > cursor && route === 'live') pullSoon(); // on the Drive route the own changes come from Drive
     if (m.live) bus.emit('live-message', m);
   };
   sock.onclose = e => {
@@ -1647,10 +1725,10 @@ function closeLive() {
 // Bring in what changed: from Cloudflare, or from Drive while sync goes through it.
 const pullAny = () => viaDrive() ? drivePull() : pullChanges();
 let lastPull = 0;
-// Another device changed something. Real time: fetch it at once; every minute: at most once a minute.
+// Another device changed something: fetch it at once.
 function pullSoon() {
   clearTimeout(pullT);
-  const wait = route === 'minute' ? Math.max(120, lastPull + MINUTE - Date.now()) : 120;
+  const wait = 120;
   pullT = setTimeout(() => {
     if (!ready()) return;
     exclusive(async () => {
@@ -1712,7 +1790,7 @@ function run(fn, interactive) {
 
 function schedule() {
   clearTimeout(loopT);
-  const base = route !== 'live' ? MINUTE : wsLive ? POLL_LIVE : openDocs.size ? POLL_NOLIVE : POLL_IDLE;
+  const base = route === 'drive' ? DRIVE_PULL : wsLive ? POLL_LIVE : openDocs.size ? POLL_NOLIVE : POLL_IDLE;
   const delay = syncFailCount > 0 ? Math.min(Math.max(60000, base), base * Math.pow(1.8, Math.min(syncFailCount, 4))) : base;
   loopT = setTimeout(tick, delay);
 }
@@ -1773,15 +1851,18 @@ function fullRun(interactive) {
   return run(fullPass, interactive).then(ok => { if (ok) pushedSeq = Math.max(pushedSeq, seq); return ok; });
 }
 
-// Real time: a moment after the last save. Every minute / Drive: a minute after the first save not yet sent, so
-// steady writing still goes out once a minute (each save does not put it off again). 0 = now (leaving the app).
-let pushAt = 0;
+// Real time: a moment after the last save. Drive: 2 s after the last save, at most 10 s after the first one not yet
+// sent (steady writing still goes out every 10 s). 0 = now (leaving the app).
+let pushAt = 0, firstUnsent = 0;
 function pushSoon(delay) {
-  if (delay == null) delay = route === 'live' ? PUSH_MS : MINUTE;
-  if (route !== 'live' && delay > 0 && pushAt > Date.now() && pushAt <= Date.now() + delay) return; // already due
+  if (delay == null) delay = route === 'drive' ? DRIVE_PUSH : PUSH_MS;
+  if (route === 'drive' && delay > 0) { // a moment after the last save, but at least every 10 s while writing goes on
+    if (!firstUnsent) firstUnsent = Date.now();
+    delay = Math.max(0, Math.min(delay, firstUnsent + DRIVE_PUSH_MAX - Date.now()));
+  }
   clearTimeout(pushT);
   pushAt = Date.now() + delay;
-  pushT = setTimeout(() => { pushAt = 0; if (ready()) pushNow(); }, delay);
+  pushT = setTimeout(() => { pushAt = 0; firstUnsent = 0; if (ready()) pushNow(); }, delay);
 }
 
 // interactive = started by a tap, so a Google sign-in window may be opened.
@@ -1833,6 +1914,7 @@ export async function initSync() {
     });
     bus.on('editor-open', async (id, pages) => {
       openDocs.add(id);
+      isSharedDoc(id).then(y => { if (y && openDocs.has(id)) { liveShared.add(id); syncLiveSocket(); } }).catch(() => {});
       try {
         const docPages = Array.isArray(pages) ? pages : await db.byDoc(id);
         await fetchMissingFiles(docPages, true); // Prioritize open notebook/PDF assets
@@ -1840,7 +1922,7 @@ export async function initSync() {
       if (ready()) { run(pullAny, false); }
       schedule();
     });
-    bus.on('editor-close', id => { openDocs.delete(id); schedule(); annSoon(); }); // annotated PDF in Drive, soon after
+    bus.on('editor-close', id => { openDocs.delete(id); if (liveShared.delete(id)) syncLiveSocket(); schedule(); annSoon(); }); // annotated PDF in Drive, soon after
     bus.on('folder-open', async folderId => {
       try {
         const docs = (await db.all('docs')).filter(d => !d.deleted && !d.trashed && (folderId ? d.folderId === folderId : true));
@@ -1877,7 +1959,7 @@ export async function initSync() {
 }
 
 export async function syncUserSettings() {
-  if (!session || off || !cloudOk()) return;
+  if (!serviceOk('view')) return;
   try {
     const res = await http(server + '/settings', {
       headers: { Authorization: 'Bearer ' + session.token }
@@ -2016,7 +2098,7 @@ export async function fetchSharedWithMe(force = false) {
   if (!force && now - lastSharedFetch < 30000 && cachedSharedItems) {
     return cachedSharedItems;
   }
-  if ((!navigator.onLine && !force) || !cloudOk()) { // Cloudflare not used now (Drive route, paused)
+  if ((!navigator.onLine && !force) || !serviceOk('view')) { // stopped by the limits it uses (NEEDS.view)
     try { return (await db.getMeta('shared_items')) || []; } catch { return []; }
   }
   try {
@@ -2043,7 +2125,7 @@ export async function fetchMyShares(force = false) {
   if (!force && now - lastMySharesFetch < 30000 && cachedMyShares) {
     return cachedMyShares;
   }
-  if ((!navigator.onLine && !force) || !cloudOk()) {
+  if ((!navigator.onLine && !force) || !serviceOk('view')) {
     try { return new Set((await db.getMeta('my_shares')) || []); } catch { return new Set(); }
   }
   try {
@@ -2074,7 +2156,7 @@ export async function stopLiveShare(docId) {
 
 // Each stroke to the other devices (and friends with a live link) as it is written: only in real time.
 export function sendLiveDelta(docId, pageId, delta) {
-  if (route === 'live' && ws && ws.readyState === WebSocket.OPEN) {
+  if (ws && ws.readyState === WebSocket.OPEN && (route === 'live' || (route === 'drive' && liveShared.has(docId) && serviceOk('share')))) {
     try {
       ws.send(JSON.stringify({ live: true, docId, pageId, delta }));
     } catch {}
@@ -3015,7 +3097,7 @@ export async function openSettings() {
   devicesSec.hidden = true;
   const when = t => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   async function drawDevices() {
-    if (!session || cfg.off || !navigator.onLine || !cloudOk()) { devicesEl.replaceChildren(); devicesSec.hidden = true; return; }
+    if (!session || cfg.off || !serviceOk('view')) { devicesEl.replaceChildren(); devicesSec.hidden = true; return; }
     let items;
     try { items = (await (await call('/sessions')).json()).items; } catch { devicesEl.replaceChildren(); devicesSec.hidden = true; return; }
     devicesSec.setTitle(`Signed-in devices (${items.length})`);
@@ -3048,15 +3130,13 @@ export async function openSettings() {
     const okNow = !x.waiting && !x.files && !x.retrying && !(x.err && x.err.t > Math.max(x.sent, x.checked));
     const rows = [
       h('div', null, h('span', { class: 'dot ' + (okNow ? 'ok' : x.err && !x.waiting ? 'bad' : 'busy') }), okNow ? 'All in step.' : x.waiting ? 'Changes waiting to be sent.' : 'Working on it.'),
-      h('div', { class: 'bk-sub' }, `Last change sent: ${x.sent ? ago(x.sent) : 'none since Inkleaf opened'} · Checked for changes: ${x.checked ? ago(x.checked) : 'not yet'} · ${route === 'drive' ? 'Through Google Drive, every minute' : route === 'paused' ? 'Paused' : route === 'minute' ? 'Every minute' + (x.live ? ' (other devices say when they change something)' : '') : 'Live connection: ' + (x.live ? 'on' : 'off (checking every few seconds)')}`)
+      h('div', { class: 'bk-sub' }, `Last change sent: ${x.sent ? ago(x.sent) : 'none since Inkleaf opened'} · Checked for changes: ${x.checked ? ago(x.checked) : 'not yet'} · ${route === 'drive' ? 'Through Google Drive (checks every 5 s)' : route === 'paused' ? 'Paused' : 'Live connection: ' + (x.live ? 'on' : 'off (checking every few seconds)')}`)
     ];
     if (x.files) rows.push(h('div', { class: 'bk-sub' }, `${x.files} file${x.files === 1 ? '' : 's'} (PDFs, pictures) being transferred.`));
     if (x.retrying) rows.push(h('div', { class: 'bk-sub' }, `${x.retrying} file${x.retrying === 1 ? '' : 's'} will be tried again shortly.`));
     if (x.err && x.err.t > Math.max(x.sent, x.checked) - 60e3) {
       let emsg = x.err.msg;
-      if (emsg.includes('Exceeded allowed rows read') || emsg.includes('free tier')) {
-        emsg = 'Cloudflare free tier daily limit reached (rows read). Your notes are safe on this device and sync resumes when quota resets.';
-      }
+      if (/Exceeded allowed rows|free tier/.test(emsg)) emsg = 'Cloudflare\'s free daily limit is used up. Your notes are safe on this device.';
       rows.push(h('div', { class: 'bk-sub warn' }, `Last problem (${ago(x.err.t)}): ${emsg}`));
     }
     healthEl.replaceChildren(...rows);
@@ -3064,11 +3144,11 @@ export async function openSettings() {
   drawHealth();
   const healthT = setInterval(() => { if (!healthEl.isConnected) { clearInterval(healthT); return; } drawHealth(); drawSpeed(); }, 2000);
 
-  // Sync speed (v107, owner: save Cloudflare's daily limit): Auto, Real time, Every minute, Off. See chosenSpeed().
+  // Sync speed (v107/v109, owner: save Cloudflare's daily limit): Auto, Real time, Google Drive only, Off. See chosenSpeed().
   const speedBox = h('div', { class: 'field sync-speed', style: 'margin: 8px 0 12px; padding: 10px 12px; background: var(--surface-2); border-radius: 8px;' });
   let speedKey = '', syncSecRef = null; // the Live sync part, once made below
   const drawSpeed = () => {
-    const r = syncRoute(), key = JSON.stringify(r) + !!session + cfg.off;
+    const r = syncRoute(), key = JSON.stringify(r) + JSON.stringify(cfServices()) + !!session + cfg.off;
     if (key === speedKey) return; // unchanged (redrawn every 2 s while open)
     speedKey = key;
     const signed = !!session && !cfg.off;
@@ -3079,11 +3159,12 @@ export async function openSettings() {
         onclick: () => { setSyncSpeed(k); drawSpeed(); drawHealth(); }
       }, label))),
       signed ? h('p', { class: 'modal-text small speed-now', style: 'margin: 8px 0 0;' }, 'Now: ' + routeText(r)) : null,
+      signed ? h('div', { class: 'cf-parts', style: 'margin: 6px 0 0;' }, ...cfServices().map(x => h('div', { class: 'bk-sub' + (x.on ? '' : ' warn'), 'data-on': x.on ? '1' : '0' }, `${x.on ? '✓' : '⏸'} ${x.label}: ${x.text}`))) : null,
       h('p', { class: 'bk-sub', style: 'margin: 4px 0 0;' }, r.chosen === 'auto'
-        ? 'Auto: real time while under 50% of Cloudflare\'s free limit for the day, every minute from 50%, through your Google Drive from 80%. If Cloudflare stops answering, Google Drive takes over too.'
+        ? 'Auto: real time while each of Cloudflare\'s three daily limits is under 50%; from 50% of any of them, your devices sync through your Google Drive (changes arrive within a few seconds). If Cloudflare stops answering, Google Drive takes over too. The other parts stop only for the limits they use (below).'
         : r.chosen === 'drive' ? 'Google Drive only: Cloudflare is not used for sync at all. This holds for all your devices (each follows within 5 minutes) until you choose another speed.'
           : `Your choice lasts until ${meterResetAt()} (when Cloudflare's limits start again), then Auto again.`));
-    if (syncSecRef) syncSecRef.setNote(!signed ? '' : r.route === 'paused' ? 'paused' : r.route === 'drive' ? (r.chosen === 'drive' ? 'Google Drive only' : 'via Google Drive') : r.route === 'minute' ? 'every minute' : 'real time');
+    if (syncSecRef) syncSecRef.setNote(!signed ? '' : r.route === 'paused' ? 'paused' : r.route === 'drive' ? (r.chosen === 'drive' ? 'Google Drive only' : 'via Google Drive') : 'real time');
   };
   const offRoute = bus.on('sync-route', () => drawSpeed());
 
@@ -3092,7 +3173,7 @@ export async function openSettings() {
   const drawCfUsage = () => {
     const m = lastMeter();
     const lastErrMsg = health.err?.msg || '';
-    const isQuotaExceeded = lastErrMsg.includes('free tier daily limit') || lastErrMsg.includes('Exceeded allowed rows read');
+    const isQuotaExceeded = /free daily limit is used up|free tier daily limit|Exceeded allowed rows/.test(lastErrMsg);
     const whyNot = !m ? 'checking…'
       : m.why === 'offline' ? 'not known (no internet)'
         : m.why === 'no-key' ? 'not known (the sync service has no Cloudflare key yet)'
@@ -3639,7 +3720,7 @@ async function fillBk() {
   const rows = new Map(); // t -> {t, docs, bytes, local, item (on the service)}
   for (const b of (await db.getMeta('autobk')) || []) rows.set(b.t, { ...b, local: true });
   if (ready()) {
-    if (cloudOk()) try { for (const f of await cloudBackups()) rows.set(f.t, { ...(rows.get(f.t) || f), item: f.item }); } catch { /* offline: show what is on this device */ }
+    if (serviceOk('view')) try { for (const f of await cloudBackups()) rows.set(f.t, { ...(rows.get(f.t) || f), item: f.item }); } catch { /* offline: show what is on this device */ }
     try { if (await driveToken()) for (const f of await driveBackups()) rows.set(f.t, { ...(rows.get(f.t) || f), driveId: f.id }); } catch { /* Drive not reachable */ }
   }
   const all = [...rows.values()].sort((a, b) => b.t - a.t);

@@ -47,13 +47,22 @@ raise the version in BOTH `sw.js` (CACHE) and `js/sync.js` (APP_VER, shown in Se
   the repo). PDFs under 500 MB (`BIG` in sync.js) on Cloudflare, bigger ones in the owner's Google Drive (app folder), and every PDF
   also copied to a visible "Inkleaf" Drive folder. Quota: owner 2000 MB, friends 500 MB.
   **Sync speed + Google Drive route (v107, sync.js "sync speed" block):** per device, Settings > Live sync > Sync speed:
-  Auto (default: real time under 50% of Cloudflare's daily limit, every minute 50-80%, through Google Drive from 80%),
-  "Google Drive only" (v108: all devices, kept in Drive as speed.json, stays until changed),
-  Real time, Every minute, Off; a non-Auto choice lasts until 00:00 UTC. Cloudflare refusing (429 quota) -> Drive for
-  the day; 3 server errors (5xx, not "no internet") -> Drive for 5 min. Drive route: records as `r_<k>_<id>` files in
+  Auto (default: real time while each of Cloudflare's 3 daily limits is under 50%, through Google Drive from 50% of any),
+  Real time, "Google Drive only" (v108: all devices, kept in Drive as speed.json, stays until changed), Off; Real time
+  and Off last until 00:00 UTC. "Every minute" was removed in v109 (owner: Drive syncs in 5-6 s; Drive route sends 2 s
+  after a save, max 10 s, pulls every 5 s while on screen). Cloudflare refusing (429; the server now says which limit:
+  `limit` rowsRead/rowsWritten, a 429 without our JSON = requests) -> own sync via Drive for the day; 3 server errors
+  (5xx, not "no internet") -> Drive for 5 min. **v109 per-limit rule (owner: "only stop ... that kind of service which
+  is provided by that limit"):** `NEEDS` in sync.js lists the other Cloudflare parts and the limits each needs (friends'
+  live links 80% of any; friends' notebooks/backup list/devices 80% of rows read or requests; handwriting search 80%
+  requests or rows read refused; owner chose 80, not 90: another app shares the same Cloudflare limits). Requests stop
+  at 80% for everything so the Drive pass keeps working. Notebooks shared
+  with friends keep going to Cloudflare on the Drive route (`isSharedDoc`, `pushRecordCf`), and the live socket stays
+  open on the Drive route only while such a notebook is open. Server: failed bookkeeping writes (session seen, usage
+  counter) no longer fail a reading request. Drive route: records as `r_<k>_<id>` files in
   the Drive app folder (appProperties ink=r), `dst`/`dcur` bookkeeping, merged like Cloudflare records; only records
   newer than both copies are sent. Drive passes then come from `POST /drive-pass` with the device's sealed pass (AES-GCM
-  of the refresh token, key from GOOGLE_SECRET), which needs no database. Test switches `_setMinute`, `_setCfOut`.
+  of the refresh token, key from GOOGLE_SECRET), which needs no database. Test switches `_setDrivePace`, `_setCfOut`, `_setSeed`, `_lookDrive`. `tests/shots/` (not in git): a picture of the app at every check, last 3 runs kept (tests/pictures.js).
   Friends need: e-mail in ALLOWED, or added by the owner in Settings > Allowed users (v97; stored in the server's
   `app_config` Durable Object). Removing someone signs out all their devices at once (v99, `revokeAll`); `allowedNow`
   checks everyone at most every 5 min, and a check without an answer must never sign anybody out.
