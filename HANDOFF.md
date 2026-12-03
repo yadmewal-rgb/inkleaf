@@ -1,7 +1,24 @@
 # Handoff
 
-**Written:** 2026-12-03, by Claude Code. **State:** **v108 committed locally, NOT pushed** (check 234/234 "ready to publish");
-v107 is live. Waiting for the owner's OK to publish (then run `tests/after-publish.cmd`).
+**Written:** 2026-12-03, by Claude Code. **State:** **v109 LIVE** (44a9e35, check 235/235 "ready to publish",
+after-publish ALL GOOD). v108 (2ca25d9) and v107 also went live today. Nothing half-done.
+
+## v109 (2026-12-03): 4 sync choices, Drive in seconds, per-limit rule, check pictures
+- Owner: "the average time taken in sync though google is 5-6 seconds but our setting now limit it to 1 minutes?" ->
+  Drive route now sends 2 s after a save (max 10 s) and pulls every 5 s while on screen. Then: "we dont need 1 minute
+  option ... make only 4 options 1 auto 2 real time 3 google drive only and 4 off". Auto: Drive from 50% of ANY limit.
+- Owner: "we have 3 types of limit in cloudflare ... only stop or sync that kind of service which is provided by that
+  limit", then "keep it 80 instead of 90, we also have other app working on same cloudflare limit". See AGENTS.md
+  (NEEDS in sync.js). Own sync needs all three limits, so it cannot be split (send and receive must go one way).
+  Claude's suggestions the owner said yes to: shared notebooks keep going to Cloudflare on the Drive route (friends read
+  them there; live socket open only while such a notebook is open); handwriting search runs until refused.
+- Server: 429 answers name the limit (`limit`); failed bookkeeping writes no longer fail reads.
+- Check tab pictures (owner: "can i click on left sidebar and see the screenshot", "save only last 3 test only then
+  delete automatically"): tests/pictures.js freezes the page at every check (HTML + WebP of canvases); click a check
+  line; saved in tests/shots/<date>/index.html (git-ignored), last 3 runs kept. Unchanged canvases are reused.
+- Not tested for real: Cloudflare actually refusing per limit (pretend meter only), the real Google Drive route, a
+  friend seeing live strokes while the owner's own sync uses Drive. Old `r_` files in Drive are not cleaned up.
+- `.wrangler/` (Miniflare's local data) is now git-ignored.
 
 ## v108 (2026-12-03): "Google Drive only" sync speed
 - Owner: "i forgot to tell to add option to use google sync only with these", "place this before off".
