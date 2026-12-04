@@ -1,13 +1,23 @@
 # Handoff
 
-**Written:** 2026-12-04 13:00 IST, by agy (Antigravity).
-**State:** **vB12 committed locally (NOT pushed). Live is still vB11 (`612679d`).**
-**What the owner asked:**
-- "is it possible that when i select multiple photos from galary and want to open in inkleaf and it scan them, align them as a4 paper size , each photo as a page in a single notebook and this can be done from app also ?"
-- Agreed design choices: Fit cleanly inside A4 by default with a toggle to fill whole A4; tall photos -> portrait A4 (`595x842`), wide photos -> landscape A4 (`842x595`); auto-detect corners on all photos in one preview modal with page tabs (`1`, `2`, `3`...) to adjust corners, rotate, or reorder before scanning all.
-- "remove A4 from SCAN PHOTOS A4" -> button/menu label changed to **Scan photos**.
+**Written:** 2026-12-04 (afternoon), by Claude Code (after agy). **State:** **vB12 committed locally (c2200dd agy +
+d18e0de Claude), full check 260/260 "ready to publish", NOT pushed: waiting for the owner to say "push".** Live is still
+vB11 (`612679d`). After the push: run `tests/after-publish.cmd`, then ask the owner to try Scan photos on the iPad and
+Share -> Inkleaf from the Android gallery (only possible once live).
 
-## Done (vB12, local commit only)
+**Owner's words:** multi-photo scan (see below); corners "can be done by app and i can adjust it"; "AGY is doing it first,
+then you improve it".
+
+## Claude's improvements on top of agy's vB12 (d18e0de)
+- iPad memory: the scan dialog kept every photo decoded at once (20 phone photos ~ 1 GB). Now each item keeps only its
+  object URL; `opened()` decodes when needed (detect, rotate, straighten) and `lighten()` lets it go.
+- Corner finding on a 320 px copy (was 180), and the bright area in the MIDDLE of the photo wins over a bigger bright
+  wall/window (`sizeOf`, centre vote), if it is at least 12% of the photo.
+- "Whole photo" button (screenshots, already cropped pictures). "Add to existing" lists last-edited notebooks first.
+- New check: corners within 2% on a tilted paper and next to a bigger bright wall (both passed).
+- Not seen on real devices yet: the dialog on the iPad (corner dragging with the finger/Pencil), Android share of many photos.
+
+## agy's vB12 (c2200dd), as agy wrote it
 - `js/scan.js`: Added `isImageFile`, `loadScanBitmap`, `detectPaperCorners` (Otsu luminance + 3x3 closing + largest component + 8-angle quad corner extraction), A4 alignment (`fit` / `fill`, auto portrait/landscape `595x842` / `842x595`) in `straightenScan`, canvas zeroing (`sc`, `out`, `a4`), and `promptScanPhotos` multi-photo review modal (page tabs, corner drag, Rotate 90°, Auto corners, Move left/right, Remove, Look, A4 alignment, New notebook / Add to existing notebook).
 - `css/app.css`: Added `.scan-strip`, `.scan-tab`, `.scan-bar`, `.scan-dest`, `.scan-dest-sec`.
 - `js/library.js`: Added `scanMultiInp`, **Scan photos** in `+ New` menu and empty-library actions, and multi-image drag-and-drop onto the library.
