@@ -447,6 +447,21 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       return {edgesOk,fit:[sFit.pageW,sFit.pageH],fill:[sFill.pageW,sFill.pageH],tabs,docTitle:created?.title,pageCount:pgs.length,sizes:pgs.map(p=>[p.w,p.h])};`);
     ok('auto-edge detection finds paper corners and aligns to A4', scanCheck.edgesOk && scanCheck.fit[0] === 595 && scanCheck.fit[1] === 842 && scanCheck.fill[0] === 595 && scanCheck.fill[1] === 842, scanCheck);
     ok('multi-photo scan creates one notebook with portrait and landscape A4 pages', scanCheck.tabs === 2 && scanCheck.docTitle === 'Gallery Scan Test' && scanCheck.pageCount === 2 && scanCheck.sizes.some(s => s[0] === 595 && s[1] === 842) && scanCheck.sizes.some(s => s[0] === 842 && s[1] === 595), scanCheck);
+    // Corners exactly where a tilted paper is, also when a bigger bright wall is beside it (the middle wins).
+    const corners = await c.ev(`const SC=await import('/js/scan.js');
+      const shot=(w,h,quad,wall)=>new Promise(res=>{
+        const cv=document.createElement('canvas');cv.width=w;cv.height=h;const x=cv.getContext('2d');
+        x.fillStyle='#2a2d2b';x.fillRect(0,0,w,h);
+        if(wall){x.fillStyle='#eeeeea';x.fillRect(...wall);}
+        x.fillStyle='#f7f6f2';x.beginPath();quad.forEach(([a,b],i)=>i?x.lineTo(a,b):x.moveTo(a,b));x.closePath();x.fill();
+        x.strokeStyle='#333';x.lineWidth=3;x.beginPath();x.moveTo(quad[0][0]+40,quad[0][1]+50);x.lineTo(quad[1][0]-40,quad[1][1]+50);x.stroke();
+        cv.toBlob(b=>res(new File([b],'t.jpg',{type:'image/jpeg'})),'image/jpeg',0.92);
+      });
+      const off=async(w,h,quad,wall)=>{const b=await SC.loadScanBitmap(await shot(w,h,quad,wall));const q=SC.detectPaperCorners(b);b.revoke();
+        return Math.max(...q.map(([a,c],i)=>Math.max(Math.abs(a-quad[i][0]/w),Math.abs(c-quad[i][1]/h))));};
+      return {tilted:await off(800,600,[[200,100],[640,160],[580,520],[140,460]]),
+        wall:await off(1200,600,[[540,80],[940,120],[910,520],[510,490]],[0,0,320,600])};`);
+    ok('auto corners sit on a tilted paper, and a bigger bright wall beside it is not taken', corners.tilted < 0.02 && corners.wall < 0.02, corners);
     await c.ev(`location.hash='#/'`); await until(() => c.ev(edGone), 4000);
     // Multi-photo Web Share Target cache handoff (?shared=1).
     await c.ev(`const mk=()=>new Promise(r=>{const cv=document.createElement('canvas');cv.width=120;cv.height=160;cv.getContext('2d').fillRect(0,0,120,160);cv.toBlob(r,'image/jpeg');});

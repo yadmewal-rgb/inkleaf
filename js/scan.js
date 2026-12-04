@@ -1,5 +1,5 @@
 // Camera & gallery scans: auto-detect paper corners, straighten, even out shadows, align to A4, and build pages.
-import { h, clamp, imgReady, uid } from './util.js';
+import { h, clamp, imgReady, uid, editedAt } from './util.js';
 import { db, COVERS, SIZES, newPage, createFolder } from './db.js';
 import { modal, chipGroup, promptText, toast, busy } from './ui.js';
 import { I } from './icons.js';
@@ -26,7 +26,22 @@ export async function loadScanBitmap(file) {
   }
 }
 
-async function rotateBitmap90(src) {
+// A photo waiting in the scan dialog keeps only its address (src.url); the full picture is opened when it is needed
+// and let go right after. Twenty phone photos opened at once take about 1 GB, more than an iPad gives a web page.
+async function opened(src) {
+  if (src.img) return src;
+  const img = new Image();
+  img.src = src.url;
+  await imgReady(img);
+  return { ...src, img };
+}
+function lighten(src) {
+  if (src && src.img) { src.img.removeAttribute('src'); src.img = null; }
+  return src;
+}
+
+async function rotateBitmap90(light) {
+  const src = await opened(light);
   const k = Math.min(1, 2400 / Math.max(src.w, src.h));
   const dw = Math.max(1, Math.round(src.w * k)), dh = Math.max(1, Math.round(src.h * k));
   const c = document.createElement('canvas');
@@ -35,17 +50,18 @@ async function rotateBitmap90(src) {
   ctx.translate(dh, 0);
   ctx.rotate(Math.PI / 2);
   ctx.drawImage(src.img, 0, 0, dw, dh);
+  lighten(src);
   const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.92));
   c.width = c.height = 0;
   if (!blob) throw new Error('the picture is too large to rotate on this device');
-  const next = await loadScanBitmap(blob);
-  if (src.revoke) src.revoke();
+  const next = lighten(await loadScanBitmap(blob));
+  if (light.revoke) light.revoke();
   return next;
 }
 
 // Finds the 4 corners of a bright sheet of paper against a darker background (returns [TL, TR, BR, BL] fractions).
 export function detectPaperCorners(src) {
-  const maxD = 180;
+  const maxD = 320; // corners land within about half a percent of the photo
   const k = Math.min(1, maxD / Math.max(src.w, src.h));
   const SW = Math.max(24, Math.round(src.w * k)), SH = Math.max(24, Math.round(src.h * k));
   const c = document.createElement('canvas');
@@ -113,7 +129,7 @@ export function detectPaperCorners(src) {
   // Largest connected bright component.
   const seen = new Uint8Array(N), q = new Int32Array(N);
   let bestSize = 0, bestLabel = -1;
-  const labelOf = new Int32Array(N);
+  const labelOf = new Int32Array(N), sizeOf = [0];
   let curLabel = 0;
   for (let i = 0; i < N; i++) {
     if (!mask[i] || seen[i]) continue;
@@ -128,6 +144,18 @@ export function detectPaperCorners(src) {
       if (y + 1 < SH) { const n = idx + SW; if (mask[n] && !seen[n]) { seen[n] = 1; labelOf[n] = curLabel; q[tail++] = n; } }
     }
     if (tail > bestSize) { bestSize = tail; bestLabel = curLabel; }
+    sizeOf[curLabel] = tail;
+  }
+  // The paper is nearly always in the middle of the photo: take the bright area there when it is big enough.
+  {
+    const votes = new Map(), cx = SW >> 1, cy = SH >> 1, r = Math.max(2, Math.round(Math.min(SW, SH) * 0.06));
+    for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) {
+      const l = labelOf[y * SW + x];
+      if (l) votes.set(l, (votes.get(l) || 0) + 1);
+    }
+    let mid = 0, most = 0;
+    for (const [l, n] of votes) if (n > most) { most = n; mid = l; }
+    if (mid && mid !== bestLabel && sizeOf[mid] >= 0.12 * N) { bestLabel = mid; bestSize = sizeOf[mid]; }
   }
 
   if (bestSize > 0.92 * N) return [[0.02, 0.02], [0.98, 0.02], [0.98, 0.98], [0.02, 0.98]];
@@ -309,7 +337,8 @@ export async function promptScanPhotos(files, opts = {}) {
       if (list.length > 1) loader.set(`Detecting edges... photo ${i + 1} of ${list.length}`);
       try {
         const src = await loadScanBitmap(list[i]);
-        items.push({ file: list[i], name: list[i].name || `Photo ${i + 1}`, src, q: detectPaperCorners(src) });
+        const q = detectPaperCorners(src);
+        items.push({ name: list[i].name || `Photo ${i + 1}`, src: lighten(src), q });
       } catch {
         failed++;
       }
@@ -325,7 +354,7 @@ export async function promptScanPhotos(files, opts = {}) {
   if (!inEditor) {
     const [allFolders, allDocs] = await Promise.all([db.all('folders'), db.all('docs')]);
     folders = allFolders.filter(f => !f.deleted && !f.trashed);
-    existingDocs = allDocs.filter(d => !d.deleted && !d.trashed && !d.sys && !isGuestDoc(d));
+    existingDocs = allDocs.filter(d => !d.deleted && !d.trashed && !d.sys && !isGuestDoc(d)).sort((a, b) => editedAt(b) - editedAt(a)); // last edited first
   }
 
   const revokeAll = () => { for (const it of items) if (it.src && it.src.revoke) it.src.revoke(); };
@@ -385,7 +414,16 @@ export async function promptScanPhotos(files, opts = {}) {
     const moveLeftBtn = h('button', { class: 'btn sm', type: 'button', title: 'Move page earlier', onclick: () => moveItem(-1) }, '← Move');
     const moveRightBtn = h('button', { class: 'btn sm', type: 'button', title: 'Move page later', onclick: () => moveItem(1) }, 'Move →');
     const rotBtn = h('button', { class: 'btn sm', type: 'button', title: 'Rotate 90° clockwise', onclick: rotateActive }, h('span', { class: 'btn-ic', html: I.rotate }), 'Rotate');
-    const autoBtn = h('button', { class: 'btn sm', type: 'button', title: 'Re-detect paper corners', onclick: () => { items[active].q = detectPaperCorners(items[active].src); drawQuad(); } }, 'Auto corners');
+    const autoBtn = h('button', {
+      class: 'btn sm', type: 'button', title: "Find the paper's corners again",
+      onclick: async () => {
+        const it = items[active], o = await opened(it.src);
+        try { it.q = detectPaperCorners(o); } finally { lighten(o); }
+        drawQuad();
+      }
+    }, 'Auto corners');
+    // A screenshot or an already cropped picture: use it all.
+    const wholeBtn = h('button', { class: 'btn sm', type: 'button', title: 'Use the whole photo', onclick: () => { items[active].q = [[0, 0], [1, 0], [1, 1], [0, 1]]; drawQuad(); } }, 'Whole photo');
     const delBtn = h('button', { class: 'ic sm danger', type: 'button', title: 'Remove this photo', html: I.trash, onclick: removeActive });
 
     function moveItem(dir) {
@@ -502,7 +540,7 @@ export async function promptScanPhotos(files, opts = {}) {
 
     const bar = h('div', { class: 'scan-bar' },
       prevBtn, counter, nextBtn, h('div', { class: 'grow' }),
-      moveLeftBtn, moveRightBtn, rotBtn, autoBtn, delBtn);
+      moveLeftBtn, moveRightBtn, rotBtn, autoBtn, wholeBtn, delBtn);
 
     const lookGroup = chipGroup('Look', [
       { v: 'doc', label: 'Clean document' },
@@ -527,7 +565,10 @@ export async function promptScanPhotos(files, opts = {}) {
         for (let i = 0; i < items.length; i++) {
           if (items.length > 1) b.set(`Scanning page ${i + 1} of ${items.length}...`);
           await new Promise(r => setTimeout(r, 20));
-          const { blob, pageW, pageH } = await straightenScan(items[i].src, items[i].q, look, { a4: true, fit });
+          const o = await opened(items[i].src);
+          let made;
+          try { made = await straightenScan(o, items[i].q, look, { a4: true, fit }); } finally { lighten(o); }
+          const { blob, pageW, pageH } = made;
           const asset = { id: uid(), mime: 'image/jpeg', name: `scan-${i + 1}.jpg`, data: await blob.arrayBuffer(), modified: Date.now() };
           await db.put('assets', asset);
           assets.push(asset);
