@@ -3539,6 +3539,38 @@ button.pageind:hover {
   margin: -13px;
 }
 
+.scan-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.scan-tab {
+  min-width: 32px;
+  justify-content: center;
+}
+
+.scan-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.scan-dest {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.scan-dest-sec {
+  margin-top: 10px;
+}
+
 /* two notebooks side by side */
 .split {
   display: flex;

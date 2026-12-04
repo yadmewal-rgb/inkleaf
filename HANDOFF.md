@@ -1,10 +1,41 @@
 # Handoff
 
-**Written:** 2026-12-03 (night), by Claude Code. **State:** **vB11 (= v111) LIVE (612679d, check 256/256 "ready to
-publish", after-publish ALL GOOD).** Pushed after the owner said "push". Next: wait for the owner (first real
-"Tap for Drive" / mixed choices on real devices; iPad feedback; timer in split screen still to look at).
+**Written:** 2026-12-04 13:00 IST, by agy (Antigravity).
+**State:** **vB12 committed locally (NOT pushed). Live is still vB11 (`612679d`).**
+**What the owner asked:**
+- "is it possible that when i select multiple photos from galary and want to open in inkleaf and it scan them, align them as a4 paper size , each photo as a page in a single notebook and this can be done from app also ?"
+- Agreed design choices: Fit cleanly inside A4 by default with a toggle to fill whole A4; tall photos -> portrait A4 (`595x842`), wide photos -> landscape A4 (`842x595`); auto-detect corners on all photos in one preview modal with page tabs (`1`, `2`, `3`...) to adjust corners, rotate, or reorder before scanning all.
+- "remove A4 from SCAN PHOTOS A4" -> button/menu label changed to **Scan photos**.
 
-## vB11 (2026-12-03): new version names, mixed sync choices, one-tap Drive pass
+## Done (vB12, local commit only)
+- `js/scan.js`: Added `isImageFile`, `loadScanBitmap`, `detectPaperCorners` (Otsu luminance + 3x3 closing + largest component + 8-angle quad corner extraction), A4 alignment (`fit` / `fill`, auto portrait/landscape `595x842` / `842x595`) in `straightenScan`, canvas zeroing (`sc`, `out`, `a4`), and `promptScanPhotos` multi-photo review modal (page tabs, corner drag, Rotate 90°, Auto corners, Move left/right, Remove, Look, A4 alignment, New notebook / Add to existing notebook).
+- `css/app.css`: Added `.scan-strip`, `.scan-tab`, `.scan-bar`, `.scan-dest`, `.scan-dest-sec`.
+- `js/library.js`: Added `scanMultiInp`, **Scan photos** in `+ New` menu and empty-library actions, and multi-image drag-and-drop onto the library.
+- `js/editor.js`: Added `scanMultiInp`, **Scan photos** in `Insert` menu, and unified `onScanFile` / `onScanMultiFiles` through `promptScanPhotos` (`mode: 'editor'`).
+- `manifest.webmanifest`, `sw.js`, `js/app.js`: Updated `share_target` & `file_handlers` for image files, updated `sw.js` Web Share Target POST handler to keep all shared files (`shared_manifest` + `shared_file_N`), and updated `app.js` `shared=1` + `launchQueue` to route images to `promptScanPhotos`.
+- `sw.js` & `js/sync.js`: Raised version to **vB12** (`CACHE = 'inkleaf-vB12'`, `APP_VER = 'vB12'`).
+- `tests/check.mjs`: Added 3 checks in `library` for `detectPaperCorners` + A4 `fit`/`fill`, `promptScanPhotos` creating one multi-page portrait+landscape A4 notebook, and multi-photo Share Target (`?shared=1`).
+- Verified `node tests/check.mjs --quick` after final edit: **73 passed, 0 failed**.
+
+## Half-done / Not tested yet
+- **Full Chrome test (`tests/check.cmd`) has NOT run yet** (waiting for owner OK to take over their Chrome tab for ~2 minutes). Browser subagent verified Library loads at `1200x860` with 0 console errors and `+ New` / empty state showed the scan button, but could not upload sample JPEGs because `evaluate_script` is denied and `upload_file` failed its Windows workspace-root path check.
+- Real Android Gallery **Share -> Inkleaf** with multiple photos not tested on phone yet (only testable after live push; iPad PWA cannot receive photos from the OS Share sheet, so iPad uses **Scan photos** inside Inkleaf).
+- `walkthrough.md` not created yet (create after `tests/check.cmd` passes).
+
+## Exact next step
+1. Ask the owner to run `tests/check.cmd` in their Chrome tab (~2 minutes) and verify all checks (including the 3 new scan checks) pass.
+2. Push `main` once `tests/check.cmd` says "ready to publish", then run `tests/after-publish.cmd`.
+3. Ask the owner to test **Scan photos** inside Inkleaf (iPad/laptop) and **Share -> Inkleaf** from Android Gallery.
+
+## What is live
+- **vB11 (`612679d`)** on GitHub Pages and Cloudflare Worker `inkleaf-sync` (unchanged by this session).
+
+## What the owner must do
+- Say yes to running `tests/check.cmd` (or run it) before pushing `vB12`.
+
+---
+
+## Earlier: vB11 (2026-12-03, LIVE at 612679d)
 - Owner: "reduce version number by 100, v111 can be written as vB11, v200 can be as C00": hundreds as a letter
   (A=0, B=1, C=2). APP_VER 'vB11', CACHE 'inkleaf-vB11'; check.mjs reads `v[A-Z]?d+`. Rule in AGENTS.md.
 - Owner asked how sync works when one device's choice differs. Found: a Real-time device (Cloudflare) and an Auto device

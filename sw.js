@@ -1,7 +1,7 @@
 // Offline first: the app opens from the copy kept on this device, without waiting for the network (fast on weak
 // Wi-Fi, and it opens when the connection is on but answers nothing). A new version comes as a new sw.js (every
 // release raises CACHE): it fetches the whole new copy in the background, takes over, and the page offers a reload.
-const CACHE = 'inkleaf-vB11'; // same name as APP_VER in js/sync.js (vB11 = v111: the hundreds are a letter)
+const CACHE = 'inkleaf-vB12'; // same name as APP_VER in js/sync.js (vB11 = v111: the hundreds are a letter)
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/util.js', 'js/icons.js', 'js/ui.js', 'js/db.js', 'js/render.js',
@@ -44,30 +44,34 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
 
-  // Web Share Target: incoming file shared from phone or other app (manifest: POST to ./)
+  // Web Share Target: incoming file(s) shared from phone or other app (manifest: POST to ./)
   if (e.request.method === 'POST' && url.pathname === BASE) {
     e.respondWith((async () => {
       try {
         const formData = await e.request.formData();
-        let targetFile = null;
-        const files = formData.getAll('files');
-        if (files && files.length && files[0] && files[0].size > 0) {
-          targetFile = files[0];
-        } else {
+        const shared = [];
+        for (const v of formData.getAll('files')) {
+          if (v && typeof v === 'object' && (v.size > 0 || v.name)) shared.push(v);
+        }
+        if (!shared.length) {
           for (const [, v] of formData.entries()) {
-            if (v && (typeof v === 'object') && (v.size > 0 || v.name)) {
-              targetFile = v;
-              break;
-            }
+            if (v && typeof v === 'object' && (v.size > 0 || v.name)) shared.push(v);
           }
         }
-        if (targetFile) {
+        if (shared.length) {
+          await caches.delete('inkleaf-shared');
           const cache = await caches.open('inkleaf-shared');
-          await cache.put('shared_file', new Response(targetFile, {
-            headers: {
-              'X-File-Name': encodeURIComponent(targetFile.name || 'shared.pdf'),
-              'X-File-Type': targetFile.type || '' // no type: the app goes by the name (.inkleaf, .goodnotes, .pdf)
-            }
+          const meta = [];
+          for (let i = 0; i < shared.length; i++) {
+            const f = shared[i];
+            const key = 'shared_file_' + i;
+            meta.push({ key, name: f.name || `shared-${i + 1}`, type: f.type || '' });
+            await cache.put(key, new Response(f, {
+              headers: { 'Content-Type': f.type || 'application/octet-stream' }
+            }));
+          }
+          await cache.put('shared_manifest', new Response(JSON.stringify(meta), {
+            headers: { 'Content-Type': 'application/json' }
           }));
           return Response.redirect('./?shared=1', 303);
         }

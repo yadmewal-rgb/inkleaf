@@ -1,6 +1,7 @@
 import { mountLibrary, promptImportPdf } from './library.js';
 import { mountEditor } from './editor.js';
 import { initSync, openSettings, fetchLiveDoc, openLiveGuestSocket, closeLiveGuestSocket, signIn, signOut } from './sync.js';
+import { promptScanPhotos, isImageFile } from './scan.js';
 import { toast } from './ui.js';
 import { db } from './db.js';
 import { h } from './util.js';
@@ -186,33 +187,52 @@ window.addEventListener('hashchange', go);
   go();
   queue.then(() => performance.mark('inkleaf-ready')); // the first screen is up (the check measures opening time with it)
 
-  // Handle incoming shared file from Web Share Target (shared from phone / other app)
+  const handleIncomingFiles = async files => {
+    const list = (files || []).filter(Boolean);
+    if (!list.length) return;
+    const imgs = list.filter(isImageFile);
+    if (imgs.length) await promptScanPhotos(imgs);
+    for (const f of list) if (!isImageFile(f)) await promptImportPdf(f);
+  };
+
+  // Handle incoming shared file(s) from Web Share Target (shared from phone / other app)
   if (location.search.includes('shared=1')) {
     history.replaceState(null, '', location.pathname + location.hash);
     try {
       const cache = await caches.open('inkleaf-shared');
-      const res = await cache.match('shared_file');
-      if (res) {
-        const blob = await res.blob();
-        const name = decodeURIComponent(res.headers.get('X-File-Name') || 'shared.pdf');
-        const type = res.headers.get('X-File-Type') || '';
-        const file = new File([blob], name, { type });
-        await cache.delete('shared_file');
-        setTimeout(() => promptImportPdf(file), 400);
+      const incoming = [];
+      const manRes = await cache.match('shared_manifest');
+      if (manRes) {
+        const meta = await manRes.json().catch(() => []);
+        for (const item of meta) {
+          const res = await cache.match(item.key);
+          if (res) incoming.push(new File([await res.blob()], item.name || 'shared', { type: item.type || '' }));
+        }
+      } else {
+        const res = await cache.match('shared_file');
+        if (res) {
+          const name = decodeURIComponent(res.headers.get('X-File-Name') || 'shared.pdf');
+          const type = res.headers.get('X-File-Type') || '';
+          incoming.push(new File([await res.blob()], name, { type }));
+        }
       }
+      await caches.delete('inkleaf-shared');
+      if (incoming.length) setTimeout(() => handleIncomingFiles(incoming), 400);
     } catch (err) {
       console.warn('Failed to retrieve shared file', err);
     }
   }
 
-  // Handle incoming file launched with PWA (File Handling API)
+  // Handle incoming file(s) launched with PWA (File Handling API)
   if ('launchQueue' in window) {
     window.launchQueue.setConsumer(async launchParams => {
       if (launchParams.files && launchParams.files.length) {
+        const files = [];
         for (const handle of launchParams.files) {
           const file = await handle.getFile();
-          if (file) promptImportPdf(file);
+          if (file) files.push(file);
         }
+        await handleIncomingFiles(files);
       }
     });
   }

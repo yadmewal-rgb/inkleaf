@@ -13,6 +13,7 @@ import { exportFlow } from './export.js';
 import { renderPageTo } from './render.js';
 import { openSettings, syncNow, syncStatus, syncTargets, isSignedIn, signOut, initSync, shareNotebook, shareFolder, stopLiveShare, importBackup, fetchSharedWithMe, fetchLiveDoc, fetchMyShares, isGuestDoc } from './sync.js';
 import { pageIndex, matchIndex, hwOn, getActiveHwModel, formatModelName } from './hwsearch.js';
+import { promptScanPhotos, isImageFile } from './scan.js';
 
 const SIZE_OPTS = [{ v: 'a4', label: 'A4 portrait' }, { v: 'a4l', label: 'A4 landscape' }, { v: 'letter', label: 'Letter' }];
 const SORTS = [['edited', 'Last edited'], ['opened', 'Last opened'], ['name', 'Name'], ['created', 'Date created']];
@@ -578,6 +579,14 @@ export async function mountLibrary(root, folderId, opts = {}) {
       if (doc) location.hash = '#/d/' + doc.id;
     }
   });
+  const scanMultiInp = h('input', {
+    type: 'file', accept: 'image/*', multiple: true, hidden: true,
+    onchange: async () => {
+      const files = [...(scanMultiInp.files || [])];
+      scanMultiInp.value = '';
+      if (files.length) await promptScanPhotos(files, { folderId });
+    }
+  });
   const search = h('input', {
     class: 'search', type: 'search', placeholder: 'Search notebooks and pages',
     oninput: () => { query = search.value.trim().toLowerCase(); render(); deepSoon(); }
@@ -650,7 +659,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
       syncBtn, bin ? null : binBtn,
       h('button', { class: 'ic', type: 'button', title: 'Settings', html: I.settings, onclick: () => openSettings() }),
       bin ? null : h('button', { class: 'btn primary new', type: 'button', onclick: e => newMenu(e.currentTarget) }, h('span', { class: 'btn-ic', html: I.plus }), 'New')),
-    crumbs, jumpSection, tools, grid, results, selectionBar, pdfInp, fileInp, gnInp);
+    crumbs, jumpSection, tools, grid, results, selectionBar, pdfInp, fileInp, gnInp, scanMultiInp);
 
   const el = h('div', { class: 'lib studio-layout' },
     sidebar,
@@ -665,6 +674,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
       { label: 'Folder', icon: I.folder, onClick: newFolder },
       narrow ? { label: 'Today\'s journal page', icon: I.calendar, onClick: async () => { const i = await journalPage(); location.hash = '#/d/journal?p=' + (i + 1); } } : null,
       { label: 'Auto-sort library', icon: I.folder, onClick: autoSortDialog },
+      { label: 'Scan photos', icon: I.scan, onClick: () => scanMultiInp.click() },
       { label: 'Import PDF', icon: I.pdf, onClick: () => pdfInp.click() },
       { label: 'Import a GoodNotes file', icon: I.book, onClick: () => gnInp.click() },
       { label: 'Open a notebook file', icon: I.share, onClick: () => fileInp.click() },
@@ -1856,6 +1866,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
         filter !== 'all' ? h('p', null, filter === 'fav' ? 'Use a notebook\'s menu to add it to your favourites.' : 'No notebook has this tag.') : h('p', null, 'Create a notebook to start writing, or import a PDF to annotate it.'),
         filter !== 'all' ? null : h('div', { class: 'empty-actions' },
           h('button', { class: 'btn primary', type: 'button', onclick: newNotebook }, 'New notebook'),
+          h('button', { class: 'btn', type: 'button', onclick: () => scanMultiInp.click() }, 'Scan photos'),
           h('button', { class: 'btn', type: 'button', onclick: () => pdfInp.click() }, 'Import PDF'))));
     } else {
       grid.replaceChildren(...cards);
@@ -1997,6 +2008,8 @@ export async function mountLibrary(root, folderId, opts = {}) {
     if (e.dataTransfer && e.dataTransfer.types && e.dataTransfer.types.includes('text/inkleaf-doc')) return;
     e.preventDefault();
     const files = [...(e.dataTransfer.files || [])];
+    const imgs = files.filter(isImageFile);
+    if (imgs.length) { await promptScanPhotos(imgs, { folderId }); render(); return; }
     const nb = files.find(x => /\.inkleaf$/i.test(x.name));
     if (nb) { await importBackup(nb); render(); return; }
     const f = files.find(x => /pdf$/i.test(x.type) || /\.pdf$/i.test(x.name));

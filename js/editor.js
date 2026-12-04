@@ -2,7 +2,7 @@
 import { db, newPage, createDoc, duplicateDoc, loadPages, trashPage, sysPages, addSysPage, removeSysPage, TRASH_DAYS, dayKey, dayIndex, newDayPage } from './db.js';
 import { chooseNotebook, markOpened, detailsDialog } from './library.js';
 import { openPdf, renderPdfPage } from './pdfrender.js';
-import { straightenScan } from './scan.js';
+import { promptScanPhotos } from './scan.js';
 import { regionCanvas, textLines, textUnder, hlGroups, hlRegion, hlShot } from './pageshots.js';
 import { h, uid, nextZ, clamp, bus, distSeg, downloadBlob, safeName, debounce, fill, imgReady, touchDoc } from './util.js';
 import * as R from './render.js';
@@ -87,6 +87,7 @@ export async function mountEditor(root, docId, opts = {}) {
   const optsEl = h('div', { class: 'opts' });
   const fileInp = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: onImageFile });
   const scanInp = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: onScanFile });
+  const scanMultiInp = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: onScanMultiFiles });
   const syncBtn = h('button', { class: 'ic', type: 'button', html: I.sync, onclick: () => syncNow(true) });
   // Shown at the end of the tool bar while the title bar is hidden in full screen.
   const undoBtn2 = h('button', { class: 'ic', type: 'button', title: 'Undo', onclick: () => undo(), html: I.undo });
@@ -187,7 +188,7 @@ export async function mountEditor(root, docId, opts = {}) {
         h('button', { class: 'ic', type: 'button', title: 'More', onclick: e => moreMenu(e.currentTarget), html: I.more })),
       fullTools),
     h('div', { class: 'stage' }, vp, overlay, tray, zwin, panel),
-    fileInp, scanInp);
+    fileInp, scanInp, scanMultiInp);
   if (split) el.classList.add('in-split');
   el.addEventListener('pointerdown', () => { activeEd = me; }, true);
   root.append(el);
@@ -4190,6 +4191,7 @@ export async function mountEditor(root, docId, opts = {}) {
     popMenu(anchor, [
       { label: 'Picture', icon: I.image, onClick: () => fileInp.click() },
       { label: 'Scan with the camera', icon: I.scan, onClick: () => scanInp.click() },
+      { label: 'Scan photos', icon: I.scan, onClick: () => scanMultiInp.click() },
       { label: 'Sticky note', icon: I.note, onClick: addNote },
       { label: 'Table', icon: I.table, onClick: addTable },
       { label: 'Saved elements', icon: I.element, onClick: elementsDialog },
@@ -4197,78 +4199,33 @@ export async function mountEditor(root, docId, opts = {}) {
     ]);
   }
 
-  // --- camera scan: pick the four corners of the paper, it is straightened and (optionally) cleaned up
-  async function onScanFile() {
-    const file = scanInp.files[0];
-    scanInp.value = '';
-    if (!file) return;
-    let src;
-    try { src = await loadBitmap(file); } catch (e) { toast('That picture could not be opened: ' + ((e && e.message) || 'unknown reason'), 6000); return; }
-    const url = URL.createObjectURL(file);
-    const q = [[0.06, 0.06], [0.94, 0.06], [0.94, 0.94], [0.06, 0.94]]; // corners: top left, top right, bottom right, bottom left
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 1000 1000');
-    svg.setAttribute('preserveAspectRatio', 'none');
-    svg.setAttribute('class', 'scan-svg');
-    const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
-    svg.append(poly);
-    const hs = q.map((_, i) => h('div', { class: 'crop-h scan-h', 'data-i': i }));
-    const stage = h('div', { class: 'crop-stage scan-stage' }, h('img', { class: 'crop-img', src: url, draggable: false }), svg, hs);
-    const show = () => {
-      poly.setAttribute('points', q.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' '));
-      q.forEach(([x, y], i) => Object.assign(hs[i].style, { left: x * 100 + '%', top: y * 100 + '%', right: 'auto', bottom: 'auto' }));
-    };
-    show();
-    let drag = null;
-    stage.addEventListener('pointerdown', e => {
-      const i = e.target.getAttribute('data-i');
-      if (i == null) return;
-      e.preventDefault();
-      try { stage.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
-      const r = stage.getBoundingClientRect();
-      drag = { i: +i, r };
-    });
-    stage.addEventListener('pointermove', e => {
-      if (!drag) return;
-      q[drag.i] = [clamp((e.clientX - drag.r.left) / drag.r.width, 0, 1), clamp((e.clientY - drag.r.top) / drag.r.height, 0, 1)];
-      show();
-    });
-    const drop = () => { drag = null; };
-    stage.addEventListener('pointerup', drop);
-    stage.addEventListener('pointercancel', drop);
-    const mode = { v: 'doc' };
-    modal({
-      title: 'Scan', wide: true,
-      body: h('div', null,
-        h('p', { class: 'modal-text small' }, 'Drag the four corners onto the corners of the paper.'),
-        h('div', { class: 'crop-wrap' }, stage),
-        chipGroup('Look', [{ v: 'doc', label: 'Clean document' }, { v: 'gray', label: 'Greyscale' }, { v: 'color', label: 'Original colour' }], mode.v, v => { mode.v = v; })),
-      onClose: () => setTimeout(() => URL.revokeObjectURL(url), 2000),
-      actions: [
-        { label: 'Cancel' },
-        { label: 'Add as a page', primary: true, onClick: () => { scanToPage(src, q, mode.v); } }
-      ]
+  // --- camera & gallery scans: auto-detect corners, straighten, align to A4
+  async function scanFilesIntoNotebook(fileList) {
+    const files = [...(fileList || [])];
+    if (!files.length) return;
+    await promptScanPhotos(files, {
+      mode: 'editor',
+      docId: doc.id,
+      onPages: async ({ assets, pages: added }) => {
+        for (const a of assets) await R.loadImage(a.id);
+        const cur = currentPv(), idx = pages.indexOf(cur.page);
+        pages.splice(idx + 1, 0, ...added);
+        for (const pg of added) dirtyPages.add(pg);
+        structureChanged(idx + 1);
+      }
     });
   }
 
-  async function scanToPage(src, q, mode) {
-    const b = busy('Straightening the page...');
-    try {
-      await new Promise(r => setTimeout(r, 30));
-      const { blob, W, H } = await straightenScan(src, q, mode);
-      const asset = { id: uid(), mime: 'image/jpeg', name: 'scan.jpg', data: await blob.arrayBuffer(), modified: Date.now() };
-      await db.put('assets', asset);
-      await R.loadImage(asset.id);
-      const cur = currentPv(), i = pages.indexOf(cur.page);
-      const pw = 595, pg = newPage(doc.id, { w: pw, h: Math.round(pw * H / W * 100) / 100, bg: { a: asset.id }, paper: 'white' });
-      pages.splice(i + 1, 0, pg);
-      dirtyPages.add(pg);
-      structureChanged(i + 1);
-      toast('Scan added as a new page');
-    } catch (err) {
-      console.error(err);
-      toast('The scan could not be made: ' + err.message);
-    } finally { b.done(); }
+  async function onScanFile() {
+    const files = [...(scanInp.files || [])];
+    scanInp.value = '';
+    await scanFilesIntoNotebook(files);
+  }
+
+  async function onScanMultiFiles() {
+    const files = [...(scanMultiInp.files || [])];
+    scanMultiInp.value = '';
+    await scanFilesIntoNotebook(files);
   }
 
   // --- this page as a picture, and printing

@@ -422,6 +422,43 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       return {a:a.color,b:b.color,left:localStorage.getItem('inkleaf.folderColors'),sideA:side(a.id),sideB:side(b.id)};`);
     ok('a chosen folder colour is kept in the folder itself', moved.a === 'purple' && moved.sideA === 'fc-purple', moved);
     ok('colours chosen before v100 are moved into the folders', moved.b === 'yellow' && moved.sideB === 'fc-yellow' && moved.left === null, moved);
+    // Multi-photo A4 scan: edge detection, A4 sizing (fit & fill), single-notebook creation, and multi-image Share Target.
+    const scanCheck = await c.ev(`const SC=await import('/js/scan.js');${E.D}
+      const mkPhoto=(w,h,bg,fg,rx,ry,rw,rh)=>new Promise(res=>{
+        const cv=document.createElement('canvas');cv.width=w;cv.height=h;const ctx=cv.getContext('2d');
+        ctx.fillStyle=bg;ctx.fillRect(0,0,w,h);ctx.fillStyle=fg;ctx.fillRect(rx,ry,rw,rh);
+        ctx.fillStyle='#222';ctx.fillRect(rx+20,ry+20,rw-40,8);
+        cv.toBlob(b=>res(new File([b],'p.jpg',{type:'image/jpeg'})),'image/jpeg',0.9);
+      });
+      const f1=await mkPhoto(300,400,'#1f2421','#f8f8f6',36,44,228,312);
+      const f2=await mkPhoto(420,300,'#1f2421','#f8f8f6',42,36,336,228);
+      const b1=await SC.loadScanBitmap(f1);const q1=SC.detectPaperCorners(b1);
+      const sFit=await SC.straightenScan(b1,q1,'doc',{a4:true,fit:'fit'});
+      const sFill=await SC.straightenScan(b1,q1,'doc',{a4:true,fit:'fill'});
+      b1.revoke();
+      const edgesOk=q1[0][0]<0.25&&q1[0][1]<0.25&&q1[1][0]>0.75&&q1[2][0]>0.75&&q1[2][1]>0.75&&q1[3][1]>0.75;
+      const pPromise=SC.promptScanPhotos([f1,f2]);
+      for(let t=0;t<40&&!document.querySelector('dialog .scan-tab');t++)await new Promise(r=>setTimeout(r,100));
+      const tabs=document.querySelectorAll('dialog .scan-tab').length;
+      const titleInp=document.querySelector('dialog .scan-dest input.inp');if(titleInp)titleInp.value='Gallery Scan Test';
+      document.querySelector('dialog .modal-foot .btn.primary')?.click();
+      const created=await pPromise;
+      const pgs=created?await D.db.byDoc(created.id):[];
+      return {edgesOk,fit:[sFit.pageW,sFit.pageH],fill:[sFill.pageW,sFill.pageH],tabs,docTitle:created?.title,pageCount:pgs.length,sizes:pgs.map(p=>[p.w,p.h])};`);
+    ok('auto-edge detection finds paper corners and aligns to A4', scanCheck.edgesOk && scanCheck.fit[0] === 595 && scanCheck.fit[1] === 842 && scanCheck.fill[0] === 595 && scanCheck.fill[1] === 842, scanCheck);
+    ok('multi-photo scan creates one notebook with portrait and landscape A4 pages', scanCheck.tabs === 2 && scanCheck.docTitle === 'Gallery Scan Test' && scanCheck.pageCount === 2 && scanCheck.sizes.some(s => s[0] === 595 && s[1] === 842) && scanCheck.sizes.some(s => s[0] === 842 && s[1] === 595), scanCheck);
+    await c.ev(`location.hash='#/'`); await until(() => c.ev(edGone), 4000);
+    // Multi-photo Web Share Target cache handoff (?shared=1).
+    await c.ev(`const mk=()=>new Promise(r=>{const cv=document.createElement('canvas');cv.width=120;cv.height=160;cv.getContext('2d').fillRect(0,0,120,160);cv.toBlob(r,'image/jpeg');});
+      const b=await mk();const cache=await caches.open('inkleaf-shared');
+      await cache.put('shared_file_0',new Response(b,{headers:{'Content-Type':'image/jpeg'}}));
+      await cache.put('shared_file_1',new Response(b,{headers:{'Content-Type':'image/jpeg'}}));
+      await cache.put('shared_manifest',new Response(JSON.stringify([{key:'shared_file_0',name:'g1.jpg',type:'image/jpeg'},{key:'shared_file_1',name:'g2.jpg',type:'image/jpeg'}]),{headers:{'Content-Type':'application/json'}}));`);
+    await c.go(`${WEB}/?profile=check${fresh()}&shared=1`);
+    const sharedTabs = await until(() => c.ev(`return document.querySelectorAll('dialog .scan-tab').length`), 5000);
+    const cacheLeft = await c.ev(`return await caches.has('inkleaf-shared')`);
+    await c.ev(`document.querySelector('dialog .modal-head .ic')?.click()`);
+    ok('multi-photo Share Target opens the A4 scan dialog with all shared images and cleans up cache', sharedTabs === 2 && !cacheLeft, { sharedTabs, cacheLeft });
     noErrors('the library top bar');
     await c.ev(clear);
   });

@@ -24,7 +24,7 @@
       "files": [
         {
           "name": "files",
-          "accept": ["application/pdf", ".pdf", ".inkleaf", ".goodnotes"]
+          "accept": ["application/pdf", ".pdf", ".inkleaf", ".goodnotes", "image/*", ".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"]
         }
       ]
     }
@@ -36,6 +36,15 @@
       "accept": {
         "application/pdf": [".pdf"],
         "application/octet-stream": [".inkleaf", ".goodnotes"]
+      }
+    },
+    {
+      "action": "./",
+      "name": "Scan photos to A4 notebook",
+      "accept": {
+        "image/jpeg": [".jpg", ".jpeg"],
+        "image/png": [".png"],
+        "image/webp": [".webp"]
       }
     }
   ]
