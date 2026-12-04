@@ -27,7 +27,7 @@ then you improve it".
 - `tests/check.mjs`: Added 3 checks in `library` for `detectPaperCorners` + A4 `fit`/`fill`, `promptScanPhotos` creating one multi-page portrait+landscape A4 notebook, and multi-photo Share Target (`?shared=1`).
 - Verified `node tests/check.mjs --quick` after final edit: **73 passed, 0 failed**.
 
-## Half-done / Not tested yet
+## agy's open points (before the full check; the check has now passed)
 - **Full Chrome test (`tests/check.cmd`) has NOT run yet** (waiting for owner OK to take over their Chrome tab for ~2 minutes). Browser subagent verified Library loads at `1200x860` with 0 console errors and `+ New` / empty state showed the scan button, but could not upload sample JPEGs because `evaluate_script` is denied and `upload_file` failed its Windows workspace-root path check.
 - Real Android Gallery **Share -> Inkleaf** with multiple photos not tested on phone yet (only testable after live push; iPad PWA cannot receive photos from the OS Share sheet, so iPad uses **Scan photos** inside Inkleaf).
 - `walkthrough.md` not created yet (create after `tests/check.cmd` passes).
