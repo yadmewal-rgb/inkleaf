@@ -1,9 +1,7 @@
 # Handoff
 
-**Written:** 2026-12-04 (afternoon), by Claude Code (after agy). **State:** **vB12 committed locally (c2200dd agy +
-d18e0de Claude), full check 260/260 "ready to publish", NOT pushed: waiting for the owner to say "push".** Live is still
-vB11 (`612679d`). After the push: run `tests/after-publish.cmd`, then ask the owner to try Scan photos on the iPad and
-Share -> Inkleaf from the Android gallery (only possible once live).
+**Written:** 2026-12-04 (afternoon), by Claude Code (after agy). **State:** **vB12 LIVE (c7807c7; check 260/260, after-publish
+ALL GOOD).** Next: the owner tries Scan photos on the iPad and Share -> Inkleaf from the Android gallery (many photos).
 
 **Owner's words:** multi-photo scan (see below); corners "can be done by app and i can adjust it"; "AGY is doing it first,
 then you improve it".
