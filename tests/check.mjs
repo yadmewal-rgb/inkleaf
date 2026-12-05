@@ -1265,6 +1265,27 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('a view-only guest sees the notebook, read-only', await on('b', `return !!document.querySelector('.vp') && document.querySelector('.ro')!==null`));
     await on('b', `const x=[...document.querySelectorAll('button')].find(q=>/Read-only/.test(q.title));if(x)x.click();await new Promise(r=>setTimeout(r,300));`);
     ok('and cannot switch writing on', await on('b', `return document.querySelector('.ro')!==null`));
+    // vB13 (owner: "everytime load it fresh and shows connecting to live notebook"): the friend's copy opens at once and
+    // only what changed is fetched; with no internet the last saved copy is shown.
+    const pillText = `return document.querySelector('.live-pill')?.textContent||''`;
+    const reopen = async http => {
+      await on('b', `location.hash='#/'`);
+      await until(() => on('b', `return !document.querySelector('.vp')`).catch(() => false), 6000);
+      await on('b', `${S_}window.__lv=[];S._setHttp(${http || `(u,o)=>{if(String(u).includes('/live/'))window.__lv.push(String(u));return fetch(u,o)}`});location.hash='#/live/${sh.shareId}'`);
+      await until(() => on('b', `return !!document.querySelector('.vp') && /up to date|saved copy/i.test(document.querySelector('.live-pill')?.textContent||'')`).catch(() => false), 12000);
+      return on('b', `return JSON.stringify({pages: window.__lv.filter(u=>u.includes('/blob/p/')).length, asked: window.__lv.length, pill: document.querySelector('.live-pill')?.textContent||'', open: !!document.querySelector('.vp')})`).then(JSON.parse);
+    };
+    const again1 = await reopen();
+    ok("a friend opening a shared notebook again: it opens from the copy on their device, no page fetched again", again1.open && again1.pages === 0 && /up to date/i.test(again1.pill), again1);
+    await stroke('a', 'fr2');
+    await on('a', `${S_}await S.syncNow(false)`);
+    await until(async () => (await pgOnCf()).includes('fr2'), 10000);
+    const again2 = await reopen();
+    again2.b = await strokesOn('b');
+    ok('after the owner wrote on one page, only that page is fetched', again2.pages === 1 && again2.b.includes('fr2'), again2);
+    const offline = await reopen(`()=>Promise.reject(new TypeError('Failed to fetch'))`);
+    ok('with no internet the friend still reads the last saved copy', offline.open && /saved copy/.test(offline.pill), { ...offline, pill: await on('b', pillText) });
+    await on('b', `${S_}S._setHttp((u,o)=>fetch(u,o))`);
     // v110 review (agy): a friend's notebook opened through a link is not shown in the library; the owner opening their
     // OWN live link stays the owner (v110 marked it a friend's notebook, and that device never sent it again).
     const libIds = await on('a', `const L=await import('/js/library.js');return (await L.liveDocs()).map(d=>d.id).join(',')`);
@@ -1278,6 +1299,14 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ownLink.sent = (await pgOnCf()).includes('own1');
     ok('opening your own live link opens your own notebook, and it still syncs', ownLink.hash === `#/d/${one}` && !ownLink.marked && ownLink.sent, ownLink);
     await on('a', `location.hash='#/'`);
+    // vB13: the owner stops sharing: the friend's next open says so and the copy on their device goes
+    await call(s1.token, '/share/' + one, { method: 'DELETE' });
+    await on('b', `location.hash='#/'`);
+    await until(() => on('b', `return !document.querySelector('.vp')`).catch(() => false), 6000);
+    await on('b', `location.hash='#/live/${sh.shareId}'`);
+    await until(() => on('b', `return /Sharing ended/.test(document.body.textContent)`).catch(() => false), 12000);
+    const ended = { screen: await on('b', `return /Sharing ended/.test(document.body.textContent) && !document.querySelector('.vp')`), copy: !!(await doc('b', one)) && !(await doc('b', one)).deleted };
+    ok("sharing stopped: the friend is told, and the copy on their device is removed", ended.screen && !ended.copy, ended);
     const e = [...new Set(c.errors)].filter(x => !/offline/.test(x));
     ok('two devices: no errors', !e.length, e.slice(0, 3).join(' ; '));
   });

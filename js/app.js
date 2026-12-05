@@ -1,10 +1,10 @@
 import { mountLibrary, promptImportPdf } from './library.js';
 import { mountEditor } from './editor.js';
-import { initSync, openSettings, fetchLiveDoc, openLiveGuestSocket, closeLiveGuestSocket, signIn, signOut } from './sync.js';
+import { initSync, openSettings, fetchLiveDoc, liveLocal, dropLiveCopy, openLiveGuestSocket, closeLiveGuestSocket, signIn, signOut } from './sync.js';
 import { promptScanPhotos, isImageFile } from './scan.js';
 import { toast } from './ui.js';
 import { db } from './db.js';
-import { h } from './util.js';
+import { h, bus } from './util.js';
 
 const root = document.getElementById('app');
 let current = null;
@@ -77,82 +77,154 @@ async function route() {
     openSettings();
   } else if (/^\/live\//.test(hash)) {
     const liveMatch = /^\/live\/([^?]+)$/.exec(hash);
-    const shareId = liveMatch ? liveMatch[1] : '';
-    root.replaceChildren(h('div', { class: 'empty', style: 'padding: 80px 20px; text-align: center;' },
-      h('h2', null, 'Connecting to live notebook...'),
-      h('p', { class: 'modal-text' }, 'Fetching annotations and page data.')
-    ));
-    try {
-      const { doc: liveDoc, canWrite, own } = await fetchLiveDoc(shareId);
-      if (own) { location.replace('#/d/' + liveDoc.id); return; } // the person's own notebook: open it as theirs
-      openLiveGuestSocket(shareId);
-      root.replaceChildren();
-      const ed = await mountEditor(root, liveDoc.id, { liveShare: shareId, readOnly: !canWrite });
-      current = {
-        destroy: async () => {
-          closeLiveGuestSocket();
-          if (ed && ed.destroy) await ed.destroy();
-        }
-      };
-    } catch (e) {
-      const msg = e.message || '';
-      if (msg.startsWith('SIGNIN_REQUIRED:')) {
-        const text = msg.slice('SIGNIN_REQUIRED:'.length);
-        root.replaceChildren(h('div', { class: 'empty', style: 'padding: 60px 20px; text-align: center;' },
-          h('h2', null, 'Private notebook'),
-          h('p', { class: 'modal-text' }, text),
-          h('button', {
-            class: 'btn primary',
-            style: 'margin-top: 16px;',
-            onclick: async () => {
-              try {
-                await signIn();
-                route();
-              } catch (err) {
-                toast('Sign in failed: ' + err.message);
-              }
-            }
-          }, 'Sign in with Google')
-        ));
-      } else if (msg.startsWith('FORBIDDEN:')) {
-        const text = msg.slice('FORBIDDEN:'.length);
-        root.replaceChildren(h('div', { class: 'empty', style: 'padding: 60px 20px; text-align: center;' },
-          h('h2', null, 'Access denied'),
-          h('p', { class: 'modal-text' }, text),
-          h('div', { class: 'row', style: 'justify-content: center; gap: 8px; margin-top: 16px;' },
-            h('button', {
-              class: 'btn sm',
-              onclick: async () => {
-                try {
-                  await signIn();
-                  route();
-              } catch (err) {
-                toast('Sign in failed: ' + err.message);
-              }
-            }
-          }, 'Sign in with another account'),
-            h('button', {
-              class: 'btn sm',
-              onclick: async () => {
-                await signOut();
-                route();
-              }
-            }, 'Sign out'),
-            h('a', { class: 'btn sm primary', href: '#/' }, 'Go to Inkleaf')
-          )
-        ));
-      } else {
-        root.replaceChildren(h('div', { class: 'empty', style: 'padding: 60px 20px; text-align: center;' },
-          h('h2', null, 'Could not open live notebook'),
-          h('p', { class: 'modal-text' }, e.message || 'The link may have ended or expired.'),
-          h('a', { class: 'btn primary', href: '#/', style: 'margin-top: 16px; display: inline-block;' }, 'Go to Inkleaf')
-        ));
-      }
-    }
+    await openLiveRoute(liveMatch ? liveMatch[1] : '');
   } else {
     const f = /^\/f\/(.+)$/.exec(hash);
     current = await mountLibrary(root, f ? f[1] : null);
   }
+}
+
+// A friend's notebook opened through a live link (vB13, owner: "everytime load it fresh and shows connecting to live
+// notebook"). The copy kept on this device opens at once; what changed comes in behind it (sync.js fetchLiveDoc), and a
+// small status line says what is happening instead of a waiting screen. The first open shows the notebook once its
+// first pages are in.
+function livePill() {
+  const dot = h('span', { class: 'dot' }), text = h('span');
+  const el = h('div', { class: 'live-pill', role: 'status', hidden: true }, dot, text);
+  document.body.append(el);
+  let fadeT = 0, onTap = null;
+  el.addEventListener('click', () => { if (onTap) onTap(); });
+  return {
+    // kind: 'busy' | 'live' | 'off'; fade: hide after a moment; tap: what a tap does
+    show(msg, kind = 'busy', { fade = false, tap = null } = {}) {
+      clearTimeout(fadeT);
+      text.textContent = msg;
+      el.className = 'live-pill ' + kind + (tap ? ' tap' : '');
+      el.hidden = false;
+      onTap = tap;
+      if (fade) fadeT = setTimeout(() => { el.classList.add('fade'); fadeT = setTimeout(() => { el.hidden = true; }, 450); }, 2500);
+    },
+    remove() { clearTimeout(fadeT); el.remove(); }
+  };
+}
+
+const pageMsg = (n, t) => `Loading pages ${n} of ${t}`;
+
+function liveScreen(title, text, ...buttons) {
+  return h('div', { class: 'empty', style: 'padding: 60px 20px; text-align: center;' },
+    h('h2', null, title),
+    h('p', { class: 'modal-text' }, text),
+    h('div', { class: 'row', style: 'justify-content: center; gap: 8px; margin-top: 16px; flex-wrap: wrap;' }, ...buttons));
+}
+const goHome = () => h('a', { class: 'btn primary', href: '#/' }, 'Go to Inkleaf');
+const tryAgain = () => h('button', { class: 'btn sm', type: 'button', onclick: () => go() }, 'Try again');
+const signInBtn = (label, cls = 'btn primary') => h('button', {
+  class: cls, type: 'button',
+  onclick: async () => { try { await signIn(); go(); } catch (err) { toast('Sign in failed: ' + err.message); } }
+}, label);
+
+async function openLiveRoute(shareId) {
+  let ed = null, closed = false, updating = false, socketLive = false;
+  const pill = livePill();
+  const offs = [];
+  current = {
+    destroy: async () => {
+      closed = true;
+      for (const f of offs) f();
+      pill.remove();
+      closeLiveGuestSocket();
+      if (ed && ed.destroy) await ed.destroy();
+    }
+  };
+  const mount = async (liveDoc, canWrite) => {
+    if (closed || ed) return;
+    root.replaceChildren();
+    ed = await mountEditor(root, liveDoc.id, { liveShare: shareId, readOnly: !canWrite });
+    openLiveGuestSocket(shareId);
+  };
+  const unmount = async () => {
+    closeLiveGuestSocket();
+    if (ed && ed.destroy) { const e = ed; ed = null; await e.destroy(); }
+    pill.show('', 'off');
+    pill.remove();
+  };
+  const settled = r => {
+    if (closed) return;
+    if (r && r.failed) pill.show(`${r.failed} ${r.failed === 1 ? 'page' : 'pages'} could not be loaded now. Tap to try again.`, 'off', { tap: refresh });
+    else if (socketLive) pill.show('Live: up to date', 'live', { fade: true });
+    else if (!navigator.onLine) pill.show('Offline: showing the last saved copy', 'off');
+    else pill.show('Up to date. Connecting live...', 'busy');
+  };
+  // What went wrong; haveCopy: the notebook is on the screen (from this device's copy).
+  const failed = async (e, haveCopy) => {
+    if (closed) return;
+    const msg = e.message || '';
+    if (e.gone) { // the owner stopped sharing it, or took this account off: the copy here goes too
+      await dropLiveCopy(shareId).catch(() => {});
+      await unmount();
+      if (msg.startsWith('FORBIDDEN:')) {
+        root.replaceChildren(liveScreen('Access removed', msg.slice('FORBIDDEN:'.length),
+          signInBtn('Sign in with another account', 'btn sm'),
+          h('button', { class: 'btn sm', type: 'button', onclick: async () => { await signOut(); go(); } }, 'Sign out'),
+          goHome()));
+      } else root.replaceChildren(liveScreen('Sharing ended', 'The owner stopped sharing this notebook, so the copy on this device was removed.', goHome()));
+      return;
+    }
+    if (msg.startsWith('SIGNIN_REQUIRED:')) {
+      if (haveCopy) pill.show('Sign in to see the latest writing. Tap to sign in.', 'off', { tap: async () => { try { await signIn(); refresh(); } catch (err) { toast('Sign in failed: ' + err.message); } } });
+      else root.replaceChildren(liveScreen('Private notebook', msg.slice('SIGNIN_REQUIRED:'.length), signInBtn('Sign in with Google')));
+      return;
+    }
+    if (e.missing) {
+      if (haveCopy) pill.show("The owner's notebook is still syncing. Showing the last saved copy. Tap to try again.", 'off', { tap: refresh });
+      else root.replaceChildren(liveScreen('Not ready yet', "The owner's notebook has not reached the sync service yet. Ask them to open Inkleaf once, then try again.", tryAgain(), goHome()));
+      return;
+    }
+    if (haveCopy) pill.show((navigator.onLine ? 'Could not reach the sync service' : 'Offline') + ': showing the last saved copy. Tap to try again.', 'off', { tap: refresh });
+    else root.replaceChildren(liveScreen('Could not open live notebook', navigator.onLine ? (msg || 'The link may have ended or expired.') : 'No internet. The notebook can be read offline after it has been opened once.', tryAgain(), goHome()));
+  };
+  // Fetch what changed (in the background: the notebook stays usable).
+  function refresh() {
+    if (updating || closed) return;
+    updating = true;
+    pill.show('Updating...', 'busy');
+    fetchLiveDoc(shareId, { onProgress: (n, t) => { if (t > 3 && !closed) pill.show(pageMsg(n, t), 'busy'); } })
+      .then(r => { updating = false; if (r.own) { location.replace('#/d/' + r.doc.id); return; } settled(r); })
+      .catch(e => { updating = false; failed(e, true); });
+  }
+  offs.push(bus.on('live-guest', m => {
+    if (closed || !ed) return;
+    socketLive = m.state === 'live';
+    if (m.state === 'live' && m.again) refresh(); // it had dropped: fetch what was missed meanwhile
+    else if (!updating) settled();
+  }));
+  const onOnline = () => { if (ed) refresh(); };
+  window.addEventListener('online', onOnline);
+  offs.push(() => window.removeEventListener('online', onOnline));
+
+  const local = await liveLocal(shareId).catch(() => null);
+  if (local) { await mount(local.doc, local.canWrite); refresh(); return; }
+
+  // The first open on this device: a short waiting screen until the first pages are in.
+  const bar = h('div'), line = h('p', { class: 'modal-text' }, 'Fetching the notebook...');
+  root.replaceChildren(h('div', { class: 'live-first' }, h('h2', null, 'Opening shared notebook...'), line, h('div', { class: 'live-prog' }, bar)));
+  updating = true;
+  await new Promise(res => {
+    fetchLiveDoc(shareId, {
+      onProgress: (n, t) => {
+        if (closed) return;
+        bar.style.width = Math.round(100 * n / Math.max(1, t)) + '%';
+        line.textContent = pageMsg(n, t);
+        if (ed && t > 3) pill.show(pageMsg(n, t), 'busy');
+      },
+      onFirst: async r => { await mount(r.doc, r.canWrite); res(); }
+    }).then(r => {
+      updating = false;
+      if (r.own) { location.replace('#/d/' + r.doc.id); res(); return; } // the person's own notebook: open it as theirs
+      settled(r);
+      res();
+    }).catch(async e => { updating = false; await failed(e, !!ed); res(); });
+  });
 }
 
 const go = () => { queue = queue.then(route).catch(e => { console.error(e); toast('Something went wrong: ' + e.message); }); };

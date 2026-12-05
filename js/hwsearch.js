@@ -893,7 +893,7 @@ bus.on('db-write', e => {
   changeT = setTimeout(() => { const ids = [...changed]; changed = new Set(); queuePages(ids, 3); }, 4000);
 });
 // Pages written on another device arrive through sync.
-bus.on('remote-record', e => { if (e && e.kind === 'p' && e.rec && hwOn()) queuePages([e.rec.id], 6); });
+bus.on('remote-record', e => { if (e && e.kind === 'p' && e.rec && !e.guest && hwOn()) queuePages([e.rec.id], 6); }); // guest: a friend's notebook (vB13)
 
 if (hwOn()) setTimeout(() => indexAll().catch(() => {}), 8000);
 

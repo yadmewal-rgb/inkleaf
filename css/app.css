@@ -5046,3 +5046,31 @@ body.split-dragging canvas {
   color: var(--muted);
   flex-shrink: 0;
 }
+/* A friend's notebook (vB13): a small status line instead of a waiting screen ("Updating...", "Live", "Offline ...") */
+.live-pill {
+  position: fixed;
+  left: calc(12px + env(safe-area-inset-left));
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  z-index: 99;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(86vw, 420px);
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  font: 500 12.5px/1.3 var(--font);
+  transition: opacity .4s;
+}
+.live-pill[hidden] { display: none; }
+.live-pill.fade { opacity: 0; }
+.live-pill.tap { cursor: pointer; }
+.live-pill .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #2e9e5b; }
+.live-pill.busy .dot { background: var(--accent); animation: pulseDot 1s infinite alternate; }
+.live-pill.off .dot { background: #c9852b; }
+.live-first { padding: 80px 20px; text-align: center; }
+.live-first .live-prog { margin: 14px auto 0; width: min(280px, 70vw); height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.live-first .live-prog > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }

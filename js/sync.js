@@ -2390,15 +2390,44 @@ export function isGuestDoc(d) {
   return !!me && String(d.liveShare).split('_')[0] !== me; // signed out: nothing is sent anyway, keep showing it
 }
 
-export async function fetchLiveDoc(shareId) {
+// A friend's notebook opened through a live link (vB13, owner 2026-12-05: "everytime load it fresh and shows connecting
+// to live notebook"). Before, every open downloaded every page again, one after another, and showed nothing until the
+// last one: slow, impossible offline, and a request per page from Cloudflare's daily limits. Now:
+// - the copy kept on this device opens at once (liveLocal), even offline;
+// - only what Cloudflare changed since the last look is fetched (each record's number `s`, remembered per link in
+//   meta "live_<shareId>"), 6 pages at a time; pages the owner removed go away here too;
+// - the first open shows the notebook once its first pages are in (onFirst), the rest arrive behind it;
+// - a link the owner stopped, or one this account was taken off, removes the copy here (error .gone).
+const liveKey = shareId => 'live_' + shareId;
+export async function liveLocal(shareId) {
+  const seen = await db.getMeta(liveKey(shareId)).catch(() => null);
+  if (!seen || !seen.docId) return null;
+  const doc = await db.get('docs', seen.docId);
+  if (!doc || doc.deleted || doc.liveShare !== shareId) return null;
+  if (!(await loadPages(doc)).length) return null;
+  return { doc, canWrite: !!seen.canWrite };
+}
+// The copy of a link that has ended: gone from this device (only ever a friend's notebook, never the person's own).
+export async function dropLiveCopy(shareId) {
+  const seen = await db.getMeta(liveKey(shareId)).catch(() => null);
+  const doc = seen && seen.docId ? await db.get('docs', seen.docId) : null;
+  if (doc && doc.liveShare === shareId) {
+    for (const p of await db.byDoc(doc.id)) await db.put('pages', { ...p, deleted: true, items: [], dels: {} }, true);
+    await db.put('docs', { ...doc, deleted: true }, true);
+  }
+  await db.setMeta(liveKey(shareId), null);
+}
+
+export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null, firstPages = 3 } = {}) {
   const base = server || SERVER;
   const authHeaders = session?.token ? { 'Authorization': 'Bearer ' + session.token } : {};
   const r = await http(base + '/live/' + encodeURIComponent(shareId) + '/doc', { headers: authHeaders });
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
     if (err.error === 'signin-required') throw new Error('SIGNIN_REQUIRED:' + (err.message || 'Please sign in with Google to view this private notebook.'));
-    if (err.error === 'forbidden') throw new Error('FORBIDDEN:' + (err.message || 'Access denied: You do not have permission to view this notebook.'));
-    if (err.error === 'doc-missing') throw new Error('Notebook is still syncing from the owner. Please try again in a moment.');
+    if (err.error === 'forbidden') throw Object.assign(new Error('FORBIDDEN:' + (err.message || 'Access denied: You do not have permission to view this notebook.')), { gone: true });
+    if (err.error === 'doc-missing') throw Object.assign(new Error('Notebook is still syncing from the owner. Please try again in a moment.'), { missing: true });
+    if (err.error === 'invalid-share') throw Object.assign(new Error('The owner stopped sharing this notebook.'), { gone: true });
     throw new Error('Live share not found or expired');
   }
   const j = await r.json();
@@ -2422,18 +2451,44 @@ export async function fetchLiveDoc(shareId) {
     const own = await db.get('docs', j.docId);
     if (own && !own.deleted) return { doc: own, canWrite: true, own: true };
   }
-  const docBlob = await fetchBlob('d', j.docId);
-  const docData = await decode(docBlob.bytes, docBlob.gz || !!(j.doc && j.doc.gz));
-  if (mine) delete docData.liveShare; else docData.liveShare = shareId;
-  docData.canWrite = j.canWrite;
-  await db.put('docs', docData);
 
-  for (const pr of j.pages || []) {
+  let seen = (await db.getMeta(liveKey(shareId)).catch(() => null)) || null;
+  if (!seen || seen.docId !== j.docId) seen = { docId: j.docId, d: 0, p: {} };
+  const permChanged = seen.canWrite !== undefined && seen.canWrite !== !!j.canWrite;
+  seen.canWrite = !!j.canWrite;
+  const tell = (kind, rec) => bus.emit('remote-record', { kind, rec, guest: true }); // an open notebook takes it in
+
+  let docData = await db.get('docs', j.docId);
+  const docS = j.doc && j.doc.s;
+  if (!docData || docData.deleted || !docS || seen.d !== docS || (!mine && docData.liveShare !== shareId)) {
+    const docBlob = await fetchBlob('d', j.docId);
+    docData = await decode(docBlob.bytes, docBlob.gz || !!(j.doc && j.doc.gz));
+    if (mine) delete docData.liveShare; else docData.liveShare = shareId;
+    docData.canWrite = j.canWrite;
+    await db.put('docs', docData, true);
+    seen.d = docS || 0;
+    tell('d', docData);
+  } else if (docData.canWrite !== j.canWrite) {
+    docData = { ...docData, canWrite: j.canWrite };
+    await db.put('docs', docData, true);
+  }
+  if (permChanged) bus.emit('live-message', { live: true, type: 'perm', docId: j.docId, canWrite: !!j.canWrite });
+
+  // Pages: only those whose number changed (or that this device lacks), in the notebook's order.
+  const listed = j.pages || [];
+  const order = new Map((docData.pages || []).map((id, i) => [id, i]));
+  const want = [];
+  for (const pr of listed) {
+    if (seen.p[pr.id] === pr.s && await db.get('pages', pr.id)) continue;
+    want.push(pr);
+  }
+  want.sort((a, b) => (order.has(a.id) ? order.get(a.id) : 1e9) - (order.has(b.id) ? order.get(b.id) : 1e9));
+  const total = want.length;
+  let done = 0, failed = 0, firstDone = !onFirst;
+  const getPage = async pr => {
     try {
       const pBlob = await fetchBlob('p', pr.id);
       const pageData = await decode(pBlob.bytes, pBlob.gz || !!pr.gz);
-      await db.put('pages', pageData);
-
       const assetIds = new Set();
       if (pageData.pdf && pageData.pdf.a) assetIds.add(pageData.pdf.a);
       if (pageData.bg && pageData.bg.a) assetIds.add(pageData.bg.a);
@@ -2443,33 +2498,76 @@ export async function fetchLiveDoc(shareId) {
         if (!curAsset || !curAsset.data) {
           try {
             const aBlob = await fetchBlob('a', aid);
-            await db.put('assets', { id: aid, data: aBlob.bytes.buffer.slice(aBlob.bytes.byteOffset, aBlob.bytes.byteOffset + aBlob.bytes.byteLength), mime: 'application/octet-stream' });
-          } catch {}
+            await db.put('assets', { id: aid, data: aBlob.bytes.buffer.slice(aBlob.bytes.byteOffset, aBlob.bytes.byteOffset + aBlob.bytes.byteLength), mime: 'application/octet-stream' }, true);
+            tell('a', { id: aid });
+          } catch { /* the page shows without it; fetched again next time */ }
         }
       }
+      await db.put('pages', pageData, true);
+      seen.p[pr.id] = pr.s;
+      tell('p', pageData);
     } catch (e) {
+      failed++;
       console.warn('Live page fetch error:', e);
     }
+    done++;
+    if (onProgress) onProgress(done, total);
+  };
+  // The first pages first, then the notebook can be shown while the rest come in.
+  const head = want.slice(0, firstPages), rest = want.slice(firstPages);
+  await pool(6, head, getPage);
+  await db.setMeta(liveKey(shareId), seen);
+  const result = { doc: docData, canWrite: j.canWrite, own: mine };
+  if (!firstDone) { firstDone = true; await onFirst(result); }
+  await pool(6, rest, getPage);
+  // Pages the owner removed (no longer listed) go away here too.
+  const keep = new Set(listed.map(pr => pr.id));
+  for (const p of await db.byDoc(j.docId)) {
+    if (keep.has(p.id) || p.deleted) continue;
+    const gone = { ...p, deleted: true };
+    await db.put('pages', gone, true);
+    delete seen.p[p.id];
+    tell('p', gone);
   }
-  return { doc: docData, canWrite: j.canWrite, own: mine };
+  await db.setMeta(liveKey(shareId), seen);
+  return { ...result, fetched: total, failed };
 }
 
-let guestWs = null;
+let guestWs = null, guestShare = '', guestWait = 2000, guestT = 0;
+// The friend's live connection comes back by itself after a drop (it did not before), and says so: 'live-guest'
+// { state: 'live' | 'offline', again } (again: it had dropped, so what was missed is fetched).
 export function openLiveGuestSocket(shareId) {
-  if (guestWs) { try { guestWs.close(); } catch {} guestWs = null; }
+  clearTimeout(guestT);
+  if (guestWs) { try { guestWs.onclose = null; guestWs.close(); } catch {} guestWs = null; }
+  const again = guestShare === shareId;
+  guestShare = shareId;
   const base = (server || SERVER).replace(/^http/, 'ws');
   const wsUrl = base + '/live/' + encodeURIComponent(shareId) + '/ws' + (session?.token ? '?token=' + encodeURIComponent(session.token) : '');
-  guestWs = makeSocket(wsUrl);
-  guestWs.onmessage = e => {
+  let sock;
+  try { sock = makeSocket(wsUrl); } catch { bus.emit('live-guest', { state: 'offline' }); return null; }
+  guestWs = sock;
+  sock.onmessage = e => {
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
+    if (m.hello) { guestWait = 2000; bus.emit('live-guest', { state: 'live', again }); return; }
     if (m.live) bus.emit('live-message', m);
   };
-  return guestWs;
+  sock.onclose = () => {
+    if (guestWs !== sock) return;
+    guestWs = null;
+    bus.emit('live-guest', { state: 'offline' });
+    if (guestShare !== shareId) return;
+    guestT = setTimeout(() => { if (guestShare === shareId) openLiveGuestSocket(shareId); }, guestWait);
+    guestWait = Math.min(guestWait * 2, 30000);
+  };
+  sock.onerror = () => {};
+  return sock;
 }
 
 export function closeLiveGuestSocket() {
-  if (guestWs) { try { guestWs.close(); } catch {} guestWs = null; }
+  guestShare = '';
+  clearTimeout(guestT);
+  if (guestWs) { try { guestWs.onclose = null; guestWs.close(); } catch {} guestWs = null; }
 }
 
 export function sendGuestLiveDelta(docId, pageId, delta) {
