@@ -1,7 +1,20 @@
 # Handoff
 
-**Written:** 2026-12-04 (afternoon), by Claude Code (after agy). **State:** **vB12 LIVE (c7807c7; check 260/260, after-publish
-ALL GOOD).** Next: the owner tries Scan photos on the iPad and Share -> Inkleaf from the Android gallery (many photos).
+**Written:** 2026-12-05, by Claude Code. **State:** vB12 LIVE (c7807c7). **vB13 committed locally, NOT pushed:** more
+accurate corner finding (js/edges.js). Quick check 75/75; the full check (tests/check.cmd, owner's Chrome) has not run
+yet. Next: ask the owner, run the full check, push only when the owner says so, then after-publish.
+
+## vB13 (2026-12-05, local): corners found more accurately
+- Owner: "can you improve edge seletion more acuratelly ?" (Android: Inkleaf not in the share menu yet = the installed
+  app keeps the old share list until Chrome rebuilds it, about daily; reinstall with Chrome > Install app is faster.)
+- New js/edges.js (pure, no browser): rough outlines on a 320 px copy from 3 masks (bright at Otsu, brighter, and the area
+  closed in by edges), middle area preferred; then each side fitted as a straight line to the sharpest brightness step
+  (48 points a side, step judged 5 px each side so ruled lines/writing are not taken, robust refit), corners where the
+  lines meet, done twice; the outline with the sharpest weakest side wins. scan.js detectPaperCorners feeds it a grey
+  copy about 1000 px wide.
+- tests/paper-photos.mjs: 15 made-up photos with known corners (tilted, perspective, light/white desk, shadow, folded
+  corner, bright wall, blur+noise, ruled paper, finger over the edge, vignette, 45 degrees, near the frame). Old way:
+  4-8 px off (77 px on the folded corner); new: 0.7-0.8 px on all. Check "paper corners" in the code part.
 
 **Owner's words:** multi-photo scan (see below); corners "can be done by app and i can adjust it"; "AGY is doing it first,
 then you improve it".

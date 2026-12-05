@@ -3,6 +3,7 @@ import { h, clamp, imgReady, uid, editedAt } from './util.js';
 import { db, COVERS, SIZES, newPage, createFolder } from './db.js';
 import { modal, chipGroup, promptText, toast, busy } from './ui.js';
 import { I } from './icons.js';
+import { findPaper } from './edges.js';
 import { isGuestDoc } from './sync.js';
 
 const DEFAULT_Q = () => [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]];
@@ -59,165 +60,21 @@ async function rotateBitmap90(light) {
   return next;
 }
 
-// Finds the 4 corners of a bright sheet of paper against a darker background (returns [TL, TR, BR, BL] fractions).
+// The paper's corners [TL, TR, BR, BL] as fractions of the photo (js/edges.js finds them on a grey copy about
+// 1000 px wide); a little inside the photo's own edges when no paper can be told apart.
 export function detectPaperCorners(src) {
-  const maxD = 320; // corners land within about half a percent of the photo
-  const k = Math.min(1, maxD / Math.max(src.w, src.h));
-  const SW = Math.max(24, Math.round(src.w * k)), SH = Math.max(24, Math.round(src.h * k));
+  const k = Math.min(1, 1000 / Math.max(src.w, src.h));
+  const w = Math.max(24, Math.round(src.w * k)), hh = Math.max(24, Math.round(src.h * k));
   const c = document.createElement('canvas');
-  c.width = SW; c.height = SH;
-  const ctx = c.getContext('2d');
-  ctx.drawImage(src.img, 0, 0, SW, SH);
-  const data = ctx.getImageData(0, 0, SW, SH).data;
+  c.width = w; c.height = hh;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(src.img, 0, 0, w, hh);
+  const data = ctx.getImageData(0, 0, w, hh).data;
   c.width = c.height = 0;
-
-  const N = SW * SH;
-  const lum = new Uint8Array(N);
-  const hist = new Uint32Array(64);
-  for (let i = 0; i < N; i++) {
-    const o = i * 4;
-    const v = Math.round(0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2]);
-    lum[i] = v;
-    hist[v >> 2]++;
-  }
-
-  // Otsu threshold across 64 bins to separate paper from background.
-  let sumAll = 0;
-  for (let b = 0; b < 64; b++) sumAll += b * hist[b];
-  let sumB = 0, wB = 0, bestVar = -1, bestBin = 32, meanLow = 0, meanHigh = 255;
-  for (let b = 0; b < 64; b++) {
-    wB += hist[b];
-    if (!wB) continue;
-    const wF = N - wB;
-    if (!wF) break;
-    sumB += b * hist[b];
-    const mB = sumB / wB, mF = (sumAll - sumB) / wF;
-    const between = wB * wF * (mB - mF) * (mB - mF);
-    if (between > bestVar) {
-      bestVar = between; bestBin = b;
-      meanLow = mB * 4 + 2; meanHigh = mF * 4 + 2;
-    }
-  }
-  if (meanHigh - meanLow < 20) return DEFAULT_Q();
-
-  const thresh = bestBin * 4 + 2;
-  const raw = new Uint8Array(N);
-  for (let i = 0; i < N; i++) if (lum[i] >= thresh) raw[i] = 1;
-
-  // 3x3 morphological closing (dilate then erode) so dark ink on the paper does not break edges.
-  const dil = new Uint8Array(N);
-  for (let y = 0; y < SH; y++) {
-    const y0 = Math.max(0, y - 1), y1 = Math.min(SH - 1, y + 1);
-    for (let x = 0; x < SW; x++) {
-      const x0 = Math.max(0, x - 1), x1 = Math.min(SW - 1, x + 1);
-      let on = 0;
-      for (let yy = y0; yy <= y1 && !on; yy++) for (let xx = x0; xx <= x1; xx++) if (raw[yy * SW + xx]) { on = 1; break; }
-      dil[y * SW + x] = on;
-    }
-  }
-  const mask = new Uint8Array(N);
-  for (let y = 0; y < SH; y++) {
-    const y0 = Math.max(0, y - 1), y1 = Math.min(SH - 1, y + 1);
-    for (let x = 0; x < SW; x++) {
-      const x0 = Math.max(0, x - 1), x1 = Math.min(SW - 1, x + 1);
-      let on = 1;
-      for (let yy = y0; yy <= y1 && on; yy++) for (let xx = x0; xx <= x1; xx++) if (!dil[yy * SW + xx]) { on = 0; break; }
-      mask[y * SW + x] = on;
-    }
-  }
-
-  // Largest connected bright component.
-  const seen = new Uint8Array(N), q = new Int32Array(N);
-  let bestSize = 0, bestLabel = -1;
-  const labelOf = new Int32Array(N), sizeOf = [0];
-  let curLabel = 0;
-  for (let i = 0; i < N; i++) {
-    if (!mask[i] || seen[i]) continue;
-    curLabel++;
-    let head = 0, tail = 0;
-    q[tail++] = i; seen[i] = 1; labelOf[i] = curLabel;
-    while (head < tail) {
-      const idx = q[head++], x = idx % SW, y = (idx / SW) | 0;
-      if (x > 0) { const n = idx - 1; if (mask[n] && !seen[n]) { seen[n] = 1; labelOf[n] = curLabel; q[tail++] = n; } }
-      if (x + 1 < SW) { const n = idx + 1; if (mask[n] && !seen[n]) { seen[n] = 1; labelOf[n] = curLabel; q[tail++] = n; } }
-      if (y > 0) { const n = idx - SW; if (mask[n] && !seen[n]) { seen[n] = 1; labelOf[n] = curLabel; q[tail++] = n; } }
-      if (y + 1 < SH) { const n = idx + SW; if (mask[n] && !seen[n]) { seen[n] = 1; labelOf[n] = curLabel; q[tail++] = n; } }
-    }
-    if (tail > bestSize) { bestSize = tail; bestLabel = curLabel; }
-    sizeOf[curLabel] = tail;
-  }
-  // The paper is nearly always in the middle of the photo: take the bright area there when it is big enough.
-  {
-    const votes = new Map(), cx = SW >> 1, cy = SH >> 1, r = Math.max(2, Math.round(Math.min(SW, SH) * 0.06));
-    for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) {
-      const l = labelOf[y * SW + x];
-      if (l) votes.set(l, (votes.get(l) || 0) + 1);
-    }
-    let mid = 0, most = 0;
-    for (const [l, n] of votes) if (n > most) { most = n; mid = l; }
-    if (mid && mid !== bestLabel && sizeOf[mid] >= 0.12 * N) { bestLabel = mid; bestSize = sizeOf[mid]; }
-  }
-
-  if (bestSize > 0.92 * N) return [[0.02, 0.02], [0.98, 0.02], [0.98, 0.98], [0.02, 0.98]];
-  if (bestSize < 0.12 * N) return DEFAULT_Q();
-
-  // Boundary pixels of the largest component.
-  const pts = [];
-  for (let y = 0; y < SH; y++) {
-    for (let x = 0; x < SW; x++) {
-      const idx = y * SW + x;
-      if (labelOf[idx] !== bestLabel) continue;
-      if (x === 0 || x === SW - 1 || y === 0 || y === SH - 1 ||
-          labelOf[idx - 1] !== bestLabel || labelOf[idx + 1] !== bestLabel ||
-          labelOf[idx - SW] !== bestLabel || labelOf[idx + SW] !== bestLabel) {
-        pts.push([x, y]);
-      }
-    }
-  }
-  if (pts.length < 4) return DEFAULT_Q();
-
-  // Test 8 rotated coordinate frames; for a tilted rectangle, the true 4 corners maximize the quad area.
-  let bestQuad = null, bestArea = 0;
-  for (let a = 0; a < 8; a++) {
-    const ang = (a * Math.PI) / 16, ca = Math.cos(ang), sa = Math.sin(ang);
-    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
-    let pMinU = pts[0], pMaxU = pts[0], pMinV = pts[0], pMaxV = pts[0];
-    for (const p of pts) {
-      const u = p[0] * ca + p[1] * sa;
-      const v = -p[0] * sa + p[1] * ca;
-      if (u < minU) { minU = u; pMinU = p; }
-      if (u > maxU) { maxU = u; pMaxU = p; }
-      if (v < minV) { minV = v; pMinV = p; }
-      if (v > maxV) { maxV = v; pMaxV = p; }
-    }
-    const cand = [pMinU, pMaxV, pMaxU, pMinV];
-    const cx = (cand[0][0] + cand[1][0] + cand[2][0] + cand[3][0]) / 4;
-    const cy = (cand[0][1] + cand[1][1] + cand[2][1] + cand[3][1]) / 4;
-    cand.sort((p1, p2) => Math.atan2(p1[1] - cy, p1[0] - cx) - Math.atan2(p2[1] - cy, p2[0] - cx));
-    let area = 0;
-    for (let i = 0; i < 4; i++) {
-      const p1 = cand[i], p2 = cand[(i + 1) % 4];
-      area += p1[0] * p2[1] - p2[0] * p1[1];
-    }
-    area = Math.abs(area) * 0.5;
-    if (area > bestArea) { bestArea = area; bestQuad = cand; }
-  }
-
-  if (!bestQuad || bestArea < 0.12 * N || bestArea > 1.45 * bestSize) return DEFAULT_Q();
-  const minEdge = 0.15 * Math.min(SW, SH);
-  for (let i = 0; i < 4; i++) {
-    const p1 = bestQuad[i], p2 = bestQuad[(i + 1) % 4];
-    if (Math.hypot(p1[0] - p2[0], p1[1] - p2[1]) < minEdge) return DEFAULT_Q();
-  }
-
-  // Rotate clockwise array so index 0 is top-left (smallest normalized x + y).
-  let tl = 0, bestSum = Infinity;
-  for (let i = 0; i < 4; i++) {
-    const s = bestQuad[i][0] / SW + bestQuad[i][1] / SH;
-    if (s < bestSum) { bestSum = s; tl = i; }
-  }
-  const ordered = [0, 1, 2, 3].map(i => bestQuad[(tl + i) % 4]);
-  return ordered.map(([x, y]) => [clamp(Math.round(x / SW * 1000) / 1000, 0.01, 0.99), clamp(Math.round(y / SH * 1000) / 1000, 0.01, 0.99)]);
+  const g = new Uint8Array(w * hh);
+  for (let i = 0, o = 0; i < g.length; i++, o += 4) g[i] = (data[o] * 77 + data[o + 1] * 150 + data[o + 2] * 29) >> 8;
+  const q = findPaper(g, w, hh);
+  return q ? q.map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]) : DEFAULT_Q();
 }
 
 // src: {img, w, h}; q: the four corners as fractions of the picture (TL, TR, BR, BL);

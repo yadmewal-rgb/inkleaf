@@ -8,6 +8,7 @@ import http from 'http';
 import path from 'path';
 import zlib from 'zlib';
 import { execFileSync } from 'child_process';
+import { pathToFileURL } from 'url';
 import { ESLint } from 'eslint';
 import globals from 'globals';
 import postcss from 'postcss';
@@ -129,6 +130,17 @@ await tstep('code', 'versions', async () => {
     const live = (VER_RE.exec(git('show', 'origin/main:sw.js')) || [])[1];
     ok('the version number was raised', !appChanged || live !== cache, `still ${cache}, but these changed: ${appChanged.split('\n').join(', ')}`);
   }
+});
+
+await tstep('code', 'paper corners', async () => {
+  const { findPaper } = await import(pathToFileURL(path.join(ROOT, 'js', 'edges.js')).href);
+  const { photo, CASES, W, H } = await import(pathToFileURL(path.join(here, 'paper-photos.mjs')).href);
+  const off = {};
+  for (const [name, q, o] of CASES) {
+    const f = findPaper(photo(W, H, q, o), W, H);
+    off[name] = f ? +Math.max(...f.map(([x, y], i) => Math.hypot(x * W - q[i][0], y * H - q[i][1]))).toFixed(1) : 'not found';
+  }
+  ok(`the paper's corners are found within 3 pixels in ${CASES.length} made-up photos (tilted, light desk, ruled paper, folded corner, finger, shadow...)`, Object.values(off).every(v => v <= 3), off);
 });
 
 // ------------------------------------------------------------------ a local copy of the app and of the sync server
