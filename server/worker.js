@@ -486,6 +486,7 @@ export class User extends DurableObject {
           cfCalls: u.cfCalls || 0,
           ocrCalls: u.ocrCalls || 0,
           bytes: this.usedBytes(),
+          email: String(this.kvGet('email') || '').toLowerCase(), // shown only to the owner (/me, names=1)
           persist: force
         })
       }));
@@ -610,6 +611,8 @@ export class User extends DurableObject {
           users[sub].bytes = Number(b.bytes) || 0;
           usersChanged = true;
         }
+        const em = String(b.email || '').trim().toLowerCase();
+        if (em && users[sub].email !== em) { users[sub].email = em; usersChanged = true; }
         if (usersChanged) this.kvSet('usage_users', JSON.stringify(users));
 
         const day = loadDay(date);
@@ -647,6 +650,7 @@ export class User extends DurableObject {
       }
       if (p[1] === 'summary' && req.method === 'GET') {
         const reqSub = url.searchParams.get('sub') || '';
+        const names = url.searchParams.get('names') === '1'; // the owner's Settings (owner 2026-12-05: "show other members name to me only")
         const date = url.searchParams.get('date') || new Date().toISOString().slice(0, 10);
         const users = loadUsers();
         const day = loadDay(date);
@@ -665,7 +669,7 @@ export class User extends DurableObject {
         let otherN = 0;
         const otherList = others.map(k => ({
           me: false,
-          label: others.length === 1 ? 'Other user' : `Other user ${++otherN}`,
+          label: (names && users[k]?.email) || (others.length === 1 ? 'Other user' : `Other user ${++otherN}`),
           cfCalls: Number(day[k]?.cf) || 0,
           ocrCalls: Number(day[k]?.ocr) || 0,
           bytes: Number(users[k]?.bytes) || 0
@@ -1309,7 +1313,7 @@ Return ONLY the valid JSON array without commentary or code fences.`;
       let usageSummary = null;
       try {
         const gStub = this.env.USER.get(this.env.USER.idFromName('app_usage'));
-        const sr = await gStub.fetch(new Request(`http://internal/usage/summary?sub=${encodeURIComponent(mySub || '')}&date=${encodeURIComponent(u.date)}`));
+        const sr = await gStub.fetch(new Request(`http://internal/usage/summary?sub=${encodeURIComponent(mySub || '')}&date=${encodeURIComponent(u.date)}${isOwner ? '&names=1' : ''}`));
         if (sr.ok) usageSummary = await sr.json();
       } catch {}
       const cfTotalToday = usageSummary ? usageSummary.cfTotal : (u?.cfCalls || 0);

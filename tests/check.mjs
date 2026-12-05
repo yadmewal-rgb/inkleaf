@@ -294,6 +294,12 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
   ok('a stranger cannot', (await open(st.token)).status === 403);
   ok('someone not signed in cannot', (await open(null)).status === 401);
   ok('a made-up key cannot', (await open('22222.fake')).status === 401 && (await open('33333.fake')).status === 401);
+  // vB13 (owner: "i can only send it to one person at a time"): several people on one notebook
+  await call(own.token, '/share/doc1/permission', { method: 'PUT', body: JSON.stringify({ allowedEmails: 'friend@test.local, other@test.local' }) });
+  const inbox = await js(await call(st.token, '/shared-with-me'));
+  ok('a notebook shared with two people opens for both, and is in both Shared tabs', (await open(fr.token)).status === 200 && (await open(st.token)).status === 200 && (inbox.shares || []).some(x => x.docId === 'doc1'), inbox);
+  await call(own.token, '/share/doc1/permission', { method: 'PUT', body: JSON.stringify({ allowedEmails: 'friend@test.local' }) });
+  ok('taking one person off leaves the other', (await open(st.token)).status === 403 && (await open(fr.token)).status === 200);
   ok('e-mail addresses cannot be read from outside', (await call('22222.fake', '/internal/email')).status === 404);
   ok('the share list cannot be written from outside', (await call('22222.fake', '/registry/add', { method: 'POST', body: '{"shareId":"x","targetEmail":"y"}' })).status === 404);
   let links = 0;
@@ -321,11 +327,16 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
   const me = await call(own.token, '/me', { headers: { Origin: WEB } });
   const meBody = await js(me);
   ok('the app can read the usage count', /X-CF-Calls/i.test(me.headers.get('access-control-expose-headers') || '') && !!me.headers.get('x-cf-calls-today') && !!me.headers.get('x-cf-total-today'));
-  ok('cumulative usage hides names and shows other users',
+  // vB13 (owner: "in settings show other members name to me only"): the owner sees each member's e-mail, others do not
+  const frUsers = (await js(await call(fr.token, '/me'))).usageUsers;
+  ok('other members are named by e-mail to the owner only',
+    (meBody.usageUsers || []).some(u => !u.me && /@test\.local$/.test(u.label))
+    && Array.isArray(frUsers) && frUsers.some(u => /^Other user/.test(u.label) && !u.me) && !/test\.local/i.test(JSON.stringify(frUsers)),
+    { owner: meBody.usageUsers, friend: frUsers });
+  ok('cumulative usage shows you and the other users',
     Array.isArray(meBody.usageUsers)
     && meBody.usageUsers.some(u => u.label === 'You' && u.me)
-    && meBody.usageUsers.some(u => /^Other user/.test(u.label) && !u.me)
-    && !/test\.local/i.test(JSON.stringify(meBody.usageUsers))
+    && meBody.usageUsers.some(u => !u.me)
     && meBody.cfTotalToday >= meBody.cfCallsToday
     && meBody.cfTotalToday === meBody.usageUsers.reduce((s, x) => s + x.cfCalls, 0),
     meBody.usageUsers);
@@ -1117,6 +1128,17 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const pgOnCf = async () => { const b = await call(s1.token, `/blob/p/${pg1}/0`); const buf = Buffer.from(await b.arrayBuffer()); try { return zlib.gunzipSync(buf).toString(); } catch { return buf.toString(); } };
     await until(async () => (await pgOnCf()).includes('sh1') && (await strokesOn('b')).includes('sh1'), 12000);
     ok('through Drive: a notebook shared with friends still reaches Cloudflare (and the other device)', (await pgOnCf()).includes('sh1') && (await strokesOn('b')).includes('sh1') && await routes() === 'drive,drive', { routes: await routes(), b: await strokesOn('b') });
+    // vB13 (owner: a shared notebook "not opens in app to whome it is being shared even after 1 hour"): a notebook made
+    // while own sync goes through Drive was never put on Cloudflare when shared, so the friend got "still syncing".
+    const nid = await on('a', `${E.D}const d=await D.createDoc({title:'SHARED ON DRIVE'});return d.id`);
+    await on('a', `${S_}await S.syncNow(false)`); await settle();
+    const nShare = { before: (await call(s1.token, `/blob/d/${nid}/0`)).status, routes: await routes() };
+    await on('a', `${S_}await S.startLiveShare('${nid}', false, 'friend@test.local, other@test.local', {title:'SHARED ON DRIVE'})`);
+    const nSh = await js(await call(s1.token, '/share/' + nid));
+    const nOpen = await call(guest.token, `/live/${nSh.shareId}/doc`), nBody = await js(nOpen);
+    Object.assign(nShare, { open: nOpen.status, pages: nBody.pages ? nBody.pages.length : nBody, allowed: nSh.allowedEmails });
+    ok('through Drive: a notebook shared afterwards reaches Cloudflare whole, so the friend can open it', nShare.before === 404 && nShare.routes === 'drive,drive' && nShare.open === 200 && nShare.pages === 1, nShare);
+    ok('a notebook can be shared with two people at once', /friend@test\.local/.test(nShare.allowed) && /other@test\.local/.test(nShare.allowed), nShare);
     await meterAt(10);
     await until(async () => (await routes()) === 'live,live', 5000);
     await settle();

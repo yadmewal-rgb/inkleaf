@@ -886,6 +886,44 @@ export const routeText = r => {
 const liveShared = new Set(); // open notebooks that are shared with friends
 const wantLive = () => route === 'live' || (route === 'drive' && liveShared.size > 0 && serviceOk('share'));
 function syncLiveSocket() { if (wantLive()) { if (ready()) openLive(); } else closeLive(); }
+// vB13 (owner 2026-12-05: "notebook is not opens in app to whome it is being shared even after 1 hour"): friends read a
+// shared notebook only from Cloudflare (/live). A device syncing through Google Drive sent the notebook to Drive before
+// the share existed, and afterwards only changed pages to Cloudflare, so the friend got "still syncing" for good (and
+// no pictures or PDF pages: on the Drive route files went to Drive only). This puts the whole notebook there: every
+// page, the notebook itself and its files (except files too big for the service, which stay in Drive).
+const sharedSent = new Map(); // docId -> notebook's modified time when last found complete on Cloudflare
+async function sendSharedToCf(docId) {
+  if (!session || !serviceOk('share')) return;
+  const doc = await db.get('docs', docId);
+  if (!doc || doc.deleted || isGuestDoc(doc)) return;
+  const pages = (await db.byDoc(docId)).filter(p => !p.deleted);
+  const stamp = pages.reduce((m, p) => Math.max(m, p.modified || 0), doc.modified || 0);
+  if (sharedSent.get(docId) === stamp) return;
+  const onCf = (k, r) => !!st[k + '_' + r.id] && st[k + '_' + r.id].lm === r.modified;
+  for (const p of pages) {
+    const ids = new Set();
+    if (p.pdf && p.pdf.a) ids.add(p.pdf.a);
+    if (p.bg && p.bg.a) ids.add(p.bg.a);
+    for (const it of p.items || []) if (it.t === 'im' && it.a) ids.add(it.a);
+    for (const id of ids) await assetToCf(id);
+    if (!onCf('p', p)) await pushRecordCf('p', p);
+  }
+  const d = (await db.get('docs', docId)) || doc;
+  if (!onCf('d', d)) await pushRecordCf('d', d);
+  saveState();
+  sharedSent.set(docId, stamp);
+}
+async function assetToCf(id) {
+  const name = 'a_' + id, cur = st[name] || {};
+  if (cur.s || (!viaDrive() && assetBusy.has(id))) return; // on Cloudflare already, or being sent there now
+  const a = await db.get('assets', id);
+  if (!a || a.deleted || !a.data || a.data.byteLength >= BIG) return;
+  const info = JSON.stringify({ mime: a.mime || '', name: a.name || '' });
+  const j = await putBlob('a', id, new Uint8Array(a.data), { info });
+  st[name] = { ...(st[name] || {}), sz: a.data.byteLength, s: j.s };
+}
+export const _sendSharedToCf = sendSharedToCf; // the check
+
 // Is this notebook shared with friends (itself, or a folder it is in)?
 async function isSharedDoc(docId) {
   if (!docId) return false;
@@ -1768,6 +1806,10 @@ async function fullPass() {
   }
   if (viaDrive()) { // removed files wait for Cloudflare; new ones go to Drive
     for (const id of await db.keys('assets')) if (!st['a_' + id] && !dst['a_' + id]) queueAsset(id, 'up');
+    if (serviceOk('share')) for (const d of await db.all('docs')) { // friends read shared notebooks from Cloudflare (vB13)
+      if (d.deleted || guests.has(d.id) || !(await isSharedDoc(d.id))) continue;
+      try { await sendSharedToCf(d.id); } catch (e) { if (!e.quota) console.warn('A shared notebook did not reach Cloudflare now', e); }
+    }
     await fetchMissingFiles(await db.all('pages'));
     saveState();
     return changed;
@@ -2228,9 +2270,11 @@ export async function startLiveShare(docId, canWrite = false, allowedEmails = ''
     const cur = new Set((await db.getMeta('my_shares')) || []);
     cur.add(docId);
     await db.setMeta('my_shares', [...cur]);
+    if (cachedMyShares) cachedMyShares.add(docId);
     const d = await db.get('docs', docId);
     if (d) { d.shared = true; await db.put('docs', d); }
   } catch {}
+  await sendSharedToCf(docId).catch(e => console.warn('The shared notebook did not fully reach Cloudflare now; tried again at the next sync', e));
   return res;
 }
 
@@ -2247,6 +2291,7 @@ export async function setLiveSharePerm(docId, canWrite, allowedEmails, extra = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
+  if (r.ok) sendSharedToCf(docId).catch(() => {}); // people added: the notebook must be complete on Cloudflare (vB13)
   return r.ok;
 }
 
@@ -2493,91 +2538,103 @@ export async function folderFile(folderId) {
   return new File([JSON.stringify(data)], name + '.inkleaf', { type: 'application/octet-stream' });
 }
 
+// Email addresses in a piece of text (separated by commas, spaces or semicolons), lower case, each once.
+const emailList = s => [...new Set(String(s || '').split(/[\s,;]+/).map(e => e.trim().toLowerCase()).filter(e => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)))];
+export const _emailList = emailList; // the check
+
+// Picks one or more people (vB13, owner 2026-12-05: "i can only send it to one person at a time by tapping on email
+// address"): tapping a suggested address adds it or takes it off again; typed addresses (several at once, separated by
+// commas) are added with Enter or Add, and still count if Share is tapped before that.
 function emailPicker({ title, isFolder, getLiveUrl, getFile, initialEmail = '', onEmailChange = null }) {
   const getRecent = () => {
     try { return JSON.parse(localStorage.getItem('inkleaf.friends') || '[]'); } catch { return []; }
   };
-  const saveRecent = (em) => {
-    const trimmed = (em || '').trim();
-    if (!trimmed || !trimmed.includes('@')) return;
-    const list = getRecent().filter(e => e.toLowerCase() !== trimmed.toLowerCase());
-    list.unshift(trimmed);
+  const saveRecent = ems => {
+    let list = getRecent();
+    for (const em of ems) list = [em, ...list.filter(e => e.toLowerCase() !== em)];
     localStorage.setItem('inkleaf.friends', JSON.stringify(list.slice(0, 8)));
   };
 
-  let chosenEmail = initialEmail;
-  const clearBtn = h('button', {
-    class: 'ic sm',
-    type: 'button',
-    title: 'Clear email',
-    html: I.close,
-    style: 'display: ' + (chosenEmail ? 'inline-flex' : 'none') + '; margin-left: -28px; z-index: 2; color: var(--muted);',
-    onclick: () => {
-      chosenEmail = '';
-      emailInp.value = '';
-      clearBtn.style.display = 'none';
-      if (onEmailChange) onEmailChange('');
-      refreshChips();
-    }
-  });
+  let chosen = emailList(initialEmail);
+  let suggestedNow = [];
+  const all = () => [...new Set([...chosen, ...emailList(emailInp.value)])];
+  const changed = () => { if (onEmailChange) onEmailChange(all().join(', ')); };
 
+  const addTyped = () => {
+    const typed = emailList(emailInp.value);
+    if (!typed.length) { if (emailInp.value.trim()) toast('That does not look like an email address'); return; }
+    chosen = [...new Set([...chosen, ...typed])];
+    emailInp.value = '';
+    changed();
+    refreshChips(suggestedNow);
+  };
   const emailInp = h('input', {
     class: 'inp sm',
-    type: 'email',
-    placeholder: "Friend's email (e.g. friend@gmail.com)",
-    value: initialEmail,
-    style: 'flex: 1; padding-right: 28px;',
-    oninput: e => {
-      chosenEmail = e.target.value.trim();
-      clearBtn.style.display = chosenEmail ? 'inline-flex' : 'none';
-      if (onEmailChange) onEmailChange(chosenEmail);
-      refreshChips();
-    }
+    type: 'text',
+    inputmode: 'email',
+    autocapitalize: 'off',
+    spellcheck: false,
+    placeholder: "Friend's email (add as many as you like)",
+    style: 'flex: 1;',
+    oninput: () => changed(),
+    onkeydown: e => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTyped(); } }
   });
+  const addBtn = h('button', { class: 'btn sm', type: 'button', onclick: addTyped }, 'Add');
 
+  const countEl = h('div', { class: 'bk-sub', style: 'font-size: 12px; margin: 2px 0 0;' });
   const chipsBox = h('div', { class: 'chips', style: 'margin: 6px 0; gap: 6px;' });
-  const refreshChips = (suggested = []) => {
-    const recents = getRecent();
-    const all = [...new Set([...suggested, ...recents])].filter(Boolean);
+  const refreshChips = (suggested = suggestedNow) => {
+    suggestedNow = suggested;
+    const seen = new Set(), list = [];
+    for (const e of [...chosen, ...suggested, ...getRecent()]) {
+      const k = String(e || '').trim().toLowerCase();
+      if (k && !seen.has(k)) { seen.add(k); list.push(k); }
+    }
     chipsBox.replaceChildren(
-      ...all.map(f => h('button', {
-        class: 'chip sm' + (chosenEmail.toLowerCase() === f.toLowerCase() ? ' on' : ''),
-        type: 'button',
-        title: 'Share with ' + f,
-        onclick: () => {
-          if (chosenEmail.toLowerCase() === f.toLowerCase()) {
-            chosenEmail = '';
-            emailInp.value = '';
-          } else {
-            chosenEmail = f;
-            emailInp.value = f;
+      ...list.map(f => {
+        const on = chosen.includes(f);
+        return h('button', {
+          class: 'chip sm' + (on ? ' on' : ''),
+          type: 'button',
+          title: on ? 'Tap to take ' + f + ' off' : 'Tap to add ' + f,
+          onclick: () => {
+            chosen = on ? chosen.filter(e => e !== f) : [...chosen, f];
+            changed();
+            refreshChips(suggested);
           }
-          clearBtn.style.display = chosenEmail ? 'inline-flex' : 'none';
-          if (onEmailChange) onEmailChange(chosenEmail);
-          refreshChips(suggested);
-        }
-      }, f))
+        }, (on ? '✓ ' : '+ ') + f);
+      })
     );
+    const n = chosen.length;
+    countEl.textContent = list.length
+      ? (n ? `${n} ${n === 1 ? 'person' : 'people'} chosen. Tap a name to add or take it off.` : 'Tap the names to choose one or more people.')
+      : '';
   };
 
-  const sendEmailLink = async () => {
-    const email = emailInp.value.trim();
-    if (!email || !email.includes('@')) {
-      toast('Please enter a friend email address');
+  const pick = () => {
+    const ems = all();
+    if (!ems.length) {
+      toast(emailInp.value.trim() ? 'That does not look like an email address' : 'Please choose or type at least one email address');
       emailInp.focus();
-      return;
     }
-    saveRecent(email);
+    return ems;
+  };
+  const mailTo = ems => 'mailto:' + ems.map(e => encodeURIComponent(e)).join(',');
+
+  const sendEmailLink = async () => {
+    const ems = pick();
+    if (!ems.length) return;
+    saveRecent(ems);
     const b = busy('Preparing share link...');
     try {
-      const url = await getLiveUrl(email);
+      const url = await getLiveUrl(ems.join(', '));
       b.done();
       const subject = encodeURIComponent(`Inkleaf: ${title}`);
       const body = encodeURIComponent(
         `Hi,\n\nHere is a private live link to view "${title}" on Inkleaf:\n\n${url}\n\nYou can open this link on your iPad, phone, or laptop and sign in to view.\n`
       );
-      window.open(`mailto:${encodeURIComponent(email)}?subject=${subject}&body=${body}`, '_blank');
-      toast(`Email draft opened for ${email}`);
+      window.open(`${mailTo(ems)}?subject=${subject}&body=${body}`, '_blank');
+      toast(`Email draft opened for ${ems.join(', ')}`);
     } catch (e) {
       b.done();
       toast('Could not prepare link: ' + e.message);
@@ -2585,13 +2642,9 @@ function emailPicker({ title, isFolder, getLiveUrl, getFile, initialEmail = '', 
   };
 
   const sendEmailFile = async () => {
-    const email = emailInp.value.trim();
-    if (!email || !email.includes('@')) {
-      toast('Please enter a friend email address');
-      emailInp.focus();
-      return;
-    }
-    saveRecent(email);
+    const ems = pick();
+    if (!ems.length) return;
+    saveRecent(ems);
     const b = busy('Preparing file...');
     try {
       const file = await getFile();
@@ -2614,8 +2667,8 @@ function emailPicker({ title, isFolder, getLiveUrl, getFile, initialEmail = '', 
       const body = encodeURIComponent(
         `Hi,\n\nI have exported the Inkleaf ${isFolder ? 'folder' : 'notebook'} "${title}" for you (${file.name}).\n\nI've downloaded the file so you can attach it to this email. You can open and import it at https://yadmewal-rgb.github.io/inkleaf/ using the "Open a notebook file" option.\n`
       );
-      window.open(`mailto:${encodeURIComponent(email)}?subject=${subject}&body=${body}`, '_blank');
-      toast(`Downloaded ${file.name} & opened email draft for ${email}`);
+      window.open(`${mailTo(ems)}?subject=${subject}&body=${body}`, '_blank');
+      toast(`Downloaded ${file.name} & opened email draft for ${ems.join(', ')}`);
     } catch (e) {
       b.done();
       toast('Error: ' + e.message);
@@ -2624,14 +2677,17 @@ function emailPicker({ title, isFolder, getLiveUrl, getFile, initialEmail = '', 
 
   return {
     el: h('div', { class: 'email-picker-wrap' },
-      h('div', { class: 'row', style: 'align-items: center; gap: 0; margin: 8px 0; width: 100%;' }, emailInp, clearBtn),
-      chipsBox
+      h('div', { class: 'row', style: 'align-items: center; gap: 6px; margin: 8px 0; width: 100%;' }, emailInp, addBtn),
+      chipsBox,
+      countEl
     ),
     emailInp,
     refreshChips,
     sendEmailLink,
     sendEmailFile,
-    getEmail: () => chosenEmail
+    getEmails: all,
+    remember: saveRecent,
+    getEmail: () => all().join(', ')
   };
 }
 
@@ -2661,7 +2717,7 @@ export async function shareNotebook(docId) {
       return;
     }
     const info = await getLiveShare(docId);
-    let restrictedTo = info.allowedEmails || (serverFriends[0] || '');
+    let restrictedTo = info.allowedEmails || (serverFriends.length === 1 ? serverFriends[0] : ''); // several: none ticked yet
     let shareMode = (info.shared && info.allowedEmails) || (!info.shared && serverFriends.length > 0) ? 'friend' : 'anyone';
     let initialCanWrite = false;
 
@@ -2680,7 +2736,7 @@ export async function shareNotebook(docId) {
             class: 'chip sm' + (shareMode === 'friend' ? ' on' : ''),
             type: 'button',
             onclick: () => { shareMode = 'friend'; renderContent(); }
-          }, 'Specific friend (Google sign-in)'),
+          }, 'Specific people (Google sign-in)'),
           h('button', {
             class: 'chip sm' + (shareMode === 'anyone' ? ' on' : ''),
             type: 'button',
@@ -2703,10 +2759,10 @@ export async function shareNotebook(docId) {
 
         setKids(liveBox, 
           h('h3', null, 'Real-time live sharing'),
-          h('p', { class: 'modal-text' }, 'Share with your friend so they can view the notebook and see your annotations live.'),
+          h('p', { class: 'modal-text' }, 'Share with your friends so they can view the notebook and see your annotations live.'),
           modeChips,
           shareMode === 'friend' ? h('div', null,
-            h('p', { class: 'modal-text small' }, "Only this email address can open the notebook (they must sign in with Google):"),
+            h('p', { class: 'modal-text small' }, 'Only the people you choose can open the notebook (they must sign in with Google). Choose one or more:'),
             picker.el
           ) : null,
           h('div', { style: 'margin-top: 10px;' },
@@ -2722,10 +2778,12 @@ export async function shareNotebook(docId) {
             h('button', {
               class: 'btn primary', type: 'button',
               onclick: async e => {
+                const allowed = shareMode === 'friend' ? picker.getEmails().join(', ') : '';
+                if (shareMode === 'friend' && !allowed) { toast('Please choose at least one person (or pick "Anyone with link")'); return; }
                 const btn = e.currentTarget; btn.disabled = true;
-                btn.textContent = 'Preparing link...';
+                btn.textContent = 'Sending the notebook...';
                 try {
-                  const allowed = shareMode === 'friend' ? (restrictedTo.trim() || serverFriends[0] || '') : '';
+                  if (allowed) picker.remember(emailList(allowed));
                   const docObj = await db.get('docs', docId);
                   const parentFolder = docObj?.folderId ? await db.get('folders', docObj.folderId) : null;
                   const extra = {
@@ -2736,7 +2794,7 @@ export async function shareNotebook(docId) {
                   };
                   await startLiveShare(docId, initialCanWrite, allowed, extra);
                   drawLive();
-                  if (allowed) toast(`Shared with ${allowed}! It will appear in their Shared tab.`);
+                  if (allowed) toast(`Shared with ${allowed}! It will appear in their Shared tab.`, 4000);
                 } catch (err) {
                   toast('Could not start live share: ' + err.message);
                   btn.disabled = false;
@@ -2874,16 +2932,25 @@ export async function shareNotebook(docId) {
           h('div', { style: 'margin: 10px 0 6px;' },
             h('div', { class: 'modal-text small', style: 'margin-bottom: 4px;' },
               currentAllowed
-                ? `Add or switch friend:`
-                : 'Public link: anyone with the link can view without signing in.'
+                ? 'Tap a name to add or take off that person (any number of people):'
+                : 'Public link: anyone with the link can view without signing in. Tap names to make it private to those people:'
             ),
             h('div', { class: 'row', style: 'align-items: center; gap: 6px; flex-wrap: wrap;' },
-              ...serverFriends.map(fr => {
-                const isSelected = allowedList.some(e => e.toLowerCase() === fr.toLowerCase());
+              // vB13: a name is added to the people who have access or taken off (it replaced everyone before).
+              ...[...new Set([...serverFriends, ...allowedList].map(e => e.toLowerCase()))].map(fr => {
+                const isSelected = allowedList.some(e => e.toLowerCase() === fr);
                 return h('button', {
                   class: 'chip sm' + (isSelected ? ' on' : ''),
                   type: 'button',
                   onclick: async () => {
+                    const next = isSelected ? allowedList.filter(e => e.toLowerCase() !== fr) : [...allowedList, fr];
+                    if (!next.length) {
+                      if (!await confirmBox('Remove access', `Remove access for ${fr}? This will stop sharing this notebook.`, 'Remove access', true)) return;
+                      await stopLiveShare(docId);
+                      toast(`Removed ${fr}. Notebook is no longer shared.`);
+                      drawLive();
+                      return;
+                    }
                     const docObj = await db.get('docs', docId);
                     const parentFolder = docObj?.folderId ? await db.get('folders', docObj.folderId) : null;
                     const extra = {
@@ -2892,11 +2959,11 @@ export async function shareNotebook(docId) {
                       folderId: docObj?.folderId || '',
                       folderName: parentFolder ? parentFolder.name : ''
                     };
-                    await setLiveSharePerm(docId, info.canWrite, fr, extra);
-                    toast('Restricted to ' + fr + ' (will appear in their Shared tab)');
+                    await setLiveSharePerm(docId, info.canWrite, next.join(', '), extra);
+                    toast(isSelected ? `Removed access for ${fr}` : `Added ${fr} (the notebook will appear in their Shared tab)`, 3000);
                     drawLive();
                   }
-                }, 'Share with ' + fr);
+                }, (isSelected ? '✓ ' : '+ ') + fr);
               }),
               h('button', {
                 class: 'chip sm' + (!currentAllowed ? ' on' : ''),
@@ -2917,9 +2984,28 @@ export async function shareNotebook(docId) {
               }, 'Anyone with link')
             )
           ),
+          (() => { // add people by typing (several at once, separated by commas)
+            const inp = h('input', { class: 'inp sm', type: 'text', inputmode: 'email', autocapitalize: 'off', spellcheck: false, placeholder: 'Add people by email (comma between them)', style: 'flex: 1;' });
+            const add = async () => {
+              const typed = emailList(inp.value);
+              if (!typed.length) { toast(inp.value.trim() ? 'That does not look like an email address' : 'Please type an email address'); inp.focus(); return; }
+              const next = [...new Set([...allowedList.map(e => e.toLowerCase()), ...typed])];
+              const docObj = await db.get('docs', docId);
+              const parentFolder = docObj?.folderId ? await db.get('folders', docObj.folderId) : null;
+              await setLiveSharePerm(docId, info.canWrite, next.join(', '), {
+                title: docObj?.title || title, cover: docObj?.cover || '',
+                folderId: docObj?.folderId || '', folderName: parentFolder ? parentFolder.name : ''
+              });
+              picker.remember(typed);
+              toast(`Added ${typed.join(', ')} (the notebook will appear in their Shared tab)`, 3000);
+              drawLive();
+            };
+            inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
+            return h('div', { class: 'row', style: 'align-items: center; gap: 6px; margin: 8px 0 4px;' }, inp, h('button', { class: 'btn sm', type: 'button', onclick: add }, 'Add'));
+          })(),
           h('div', { class: 'row', style: 'align-items: center; justify-content: space-between; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line);' },
             h('span', { class: 'bk-sub', style: 'font-size: 12px;' },
-              info.canWrite ? '✏️ Can edit: friend can write and draw live.' : '👁️ View-only: friend can only watch live writing.'
+              info.canWrite ? '✏️ Can edit: friends can write and draw live.' : '👁️ View-only: friends can only watch live writing.'
             ),
             h('button', {
               class: 'btn sm danger', type: 'button',
@@ -3021,46 +3107,45 @@ export async function shareFolder(folderId) {
   });
   picker.refreshChips(serverFriends);
 
-  let targetFriend = serverFriends[0] || '';
   const myShares = new Set((await db.getMeta('my_shares')) || []);
   const mySharedFolders = new Set((await db.getMeta('my_shared_folders')) || []);
   const isFolderShared = mySharedFolders.has(folderId) || docs.some(d => myShares.has(d.id));
+  // Who already has each notebook (one request): sharing again ADDS people (vB13; before, the folder was taken away
+  // from the friends it was shared with first).
+  const accessOf = new Map();
+  if (session && navigator.onLine && isFolderShared) {
+    try {
+      const r = await call('/shares');
+      if (r.ok) for (const x of ((await r.json()).shares || [])) accessOf.set(x.docId, x.allowedEmails || '');
+    } catch { /* not known: only the chosen people are added */ }
+  }
+  const already = [...new Set(docs.flatMap(d => emailList(accessOf.get(d.id))))];
 
-  const friendInp = h('input', {
-    class: 'inp sm',
-    type: 'email',
-    placeholder: "Friend's email (e.g. friend@gmail.com)",
-    value: targetFriend,
-    style: 'flex: 1;'
-  });
-  friendInp.oninput = () => { targetFriend = friendInp.value.trim(); };
+  const livePicker = emailPicker({ title, isFolder: true });
+  livePicker.refreshChips(serverFriends);
 
   let folderModal = null;
   const directShareBox = h('div', { style: 'margin-bottom: 20px;' },
-    h('h3', null, 'Share directly to friend\'s Inkleaf'),
-    h('p', { class: 'modal-text small' }, 'This folder will appear automatically under the "Shared" tab in your friend\'s Inkleaf:'),
-    serverFriends.length ? h('div', { class: 'row', style: 'align-items: center; gap: 6px; margin: 8px 0; flex-wrap: wrap;' },
-      h('span', { class: 'modal-text small', style: 'color: var(--muted);' }, 'Quick pick:'),
-      serverFriends.map(fr => h('button', {
-        class: 'chip sm' + (targetFriend.toLowerCase() === fr.toLowerCase() ? ' on' : ''),
-        type: 'button',
-        onclick: () => { targetFriend = fr; friendInp.value = fr; }
-      }, fr))
-    ) : null,
+    h('h3', null, "Share directly to friends' Inkleaf"),
+    h('p', { class: 'modal-text small' }, "This folder will appear automatically under the 'Shared' tab in your friends' Inkleaf. Choose one or more people:"),
+    already.length ? h('p', { class: 'bk-sub', style: 'font-size: 12px; margin: 4px 0;' }, 'Already shared with: ' + already.join(', ')) : null,
+    livePicker.el,
     h('div', { class: 'row', style: 'gap: 8px; margin-top: 8px;' },
-      friendInp,
       h('button', {
         class: 'btn sm primary', type: 'button',
         onclick: async e => {
-          const email = friendInp.value.trim();
-          if (!email) { toast('Please enter your friend\'s email address'); return; }
+          const emails = livePicker.getEmails();
+          if (!emails.length) { toast('Please choose or type at least one email address'); return; }
           if (!session) { toast('Please sign in to sync before sharing'); return; }
           if (!docs.length) { toast('No notebooks to share in this folder'); return; }
           const btn = e.currentTarget; btn.disabled = true;
-          const b = busy(`Sharing ${docs.length} notebooks with ${email}...`);
+          const who = emails.join(', ');
+          const b = busy(`Sharing ${docs.length} notebooks with ${who}...`);
           try {
+            livePicker.remember(emails);
             for (const d of docs) {
-              await startLiveShare(d.id, false, email, {
+              const allowed = [...new Set([...emailList(accessOf.get(d.id)), ...emails])].join(', ');
+              await startLiveShare(d.id, false, allowed, {
                 title: d.title,
                 cover: d.cover,
                 folderId,
@@ -3074,7 +3159,7 @@ export async function shareFolder(folderId) {
             } catch {}
             b.done();
             btn.disabled = false;
-            toast(`Folder "${title}" shared with ${email}! It will appear in their Shared tab.`);
+            toast(`Folder "${title}" shared with ${who}! It will appear in their Shared tab.`, 4000);
             if (folderModal) folderModal.close();
           } catch (err) {
             b.done();
@@ -3082,7 +3167,7 @@ export async function shareFolder(folderId) {
             toast('Could not share folder: ' + err.message);
           }
         }
-      }, 'Share folder with friend')
+      }, 'Share folder')
     ),
     isFolderShared ? h('div', { class: 'row', style: 'margin-top: 10px; justify-content: flex-end;' },
       h('button', {
