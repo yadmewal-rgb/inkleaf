@@ -1,9 +1,21 @@
 # Handoff
 
 **Written:** 2026-12-05, by Claude Code. **State:** vB12 LIVE (c7807c7). **vB13 committed locally, NOT pushed** (46d4ebd corners,
-751854c sharing). Quick check 78/78; the full check (tests/check.cmd, owner's Chrome) has not run yet, and the new Share
+751854c sharing, dfe40ab friend opens from saved copy). Quick check 78/78; the full check (tests/check.cmd, owner's Chrome) has not run yet, and the new Share
 window has not been looked at in a browser. Next: ask the owner, run the full check, look at the Share window, push only
 when the owner says so, then after-publish.
+
+## vB13 friend opens a shared notebook from the saved copy (2026-12-05, local, dfe40ab)
+- Owner: "when my friend open shared notebook then i think it everytime load it fresh and shows connecting to live
+  notebook"; Claude proposed opening from the saved copy + fetching only changes; owner: "yes".
+- sync.js: liveLocal / dropLiveCopy / fetchLiveDoc(shareId, {onProgress, onFirst}) with meta live_<shareId> = {docId,
+  canWrite, d, p:{pageId: s}}; changed records emit remote-record {guest:true} (hwsearch ignores guest); a removed page
+  is marked deleted; errors carry .gone (forbidden / invalid-share) and .missing (doc-missing). Guest socket reconnects
+  (2 s .. 30 s) and emits live-guest {state, again}.
+- app.js openLiveRoute: saved copy -> editor at once + refresh in background; first open -> progress screen until 3
+  pages, then the editor; .live-pill status line (css/app.css). Old guests (no meta yet) get the first-open path once.
+- Checks (devices part, browser only, NOT run yet): reopen fetches 0 pages, 1 changed page = 1 fetch, offline shows the
+  saved copy, sharing stopped -> "Sharing ended" + copy removed.
 
 ## vB13 sharing (2026-12-05, local, 751854c)
 - Owner: "when i share notebook, then i can only send it to one person at a time by tapping on email address": emailPicker
