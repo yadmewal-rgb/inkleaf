@@ -2868,8 +2868,8 @@ export async function shareNotebook(docId) {
             permChips,
             h('p', { class: 'bk-sub', style: 'font-size: 12px; margin-top: 4px;' },
               initialCanWrite
-                ? 'Can edit: friend can write and draw on this notebook together.'
-                : 'View-only: friend can watch your live writing without leaving marks.'
+                ? 'Can edit: friends can write and draw on this notebook together.'
+                : 'View-only: friends can watch your live writing without leaving marks.'
             )
           ),
           h('div', { class: 'row', style: 'gap: 8px; margin-top: 14px;' },

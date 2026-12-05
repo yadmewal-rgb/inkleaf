@@ -124,7 +124,7 @@ const signInBtn = (label, cls = 'btn primary') => h('button', {
 }, label);
 
 async function openLiveRoute(shareId) {
-  let ed = null, closed = false, updating = false, socketLive = false;
+  let ed = null, closed = false, updating = false, socketLive = false, lastFailed = false;
   const pill = livePill();
   const offs = [];
   current = {
@@ -160,8 +160,8 @@ async function openLiveRoute(shareId) {
     if (closed) return;
     const msg = e.message || '';
     if (e.gone) { // the owner stopped sharing it, or took this account off: the copy here goes too
+      await unmount(); // first: closing the notebook saves it, which would bring the copy back
       await dropLiveCopy(shareId).catch(() => {});
-      await unmount();
       if (msg.startsWith('FORBIDDEN:')) {
         root.replaceChildren(liveScreen('Access removed', msg.slice('FORBIDDEN:'.length),
           signInBtn('Sign in with another account', 'btn sm'),
@@ -189,13 +189,14 @@ async function openLiveRoute(shareId) {
     updating = true;
     pill.show('Updating...', 'busy');
     fetchLiveDoc(shareId, { onProgress: (n, t) => { if (t > 3 && !closed) pill.show(pageMsg(n, t), 'busy'); } })
-      .then(r => { updating = false; if (r.own) { location.replace('#/d/' + r.doc.id); return; } settled(r); })
-      .catch(e => { updating = false; failed(e, true); });
+      .then(r => { updating = false; lastFailed = false; if (r.own) { location.replace('#/d/' + r.doc.id); return; } settled(r); })
+      .catch(e => { updating = false; lastFailed = true; failed(e, true); });
   }
   offs.push(bus.on('live-guest', m => {
     if (closed || !ed) return;
     socketLive = m.state === 'live';
-    if (m.state === 'live' && m.again) refresh(); // it had dropped: fetch what was missed meanwhile
+    if (m.state === 'live' && (m.again || lastFailed)) refresh(); // it had dropped, or the last look failed: fetch what was missed
+    else if (lastFailed) return; // keep saying the copy may be old
     else if (!updating) settled();
   }));
   const onOnline = () => { if (ed) refresh(); };
@@ -223,7 +224,7 @@ async function openLiveRoute(shareId) {
       if (r.own) { location.replace('#/d/' + r.doc.id); res(); return; } // the person's own notebook: open it as theirs
       settled(r);
       res();
-    }).catch(async e => { updating = false; await failed(e, !!ed); res(); });
+    }).catch(async e => { updating = false; lastFailed = true; await failed(e, !!ed); res(); });
   });
 }
 
