@@ -1,8 +1,26 @@
 # Handoff
 
-**Written:** 2026-12-05, by Claude Code. **State:** vB12 LIVE (c7807c7). **vB13 committed locally, NOT pushed:** more
-accurate corner finding (js/edges.js). Quick check 75/75; the full check (tests/check.cmd, owner's Chrome) has not run
-yet. Next: ask the owner, run the full check, push only when the owner says so, then after-publish.
+**Written:** 2026-12-05, by Claude Code. **State:** vB12 LIVE (c7807c7). **vB13 committed locally, NOT pushed** (46d4ebd corners,
+751854c sharing). Quick check 78/78; the full check (tests/check.cmd, owner's Chrome) has not run yet, and the new Share
+window has not been looked at in a browser. Next: ask the owner, run the full check, look at the Share window, push only
+when the owner says so, then after-publish.
+
+## vB13 sharing (2026-12-05, local, 751854c)
+- Owner: "when i share notebook, then i can only send it to one person at a time by tapping on email address": emailPicker
+  in sync.js now keeps a list (tap = add/take off, typed emails with commas, Add button); after sharing, a name chip adds
+  or removes that person (was: replaced everyone), plus an "Add people by email" box. Folder share adds people to each
+  notebook's list (GET /shares once) instead of replacing it. The server always took a comma list.
+- Owner: "even notebook is not opens in app to whome it is being shared even after 1 hour". Found: on the Drive route
+  startLiveShare pushed the notebook BEFORE the share existed (isSharedDoc false -> Drive only), so Cloudflare never got
+  it; friends read only Cloudflare (/live) -> "still syncing" for good; files on the Drive route went to Drive only.
+  Fix: sendSharedToCf(docId) puts pages, notebook and files (< BIG) on Cloudflare after sharing, after a permission
+  change, and in every Drive-route fullPass for shared notebooks (heals ones shared before). NOT confirmed which route
+  the owner's device was on, nor what the friend saw: ask.
+- Owner: "in settings show other members name to me only": usage report now carries the e-mail; /usage/summary names=1
+  only for the owner -> labels are e-mails; others still see "Other user". Names appear once each member has used the
+  new server (their usage report brings the e-mail).
+- Checks added: two people on one notebook + taking one off (server), names to owner only (server), shared while on
+  Drive reaches Cloudflare whole + two people (devices part, browser only: not run yet).
 
 ## vB13 (2026-12-05, local): corners found more accurately
 - Owner: "can you improve edge seletion more acuratelly ?" (Android: Inkleaf not in the share menu yet = the installed
