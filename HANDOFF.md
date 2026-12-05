@@ -1,10 +1,11 @@
 # Handoff
 
-**Written:** 2026-12-05, by Claude Code. **State:** vB12 LIVE (c7807c7). **vB13 committed locally, NOT pushed** (46d4ebd corners,
+**Written:** 2026-12-05, by Claude Code. **State:** **vB13 LIVE** (5a200a8, pushed on the owner's "push"; after-publish ALL GOOD). vB13 = (46d4ebd corners,
 751854c sharing, dfe40ab friend opens from saved copy). FULL CHECK 271/271 "ready to publish" (owner said yes; 2 fails in the first run fixed: offline pill overwritten by
 "Live", sharing-ended copy saved back by the editor closing). Then only wording changed (quick 78/78). Pictures of the
-Share window and friend view taken in a hidden Chrome with made-up friends, shown to the owner. Next: push only when the
-owner says "push", then tests/after-publish.cmd.
+Share window and friend view taken in a hidden Chrome with made-up friends, shown to the owner. Next: the owner and a friend try it for real
+(share with several people; the friend opens the notebook twice: second time at once). Member e-mails show in the
+owner's Settings once each member has opened vB13.
 
 ## vB13 friend opens a shared notebook from the saved copy (2026-12-05, local, dfe40ab)
 - Owner: "when my friend open shared notebook then i think it everytime load it fresh and shows connecting to live
