@@ -22,6 +22,10 @@ import {
 
 
 let activeEd = null; // with two notebooks side by side, the one last touched gets the keyboard
+// vB18: a pasted photo as it came, kept only in memory until Inkleaf closes (never saved or synced), so "Photo size"
+// can still go back up to it in this session. Asset id of the saved (smaller) photo -> the original file.
+const photoOriginals = new Map();
+const fmtBytes = n => n >= 1048576 ? (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 
 export async function mountEditor(root, docId, opts = {}) {
   const [doc, saved, clip] = await Promise.all([db.get('docs', docId), db.getMeta('prefs'), db.getMeta('clip')]);
@@ -36,6 +40,26 @@ export async function mountEditor(root, docId, opts = {}) {
     doc.pages = [pg.id];
     await db.put('pages', pg);
     await db.put('docs', doc);
+  }
+  // vB18: photos in sticky notes were taken away (owner chose so). A note that still has some becomes the note plus
+  // ordinary pictures where the photos were drawn, so nothing is lost and they can be moved, resized or deleted. The
+  // pictures' ids, order and times come from the note itself, so two devices doing this make the very same items.
+  if (!opts.readOnly && !opts.liveShare) {
+    const fixed = [];
+    for (const pg of pages) {
+      if (!pg.items.some(it => it.t === 'nt' && it.ph && it.ph.length)) continue;
+      const out = [];
+      for (const it of pg.items) {
+        if (it.t !== 'nt' || !it.ph || !it.ph.length) { out.push(it); continue; }
+        const spots = R.notePhotos(it), note = { ...it, m: (it.m || 0) + 1 };
+        delete note.ph;
+        out.push(note, ...spots.map((p, i) => ({ id: it.id + '-ph' + i, t: 'im', a: p.a, x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.w), h: Math.round(p.h), z: (it.z || 0) + (i + 1) / 1000, m: (it.m || 0) + 1 })));
+      }
+      pg.items = out;
+      pg.modified = Date.now();
+      fixed.push(pg);
+    }
+    if (fixed.length) await db.putMany('pages', fixed);
   }
   let thumbId = pages[0]?.id, thumbMod = pages[0]?.modified; // the first page as the notebook's picture shows it
   let startAt = 0;
@@ -1310,7 +1334,7 @@ export async function mountEditor(root, docId, opts = {}) {
     else if (kind === 'a') {
       for (const pv of pvs) {
         const pg = pv.page;
-        if (pv.rs && ((pg.pdf && pg.pdf.a === rec.id) || pg.items.some(it => (it.t === 'im' && it.a === rec.id) || (it.t === 'nt' && it.ph && it.ph.some(q => q.a === rec.id))))) renderPv(pv, true);
+        if (pv.rs && ((pg.pdf && pg.pdf.a === rec.id) || pg.items.some(it => it.t === 'im' && it.a === rec.id))) renderPv(pv, true);
       }
     }
   }
@@ -2625,7 +2649,8 @@ export async function mountEditor(root, docId, opts = {}) {
     if (!pv || !pv.page) pv = currentPv();
     if (!pv || !pv.page) return;
     const pg = pv.page;
-    const asset = await imageAsset(blobOrFile, 3200);
+    const asset = await pastePhoto(blobOrFile);
+    if (!asset) return null; // the photo-size window was closed
     const src = asset;
     const f = Math.min(1, (pg.w * 0.85) / src.w, (pg.h * 0.75) / src.h);
     const iw = Math.max(20, Math.round(src.w * f));
@@ -3275,6 +3300,7 @@ export async function mountEditor(root, docId, opts = {}) {
     }));
     if (one && one.t === 'im') {
       kids.push(h('button', { class: 'ic', type: 'button', title: 'Crop', html: I.crop, onclick: () => cropDialog(one) }));
+      if (!readOnly) kids.push(h('button', { class: 'ic', type: 'button', title: 'Photo size', html: I.image, onclick: () => resizePhoto(one) }));
     }
     if (selHwText) {
       kids.push(h('button', {
@@ -3362,8 +3388,7 @@ export async function mountEditor(root, docId, opts = {}) {
       if (b.kind === 'nt') {
         ta.style.padding = R.NOTE_PAD * scale + 'px';
         ta.style.height = 'auto';
-        ta.style.height = Math.max(ta.scrollHeight, (b.strip ? 0 : b.w * 0.7) * scale) + 'px';
-        if (b.strip) Object.assign(b.strip.style, { left: sx + 'px', top: sy + parseFloat(ta.style.height) + 'px', width: b.w * scale + 'px', padding: `0 ${R.NOTE_PAD * scale}px ${R.NOTE_PAD * scale}px` });
+        ta.style.height = Math.max(ta.scrollHeight, b.w * 0.7 * scale) + 'px';
       } else {
         ta.style.padding = `${3 * scale}px ${4 * scale}px`;
         ta.style.height = b.h * scale + 'px';
@@ -4102,7 +4127,6 @@ export async function mountEditor(root, docId, opts = {}) {
     ta.value = val;
     boxEd = { pv, item, kind, r, c, ta, x, y, w, h: hh, fs };
     overlay.append(ta);
-    if (kind === 'nt' && !readOnly) notePhotoStart(boxEd);
     if (kind === 'nt') { paintInk(pv); }
     positionOverlays();
     ta.addEventListener('input', () => positionOverlays());
@@ -4118,94 +4142,6 @@ export async function mountEditor(root, docId, opts = {}) {
     ta.focus();
   }
 
-  // vB16 (owner: "add option to paste photos in sticky note ... it is useful where no space to add any details"):
-  // while a note is being typed in, its photos show under the text with a remove button each, plus "Add photo" and
-  // "Paste photo"; pasting a picture into the note's text adds it too. Saved with the note when it closes (b.ph).
-  function notePhotoStart(b) {
-    b.ph = (b.item.ph || []).slice();
-    const strip = h('div', { class: 'note-photos' });
-    strip.style.background = b.item.c || '#ffe066';
-    const list = h('div', { class: 'np-list' });
-    const pick = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => { addNotePhotos(b, [...pick.files]); pick.value = ''; } });
-    // vB17 (owner: hold-and-Paste in a sticky note did not take a photo): a phone or iPad offers no Paste for a
-    // photo in a text box (it takes text only), so "Paste photo" is a small editable spot that takes pictures:
-    // a tap reads the copied photo, a hold gives the phone's own Paste. Nothing can be typed into it.
-    const zone = h('div', { class: 'np-paste', contenteditable: 'true', inputmode: 'none', role: 'button', 'data-label': 'Paste photo', 'aria-label': 'Paste photo' });
-    zone.spellcheck = false;
-    const photosIn = cd => {
-      if (!cd) return [];
-      let files = [...(cd.files || [])].filter(x => x.type && x.type.startsWith('image/'));
-      if (!files.length) files = [...(cd.items || [])].filter(x => x.kind !== 'string' && x.type && x.type.startsWith('image/')).map(x => x.getAsFile()).filter(Boolean);
-      return files;
-    };
-    const leftovers = async () => { // a browser that pasted the picture into the spot instead of handing it over
-      const srcs = [...zone.querySelectorAll('img')].map(i => i.src).filter(s => /^(blob:|data:image\/)/.test(s));
-      zone.replaceChildren();
-      const files = [];
-      for (const s of srcs) {
-        try { const bl = await (await fetch(s)).blob(); if (bl.type.startsWith('image/')) files.push(new File([bl], 'Pasted photo', { type: bl.type })); } catch { /* not readable */ }
-      }
-      if (files.length) addNotePhotos(b, files); else toast('No photo copied. Copy a photo first, then paste it here.', 2600);
-    };
-    zone.addEventListener('paste', e => {
-      const files = photosIn(e.clipboardData);
-      if (files.length) { e.preventDefault(); zone.replaceChildren(); addNotePhotos(b, files); return; }
-      setTimeout(leftovers, 60);
-    });
-    zone.addEventListener('beforeinput', e => { if (!/^insertFrom(Paste|Drop)/.test(e.inputType)) e.preventDefault(); });
-    zone.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); commitBox(); } });
-    zone.addEventListener('blur', () => { if (zone.firstChild) zone.replaceChildren(); });
-    zone.addEventListener('click', async () => {
-      if (!(navigator.clipboard && navigator.clipboard.read)) { toast('Hold on Paste photo, then choose Paste.', 2600); return; }
-      try {
-        const out = [];
-        for (const ci of await navigator.clipboard.read()) {
-          const t = ci.types.find(x => x.startsWith('image/'));
-          if (t) out.push(new File([await ci.getType(t)], 'Pasted photo', { type: t }));
-        }
-        if (out.length) addNotePhotos(b, out); else toast('No photo copied. Copy a photo first, then tap Paste photo.', 2600);
-      } catch { toast('Hold on Paste photo, then choose Paste.', 2600); }
-    });
-    b.pasteZone = zone;
-    const bar = h('div', { class: 'np-bar' },
-      h('button', { class: 'btn sm', type: 'button', onclick: () => pick.click() }, 'Add photo'), zone, pick);
-    strip.append(list, bar);
-    b.strip = strip;
-    b.fillPhotos = () => {
-      list.replaceChildren(...b.ph.map((q, i) => {
-        const im = h('img', { alt: 'Photo in the note' });
-        R.loadImage(q.a).then(x => { if (x) im.src = x.src; });
-        return h('div', { class: 'np' }, im,
-          h('button', { class: 'np-x', type: 'button', title: 'Take this photo out of the note', html: I.close, onclick: () => { b.ph.splice(i, 1); b.fillPhotos(); positionOverlays(); } }));
-      }));
-    };
-    b.fillPhotos();
-    b.ta.addEventListener('paste', e => {
-      const files = photosIn(e.clipboardData);
-      if (!files.length) return; // plain text pastes as text
-      e.preventDefault();
-      addNotePhotos(b, files);
-    });
-    overlay.append(strip);
-  }
-  async function addNotePhotos(b, files) {
-    for (const file of files) {
-      try {
-        const a = await imageAsset(file, 1600);
-        b.ph.push({ a: a.id, r: Math.round((a.h / Math.max(1, a.w)) * 1e4) / 1e4 });
-        await R.loadImage(a.id);
-      } catch (err) { toast('Could not add that photo: ' + err.message, 2600); }
-    }
-    if (boxEd === b) { b.fillPhotos(); positionOverlays(); return; }
-    // the note was closed meanwhile: the photos go into it now
-    const pg = b.pv.page, cur = pg.items.find(it => it.id === b.item.id) || pg.items.find(it => it.t === 'nt' && it.m >= b.item.m && it.x === b.item.x && it.y === b.item.y);
-    if (!cur) return;
-    const nu = { ...cur, ph: [...(cur.ph || []), ...b.ph.filter(q => !(cur.ph || []).some(o => o.a === q.a))] };
-    removeItems(pg, [cur]); addItems(pg, [nu]);
-    pushUndo({ pageId: pg.id, remove: [cur], add: [nu] });
-    paintInk(b.pv); dirty(pg);
-  }
-
   // Returns the item as it is after the change.
   function commitBox() {
     const b = boxEd;
@@ -4216,11 +4152,7 @@ export async function mountEditor(root, docId, opts = {}) {
     const pg = b.pv.page, old = b.item;
     if (!pg.items.includes(old)) { paintInk(b.pv); return null; } // removed meanwhile (undo, another device)
     let nu = null;
-    if (b.strip) b.strip.remove();
-    if (b.kind === 'nt') {
-      const ph = b.ph || old.ph || [], phChanged = JSON.stringify(ph) !== JSON.stringify(old.ph || []);
-      if (v !== (old.s || '') || phChanged) { nu = { ...old, s: v }; if (ph.length) nu.ph = ph; else delete nu.ph; }
-    }
+    if (b.kind === 'nt' && v !== (old.s || '')) nu = { ...old, s: v };
     if (b.kind === 'tb') {
       const cur = (old.cells && old.cells[b.r] && old.cells[b.r][b.c]) || '';
       if (v !== cur) {
@@ -4645,7 +4577,8 @@ export async function mountEditor(root, docId, opts = {}) {
     fileInp.value = '';
     if (!file) return;
     try {
-      const asset = await imageAsset(file, 3200), src = asset; // src.w, src.h: the stored picture's size
+      const asset = await pastePhoto(file), src = asset; // src.w, src.h: the size it is laid out by
+      if (!asset) { pendingInsertPos = null; return; }
       const pv = (pendingInsertPos && pendingInsertPos.pv) || currentPv(), pg = pv.page;
       const f = Math.min(1, pg.w * 0.9 / src.w, pg.h * 0.8 / src.h);
       const iw = src.w * f, ih = src.h * f;
@@ -4920,6 +4853,146 @@ export async function mountEditor(root, docId, opts = {}) {
       toast('That file could not be used as a template.');
       return false;
     }
+  }
+
+  // --- photo size (vB18, owner: "show original size in KB or MB ... a slider so that we can change the resolution of
+  // photo in real time and see ... how the photo look like and also show the new size"). Every pasted or inserted photo
+  // goes through this window; "Photo size" on a selected picture opens it again. Resolves to the chosen version
+  // { blob, mime, w, h, ow, oh, same } (same = the source kept as it is) or null when closed.
+  async function photoSizer(file, { title = 'Photo size', now = 0, note = '' } = {}) {
+    let src;
+    try { src = await loadBitmap(file); } catch { toast('That photo could not be read.'); return null; }
+    const big = Math.max(src.w, src.h);
+    if (!big) { toast('That photo could not be read.'); return null; }
+    const keepable = file.type === 'image/jpeg' || file.type === 'image/png';
+    const mime = file.type === 'image/png' && seeThrough(src) ? 'image/png' : 'image/jpeg'; // a see-through PNG stays PNG
+    const low = Math.min(big, 320);
+    let side = Math.min(big, 1600); // the usual choice: sharp on an iPad page, a fraction of the original
+    let cur = null, job = 0, url = '', busyP = Promise.resolve();
+
+    const pic = h('img', { class: 'ps-img', alt: 'How the photo will look' });
+    const view = h('div', { class: 'ps-view', title: 'Tap to see it close up' }, pic);
+    view.addEventListener('click', () => { view.classList.toggle('close'); if (view.classList.contains('close')) { view.scrollLeft = (view.scrollWidth - view.clientWidth) / 2; view.scrollTop = (view.scrollHeight - view.clientHeight) / 2; } });
+    const newLine = h('div', { class: 'ps-new' }, '…');
+    const slider = h('input', { class: 'ps-slider', type: 'range', min: low, max: big, step: 1, value: side, 'aria-label': 'Resolution' });
+    const pxLbl = h('span', { class: 'ps-px' });
+    const chips = h('div', { class: 'chips sm ps-chips' });
+    const steps = [[800, 'Small'], [1600, 'Medium'], [2400, 'Large']].filter(([v]) => v < big).concat([[big, 'Original']]);
+    const drawChips = () => chips.replaceChildren(...steps.map(([v, l]) => h('button', { class: 'chip' + (side === v ? ' on' : ''), type: 'button', onclick: () => set(v) }, l)));
+    const dims = s => { const k = s / big; return [Math.max(1, Math.round(src.w * k)), Math.max(1, Math.round(src.h * k))]; };
+
+    function show() {
+      if (url) URL.revokeObjectURL(url);
+      url = URL.createObjectURL(cur.blob);
+      pic.src = url;
+      const d = cur.blob.size - file.size, pct = Math.round(100 * (1 - cur.blob.size / file.size));
+      newLine.replaceChildren(h('b', null, 'New: ' + fmtBytes(cur.blob.size)), ` · ${cur.w} × ${cur.h}`,
+        cur.same ? ' · same as the original' : d < 0 ? h('span', { class: 'ps-good' }, ` · ${pct}% smaller`) : h('span', { class: 'ps-bad' }, ' · not smaller: keep the original'));
+    }
+    async function encode() {
+      const my = ++job;
+      const [w, hh] = dims(side);
+      if (side >= big && keepable) { cur = { blob: file, mime: file.type, w, h: hh, same: true, side }; show(); return; }
+      const c = document.createElement('canvas');
+      c.width = w; c.height = hh;
+      const g = c.getContext('2d');
+      if (mime === 'image/jpeg') { g.fillStyle = '#fff'; g.fillRect(0, 0, w, hh); } // a JPEG has no see-through parts
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(src.img, 0, 0, w, hh);
+      const blob = await new Promise(r => c.toBlob(r, mime, 0.85));
+      c.width = c.height = 0;
+      if (my !== job) return; // the slider moved on meanwhile
+      if (!blob) { newLine.textContent = 'This size is too big for this device. Choose a smaller one.'; return; }
+      cur = { blob, mime, w, h: hh, same: false, side };
+      show();
+    }
+    let t = 0;
+    function set(v, wait = 0) {
+      side = clamp(Math.round(v), low, big);
+      slider.value = side;
+      const [w, hh] = dims(side);
+      pxLbl.textContent = `${w} × ${hh} px`;
+      drawChips();
+      clearTimeout(t);
+      t = setTimeout(() => { busyP = encode(); }, wait);
+    }
+    slider.addEventListener('input', () => set(+slider.value, 90));
+    set(side);
+
+    return new Promise(res => {
+      let done = false;
+      const finish = async v => {
+        if (done) return;
+        done = true;
+        if (v === 'pick') { clearTimeout(t); await busyP; if (!cur || cur.side !== side) await encode(); } // what the slider shows now
+        if (url) setTimeout(() => URL.revokeObjectURL(url), 1000);
+        res(v === 'pick' && cur && cur.side === side ? { ...cur, ow: src.w, oh: src.h } : null);
+      };
+      modal({
+        title,
+        wide: true,
+        body: h('div', { class: 'ps' },
+          view,
+          h('div', { class: 'ps-info' },
+            h('div', null, h('b', null, 'Original: ' + fmtBytes(file.size)), ` · ${src.w} × ${src.h}`),
+            now ? h('div', { class: 'ps-now' }, 'In the notebook now: ' + fmtBytes(now)) : null,
+            newLine),
+          h('div', { class: 'ps-row' }, h('span', { class: 'ps-lbl' }, 'Resolution'), slider, pxLbl),
+          chips,
+          h('p', { class: 'modal-text small' }, note || 'Tap the photo to see it close up. The original is kept until Inkleaf closes, so you can change the size again until then.')),
+        onClose: () => finish(null),
+        actions: [
+          { label: 'Cancel' },
+          { label: 'Save', primary: true, onClick: async () => { await finish('pick'); } }
+        ]
+      });
+    });
+  }
+
+  // A PNG with see-through parts (checked on a small copy).
+  function seeThrough(src) {
+    const k = Math.min(1, 256 / Math.max(src.w, src.h)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(src.w * k)); c.height = Math.max(1, Math.round(src.h * k));
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(src.img, 0, 0, c.width, c.height);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    c.width = c.height = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] < 250) return true;
+    return false;
+  }
+
+  // A pasted or inserted photo: its size is chosen, the chosen version is stored, the original stays in memory for
+  // this session. Returns the asset with the size it is laid out by (the original's, up to 3200), or null.
+  async function pastePhoto(file) {
+    const pick = await photoSizer(file);
+    if (!pick) return null;
+    const asset = { id: uid(), mime: pick.mime, name: file.name || 'Pasted photo', data: await pick.blob.arrayBuffer(), modified: Date.now() };
+    await db.put('assets', asset);
+    photoOriginals.set(asset.id, file);
+    const k = Math.min(1, 3200 / Math.max(pick.ow, pick.oh));
+    return { ...asset, w: Math.round(pick.ow * k), h: Math.round(pick.oh * k) };
+  }
+
+  // "Photo size" on a selected picture: from the original while this session lasts, afterwards from the stored
+  // photo (which can then only get smaller). The picture keeps its place, size, crop and turn on the page.
+  async function resizePhoto(it) {
+    const a = await db.get('assets', it.a);
+    if (!a || !a.data) { toast('That picture has not finished downloading yet.'); return; }
+    let file = photoOriginals.get(it.a);
+    const fromOriginal = !!file;
+    if (!file) file = new File([a.data], a.name || 'Photo', { type: a.mime || 'image/jpeg' });
+    const pick = await photoSizer(file, {
+      now: a.data.byteLength,
+      note: fromOriginal ? '' : 'The original of this photo was not kept after Inkleaf closed, so it can only be made smaller now. Tap the photo to see it close up.'
+    });
+    if (!pick || (pick.same && !fromOriginal)) return; // closed, or nothing changed
+    const asset = { id: uid(), mime: pick.mime, name: a.name || 'Photo', data: await pick.blob.arrayBuffer(), modified: Date.now() };
+    await db.put('assets', asset);
+    photoOriginals.set(asset.id, file);
+    await R.loadImage(asset.id);
+    if (!sel || sel.items.length !== 1 || sel.items[0] !== it) { toast('The picture was changed meanwhile, so its size was not changed.'); return; }
+    replaceSel([it], [{ ...it, a: asset.id, m: Date.now() }]);
+    toast(`Photo is now ${fmtBytes(asset.data.byteLength)} (was ${fmtBytes(a.data.byteLength)})`, 2600);
   }
 
   // Store a picture file (made smaller if it is huge). Returns the asset with its pixel size.
@@ -7981,7 +8054,7 @@ export async function mountEditor(root, docId, opts = {}) {
     for (const pv of pvs) {
       if (!pv.rs) continue;
       if (pv.page.bg && pv.page.bg.a === id) renderPv(pv, true);
-      else if (pv.page.items.some(it => (it.t === 'im' && it.a === id) || (it.t === 'nt' && it.ph && it.ph.some(q => q.a === id)))) queueInk(pv);
+      else if (pv.page.items.some(it => it.t === 'im' && it.a === id)) queueInk(pv);
     }
   });
 

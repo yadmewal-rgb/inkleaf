@@ -569,9 +569,9 @@ function drawText(ctx, it, ox = it.x, oy = it.y) {
 }
 
 // ---------- sticky notes ----------
-// {t: 'nt', x, y, w, s (typed text), fs, c (note colour), fo: 1 when folded away, ph: [{a (asset id), r (height / width)}]}
-// vB16 (owner: "add option to paste photos in sticky note ... useful where no space to add any details"): photos sit
-// under the text, as wide as the note, and the note grows to fit them.
+// {t: 'nt', x, y, w, s (typed text), fs, c (note colour), fo: 1 when folded away}
+// Photos in sticky notes (vB16-vB17, ph: [{a, r}]) were taken away again in vB18 (owner chose so): a note that still has
+// some is turned into the note plus ordinary pictures when its notebook is opened (editor), so they are no longer drawn.
 export const NOTE_PAD = 9, NOTE_FOLD = 22;
 const noteTx = new WeakMap();
 export function noteText(it) {
@@ -581,7 +581,7 @@ export function noteText(it) {
 }
 export const NOTE_GAP = 6;
 const notePhotoW = it => Math.max(10, it.w - 2 * NOTE_PAD);
-// Where each photo sits in the note: [{a, x, y, w, h}] in page units.
+// Where each photo of an old (vB16-vB17) note was drawn: [{a, x, y, w, h}] in page units.
 export function notePhotos(it) {
   if (!it.ph || !it.ph.length) return [];
   const w = notePhotoW(it), out = [];
@@ -589,11 +589,7 @@ export function notePhotos(it) {
   for (const q of it.ph) { const h = Math.max(8, w * (q.r || 0.75)); out.push({ a: q.a, x: it.x + NOTE_PAD, y, w, h }); y += h + NOTE_GAP; }
   return out;
 }
-export const noteH = it => {
-  if (!it.ph || !it.ph.length) return Math.max(it.w * 0.7, textHeight(noteText(it)) + 2 * NOTE_PAD);
-  const ps = notePhotos(it), last = ps[ps.length - 1];
-  return Math.max(it.w * 0.7, last.y + last.h + NOTE_PAD - it.y);
-};
+export const noteH = it => Math.max(it.w * 0.7, textHeight(noteText(it)) + 2 * NOTE_PAD);
 
 function drawNote(ctx, it) {
   const k = Math.abs(ctx.getTransform().a) || 1;
@@ -617,11 +613,6 @@ function drawNote(ctx, it) {
     ctx.fillRect(it.x, it.y, it.w, hh);
     ctx.shadowColor = 'transparent';
     drawText(ctx, noteText(it), it.x + NOTE_PAD, it.y + NOTE_PAD);
-    for (const p of notePhotos(it)) {
-      const img = getImage(p.a);
-      if (img) { ctx.imageSmoothingQuality = 'high'; ctx.drawImage(img, p.x, p.y, p.w, p.h); }
-      else { ctx.fillStyle = 'rgba(0,0,0,.08)'; ctx.fillRect(p.x, p.y, p.w, p.h); }
-    }
   }
   ctx.restore();
 }
@@ -1011,7 +1002,7 @@ export async function renderPageTo(page, canvas, pxW) {
       if (c) { const b = pdfBox(page); ctx.drawImage(c, b.x, b.y, b.w, b.h); c.width = c.height = 0; }
     } catch (e) { /* PDF not available yet: leave the paper blank */ }
   }
-  await Promise.all(page.items.flatMap(it => it.t === 'im' ? [it.a] : it.t === 'nt' && it.ph ? it.ph.map(q => q.a) : []).map(a => loadImage(a)));
+  await Promise.all(page.items.flatMap(it => it.t === 'im' ? [it.a] : []).map(a => loadImage(a)));
   drawImages(ctx, page.items);
   if (!paperOf(page).dark) ctx.globalCompositeOperation = 'multiply';
   drawItems(ctx, page.items, null, false);

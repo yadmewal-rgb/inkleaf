@@ -735,36 +735,45 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       const one=(p,k,alive)=>P.hlShot(p,[p.items[k]],null,alive).then(c=>done.push(p.id+k+':'+(c.width>100))).catch(()=>done.push(p.id+k+':skipped'));
       await Promise.all([one(A,0),one(B,0),one(A,1),one(B,1),one(A,0,()=>false)]);return done.join(' ')`);
     ok('highlight pictures are made page by page and unwanted ones are skipped', hls === 'hA0:true hA1:true hA0:skipped hB0:true hB1:true', hls);
-    // vB16 (owner: "add option to paste photos in sticky note ... useful where no space to add any details")
-    const npDraw = await c.ev(`const R=await import('/js/render.js');${E.D}
-      const cv0=document.createElement('canvas');cv0.width=40;cv0.height=20;const g=cv0.getContext('2d');g.fillStyle='#e03131';g.fillRect(0,0,40,20);
+    // vB18 (owner: sticky notes "option a": photos in sticky notes taken away again). A note that still has photos
+    // becomes the note plus ordinary pictures where the photos were, when its notebook opens; no photo strip any more.
+    await c.ev(`${E.D}const cv0=document.createElement('canvas');cv0.width=40;cv0.height=20;const g=cv0.getContext('2d');g.fillStyle='#e03131';g.fillRect(0,0,40,20);
       const blob=await new Promise(r=>cv0.toBlob(r,'image/png'));await D.db.put('assets',{id:'nph1',mime:'image/png',name:'red.png',data:await blob.arrayBuffer(),modified:Date.now()});
-      await R.loadImage('nph1');
-      const plain={id:'n0',t:'nt',x:10,y:10,w:150,s:'Hi',fs:13,c:'#ffe066',z:1},withPh={...plain,id:'n1',ph:[{a:'nph1',r:0.5}]};
-      const cv=document.createElement('canvas');cv.width=200;cv.height=200;const x=cv.getContext('2d');R.drawItem(x,withPh);
-      const ps=R.notePhotos(withPh)[0],d=x.getImageData(Math.round(ps.x+ps.w/2),Math.round(ps.y+ps.h/2),1,1).data;
-      return {h0:R.noteH(plain),h1:R.noteH(withPh),px:[...d].slice(0,3).join(',')}`);
-    ok('a photo in a sticky note is drawn under its text and the note grows to fit', npDraw.h1 > npDraw.h0 && /^2(2\d|1\d),(4\d|[0-3]\d),(4\d|[0-3]\d)$/.test(npDraw.px), npDraw);
+      const p=(await D.db.byDoc('${spDoc}'))[0];p.items.push({id:'n1',t:'nt',x:10,y:300,w:150,s:'Hi',fs:13,c:'#ffe066',z:50,m:1000,ph:[{a:'nph1',r:0.5}]});p.modified=Date.now();await D.db.put('pages',p);`);
+    await c.ev(noPops + `location.hash='#/'`); await until(() => c.ev(edGone), 6000);
+    await c.ev(noPops + `location.hash='#/d/${spDoc}'`); await until(() => c.ev(edReady));
+    const npOut = await until(async () => { const r = await c.ev(`${E.D}const it=(await D.db.byDoc('${spDoc}'))[0].items;const n=it.find(i=>i.id==='n1'),p=it.find(i=>i.id==='n1-ph0');return n&&!n.ph&&p?{a:p.a,t:p.t,x:p.x,w:p.w,h:p.h,nm:n.m}:null`); return r; }, 5000);
+    ok('photos already in a sticky note become ordinary pictures where they were (the note keeps its text)', npOut && npOut.t === 'im' && npOut.a === 'nph1' && npOut.x === 19 && npOut.w === 132 && npOut.h === 66 && npOut.nm === 1001, npOut);
     await c.ev(`document.querySelectorAll('.pop').forEach(p=>p.remove());[...document.querySelectorAll('button')].find(b=>/^Insert:/.test(b.title)).click();await new Promise(r=>setTimeout(r,250));
       [...document.querySelectorAll('.menu .mi')].find(b=>/Sticky note/.test(b.textContent)).click();await new Promise(r=>setTimeout(r,300));`);
-    const npUi = { strip: await c.ev(`const s=document.querySelector('.note-photos');return !!s && s.getBoundingClientRect().height>10 && /Add photo/.test(s.textContent) && !!s.querySelector('.np-paste[contenteditable=true]')`) };
-    await c.ev(`const cv0=document.createElement('canvas');cv0.width=60;cv0.height=30;const g=cv0.getContext('2d');g.fillStyle='#2f9e44';g.fillRect(0,0,60,30);
-      const f=new File([await new Promise(r=>cv0.toBlob(r,'image/png'))],'green.png',{type:'image/png'});const dt=new DataTransfer();dt.items.add(f);dt.items.add(new File([f],'green2.png',{type:'image/png'}));
-      const inp=document.querySelector('.note-photos input[type=file]');inp.files=dt.files;inp.dispatchEvent(new Event('change'));
-      for(let i=0;i<40&&document.querySelectorAll('.note-photos .np').length<2;i++)await new Promise(r=>setTimeout(r,100));`);
-    npUi.thumbs = await c.ev(`return document.querySelectorAll('.note-photos .np').length`);
-    // vB17 (owner: hold-and-Paste in a sticky note did not take a photo): the Paste photo spot takes a pasted picture, and no typing
-    npUi.paste = await c.ev(`const z=document.querySelector('.note-photos .np-paste');const cv0=document.createElement('canvas');cv0.width=40;cv0.height=40;cv0.getContext('2d').fillRect(0,0,40,40);
-      const dt=new DataTransfer();dt.items.add(new File([await new Promise(r=>cv0.toBlob(r,'image/png'))],'p.png',{type:'image/png'}));
-      const pe=new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true});z.dispatchEvent(pe);
-      for(let i=0;i<40&&document.querySelectorAll('.note-photos .np').length<3;i++)await new Promise(r=>setTimeout(r,100));
-      const bi=new InputEvent('beforeinput',{inputType:'insertText',data:'x',bubbles:true,cancelable:true});z.dispatchEvent(bi);
-      return {n:document.querySelectorAll('.note-photos .np').length,took:pe.defaultPrevented,typingBlocked:bi.defaultPrevented}`);
-    await c.ev(`document.querySelectorAll('.note-photos .np-x')[1].click();await new Promise(r=>setTimeout(r,100));const t=document.querySelector('textarea.boxed');t.value='Map';t.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));`);
-    const npSaved = await until(async () => { const n = await c.ev(`${E.D}return (await D.db.byDoc('${spDoc}'))[0].items.find(i=>i.t==='nt'&&i.s==='Map')||null`); return n && n.ph && n; }, 5000);
-    npUi.saved = npSaved ? { ph: npSaved.ph.length, r: npSaved.ph[0].r, asset: !!(await c.ev(`${E.D}return !!(await D.db.get('assets','${npSaved.ph[0].a}'))`)) } : null;
-    npUi.stripGone = await c.ev(`return !document.querySelector('.note-photos')`);
-    ok('a sticky note takes photos while typed in (Add photo, several, Paste photo spot, remove one) and keeps them', npUi.strip && npUi.thumbs === 2 && npUi.paste.n === 3 && npUi.paste.took && npUi.paste.typingBlocked && npUi.saved && npUi.saved.ph === 2 && npUi.saved.r === 0.5 && npUi.saved.asset && npUi.stripGone, npUi);
+    const npUi = { strip: await c.ev(`return !!document.querySelector('.note-photos,.np-paste')`), box: await c.ev(`return !!document.querySelector('textarea.boxed')`) };
+    await c.ev(`const t=document.querySelector('textarea.boxed');t.value='Map';t.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));`);
+    npUi.saved = await until(() => c.ev(`${E.D}const n=(await D.db.byDoc('${spDoc}'))[0].items.find(i=>i.t==='nt'&&i.s==='Map');return n?{ph:!!n.ph}:null`), 5000);
+    ok('a sticky note is text only again (no photo buttons)', npUi.box && !npUi.strip && npUi.saved && !npUi.saved.ph, npUi);
+    // vB18 (owner: a pasted photo shows its original size, a slider changes its resolution with the picture and the new
+    // size shown at once; the original is kept only until Inkleaf closes; the picture can still be moved and resized)
+    const spItems = async want => (await until(async () => { const v = await c.ev(`${E.D}return (await D.db.byDoc('${spDoc}'))[0].items`); return want(v) && v; }, 6000)) || [];
+    await c.ev(`document.querySelectorAll('.pop').forEach(p=>p.remove());const cv0=document.createElement('canvas');cv0.width=2000;cv0.height=1500;const g=cv0.getContext('2d');
+      const im=g.createImageData(2000,1500);for(let i=0;i<im.data.length;i+=4){const v=(Math.random()*255)|0;im.data[i]=v;im.data[i+1]=(v*7)&255;im.data[i+2]=(v*13)&255;im.data[i+3]=255;}g.putImageData(im,0,0);
+      const f=new File([await new Promise(r=>cv0.toBlob(r,'image/jpeg',0.95))],'big.jpg',{type:'image/jpeg'});window.__bigPhoto=f;
+      const dt=new DataTransfer();dt.items.add(f);document.body.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));`);
+    const ps1 = await until(() => c.ev(`const n=document.querySelector('.ps-new');return n&&/smaller/.test(n.textContent)?{orig:document.querySelector('.ps-info').textContent,now:n.textContent,px:document.querySelector('.ps-px').textContent,img:!!document.querySelector('.ps-img').src}:null`), 8000);
+    await c.ev(`const s=document.querySelector('.ps-slider');s.value=800;s.dispatchEvent(new Event('input',{bubbles:true}));`);
+    const ps2 = await until(() => c.ev(`const n=document.querySelector('.ps-new');return n&&/800 × 600/.test(n.textContent)?{now:n.textContent,px:document.querySelector('.ps-px').textContent}:null`), 8000);
+    const nIm = (await spItems(() => true)).filter(i => i.t === 'im').length;
+    await c.ev(`[...document.querySelectorAll('dialog .modal-foot .btn')].find(b=>b.textContent==='Save').click();`);
+    const placed = await spItems(v => v.filter(i => i.t === 'im').length === nIm + 1);
+    const pim = placed.filter(i => i.t === 'im').sort((x, y) => y.m - x.m)[0];
+    const st1 = await c.ev(`${E.D}const a=await D.db.get('assets','${pim && pim.a}');const b=await createImageBitmap(new Blob([a.data],{type:a.mime}));return {kb:Math.round(a.data.byteLength/1024),w:b.width,h:b.height,orig:Math.round(window.__bigPhoto.size/1024),mime:a.mime}`);
+    ok('a pasted photo shows its original size, the slider shows the new size and the picture, and the smaller one is saved', ps1 && /Original: [\d.]+ (MB|KB) · 2000 × 1500/.test(ps1.orig) && /1600 × 1200/.test(ps1.px) && ps1.img && ps2 && /New: \d+ KB/.test(ps2.now) && st1.w === 800 && st1.h === 600 && st1.kb < st1.orig / 3 && st1.mime === 'image/jpeg' && !!pim && pim.w > 400, { ps1, ps2, st1, w: pim && pim.w });
+    // Photo size again on the selected picture: the original is still there this session; Original brings it back
+    await c.ev(`[...document.querySelectorAll('.selbar .ic')].find(b=>b.title==='Photo size').click();`);
+    const ps3 = await until(() => c.ev(`const i=document.querySelector('.ps-info');return i&&/In the notebook now/.test(i.textContent)&&/2000 × 1500/.test(i.textContent)?i.textContent:null`), 8000);
+    await c.ev(`[...document.querySelectorAll('.ps-chips .chip')].find(b=>b.textContent==='Original').click();await new Promise(r=>setTimeout(r,300));[...document.querySelectorAll('dialog .modal-foot .btn')].find(b=>b.textContent==='Save').click();`);
+    const back = pim ? await spItems(v => v.some(i => i.id === pim.id && i.a !== pim.a)) : [];
+    const bk = pim && back.find(i => i.id === pim.id);
+    const st2 = await c.ev(`${E.D}const a=await D.db.get('assets','${bk && bk.a}');return a?Math.round(a.data.byteLength/1024):0`);
+    ok('Photo size on a pasted photo goes back to the original in the same session, and the picture keeps its place and size', !!ps3 && bk && st2 === st1.orig && bk.x === pim.x && bk.w === pim.w, { ps3: !!ps3, st2, orig: st1.orig });
     // Owner, 2026-11-28: "increase zoom level in pdfs". Ctrl + wheel all the way in now goes to 20x (was 6x).
     await c.ev(`document.querySelectorAll('.pop').forEach(p=>p.remove())`);
     const zm = await c.ev(`${E.D}const pw=(await D.db.byDoc('${spDoc}'))[0].w;const vp=document.querySelector('.vp'),r=vp.getBoundingClientRect();

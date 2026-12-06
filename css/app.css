@@ -5174,33 +5174,28 @@ body.split-dragging canvas {
 .live-first .live-prog { margin: 14px auto 0; width: min(280px, 70vw); height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
 .live-first .live-prog > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
 
-/* vB16: photos in a sticky note while it is typed in (under the text box, same note colour) */
-.note-photos {
-  pointer-events: auto;
-  box-sizing: border-box;
-  outline: 2px solid var(--accent);
-  box-shadow: 0 6px 14px rgba(0, 0, 0, .2);
-  color: #26282c;
+
+/* vB18: photo size window (a pasted photo, or "Photo size" on a picture): the picture as it will be saved, the original
+   and new size, a resolution slider. A tap on the picture shows it close up (real pixels), to judge the sharpness. */
+.ps { display: flex; flex-direction: column; gap: 10px; }
+.ps-view {
+  height: min(46vh, 420px);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface) 0 50%) 0 0 / 16px 16px;
+  cursor: zoom-in;
 }
-.note-photos .np-list { display: flex; flex-direction: column; gap: 6px; }
-.note-photos .np-list:not(:empty) { margin-bottom: 8px; }
-.note-photos .np { position: relative; }
-.note-photos .np img { display: block; width: 100%; height: auto; min-height: 20px; background: rgba(0, 0, 0, .06); }
-.note-photos .np-x {
-  position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; padding: 5px;
-  border: 0; border-radius: 50%; background: rgba(0, 0, 0, .55); color: #fff; cursor: pointer;
-}
-.note-photos .np-x svg { width: 100%; height: 100%; }
-.note-photos .np-bar { display: flex; gap: 6px; flex-wrap: wrap; padding-top: 6px; }
-.note-photos .np-bar .btn { background: rgba(255, 255, 255, .7); color: #26282c; border: 1px solid rgba(0, 0, 0, .15); }
-/* vB17: "Paste photo" is an editable spot (tap = read the copied photo, hold = the phone's own Paste) */
-.note-photos .np-paste {
-  position: static; display: inline-flex; align-items: center; min-height: 30px; max-width: 100%; overflow: hidden;
-  padding: 0 12px; border-radius: 8px; border: 1px dashed rgba(0, 0, 0, .4); background: rgba(255, 255, 255, .7);
-  color: #26282c; font-size: 13px; white-space: nowrap; cursor: pointer; outline: none; caret-color: transparent;
-  -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
-}
-.note-photos .np-paste:empty::before { content: attr(data-label); pointer-events: none; }
-.note-photos .np-paste:focus { border: 1px solid var(--accent); }
-.note-photos .np-paste:focus:empty::before { content: 'Hold here, then Paste'; }
-.note-photos .np-paste img { max-height: 24px; }
+.ps-view .ps-img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+.ps-view.close { display: block; overflow: auto; cursor: zoom-out; touch-action: pan-x pan-y; }
+.ps-view.close .ps-img { max-width: none; max-height: none; }
+.ps-info { display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.ps-now { color: var(--muted); }
+.ps-good { color: #2b8a3e; font-weight: 600; }
+.ps-bad { color: #c92a2a; }
+.ps-row { display: flex; align-items: center; gap: 10px; }
+.ps-lbl { font-size: 14px; }
+.ps-slider { flex: 1; min-width: 0; accent-color: var(--accent); height: 28px; }
+.ps-px { font-size: 13px; color: var(--muted); min-width: 96px; text-align: right; font-variant-numeric: tabular-nums; }

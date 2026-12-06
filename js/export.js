@@ -254,7 +254,6 @@ async function fillPdf(L, out, pages, progress, front, onBase) {
     for (const it of ordered) {
       if (it.t === 'nt' || it.t === 'tb') {
         // Sticky notes and tables go in as pictures of themselves.
-        if (it.ph) await Promise.all(it.ph.map(q => R.loadImage(q.a))); // photos in a sticky note (vB16)
         const bm = R.itemBitmap(it, 3);
         const png = await out.embedPng(await canvasBytes(bm.canvas, 'image/png'));
         page.drawImage(png, { x: bm.x, y: H - bm.y - bm.h, width: bm.w, height: bm.h });
