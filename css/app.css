@@ -5046,6 +5046,7 @@ body.split-dragging canvas {
   color: var(--muted);
   flex-shrink: 0;
 }
+/* Classes are lp-busy/lp-live/lp-off, never plain .busy (that is the full-screen wait cover: the pill once filled the phone screen). */
 /* A friend's notebook (vB13): a small status line instead of a waiting screen ("Updating...", "Live", "Offline ...") */
 .live-pill {
   position: fixed;
@@ -5067,10 +5068,10 @@ body.split-dragging canvas {
 }
 .live-pill[hidden] { display: none; }
 .live-pill.fade { opacity: 0; }
-.live-pill.tap { cursor: pointer; }
+.live-pill.lp-tap { cursor: pointer; }
 .live-pill .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #2e9e5b; }
-.live-pill.busy .dot { background: var(--accent); animation: pulseDot 1s infinite alternate; }
-.live-pill.off .dot { background: #c9852b; }
+.live-pill.lp-busy .dot { background: var(--accent); animation: pulseDot 1s infinite alternate; }
+.live-pill.lp-off .dot { background: #c9852b; }
 .live-first { padding: 80px 20px; text-align: center; }
 .live-first .live-prog { margin: 14px auto 0; width: min(280px, 70vw); height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
 .live-first .live-prog > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }

@@ -99,7 +99,7 @@ function livePill() {
     show(msg, kind = 'busy', { fade = false, tap = null } = {}) {
       clearTimeout(fadeT);
       text.textContent = msg;
-      el.className = 'live-pill ' + kind + (tap ? ' tap' : '');
+      el.className = 'live-pill lp-' + kind + (tap ? ' lp-tap' : '');
       el.hidden = false;
       onTap = tap;
       if (fade) fadeT = setTimeout(() => { el.classList.add('fade'); fadeT = setTimeout(() => { el.hidden = true; }, 450); }, 2500);

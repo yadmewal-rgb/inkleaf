@@ -1277,6 +1277,12 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     };
     const again1 = await reopen();
     ok("a friend opening a shared notebook again: it opens from the copy on their device, no page fetched again", again1.open && again1.pages === 0 && /up to date/i.test(again1.pill), again1);
+    // vB14 (owner's phone screenshot): "Loading pages 100 of 421" filled the whole screen as a big oval, because the
+    // pill's class "busy" also matched the full-screen wait cover .busy. The pill must stay a small line in every state.
+    const pillSize = await on('b', `const p=document.querySelector('.live-pill');if(!p)return '{}';const o={cls:p.className};
+      for(const k of ['busy','live','off']){const c=p.cloneNode(true);c.className=p.className.replace(/lp-\\w+/,'lp-'+k);c.hidden=false;document.body.append(c);const r=c.getBoundingClientRect();o[k]=Math.round(r.height)+'x'+Math.round(r.width);o[k+'ok']=r.height<60&&r.width<innerWidth*0.9;c.remove();}
+      return JSON.stringify(o)`).then(JSON.parse);
+    ok('the status line of a friend\'s notebook stays a small line (busy, live, offline), never a full-screen oval', /\blp-/.test(pillSize.cls) && !/(^|\s)busy(\s|$)/.test(pillSize.cls) && pillSize.busyok && pillSize.liveok && pillSize.offok, pillSize);
     await stroke('a', 'fr2');
     await on('a', `${S_}await S.syncNow(false)`);
     await until(async () => (await pgOnCf()).includes('fr2'), 10000);
