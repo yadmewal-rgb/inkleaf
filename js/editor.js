@@ -3956,18 +3956,48 @@ export async function mountEditor(root, docId, opts = {}) {
     strip.style.background = b.item.c || '#ffe066';
     const list = h('div', { class: 'np-list' });
     const pick = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => { addNotePhotos(b, [...pick.files]); pick.value = ''; } });
-    const pasteBtn = h('button', { class: 'btn sm', type: 'button', onclick: async () => {
+    // vB17 (owner: hold-and-Paste in a sticky note did not take a photo): a phone or iPad offers no Paste for a
+    // photo in a text box (it takes text only), so "Paste photo" is a small editable spot that takes pictures:
+    // a tap reads the copied photo, a hold gives the phone's own Paste. Nothing can be typed into it.
+    const zone = h('div', { class: 'np-paste', contenteditable: 'true', inputmode: 'none', role: 'button', 'data-label': 'Paste photo', 'aria-label': 'Paste photo' });
+    zone.spellcheck = false;
+    const photosIn = cd => {
+      if (!cd) return [];
+      let files = [...(cd.files || [])].filter(x => x.type && x.type.startsWith('image/'));
+      if (!files.length) files = [...(cd.items || [])].filter(x => x.kind !== 'string' && x.type && x.type.startsWith('image/')).map(x => x.getAsFile()).filter(Boolean);
+      return files;
+    };
+    const leftovers = async () => { // a browser that pasted the picture into the spot instead of handing it over
+      const srcs = [...zone.querySelectorAll('img')].map(i => i.src).filter(s => /^(blob:|data:image\/)/.test(s));
+      zone.replaceChildren();
+      const files = [];
+      for (const s of srcs) {
+        try { const bl = await (await fetch(s)).blob(); if (bl.type.startsWith('image/')) files.push(new File([bl], 'Pasted photo', { type: bl.type })); } catch { /* not readable */ }
+      }
+      if (files.length) addNotePhotos(b, files); else toast('No photo copied. Copy a photo first, then paste it here.', 2600);
+    };
+    zone.addEventListener('paste', e => {
+      const files = photosIn(e.clipboardData);
+      if (files.length) { e.preventDefault(); zone.replaceChildren(); addNotePhotos(b, files); return; }
+      setTimeout(leftovers, 60);
+    });
+    zone.addEventListener('beforeinput', e => { if (!/^insertFrom(Paste|Drop)/.test(e.inputType)) e.preventDefault(); });
+    zone.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); commitBox(); } });
+    zone.addEventListener('blur', () => { if (zone.firstChild) zone.replaceChildren(); });
+    zone.addEventListener('click', async () => {
+      if (!(navigator.clipboard && navigator.clipboard.read)) { toast('Hold on Paste photo, then choose Paste.', 2600); return; }
       try {
         const out = [];
-        for (const ci of (navigator.clipboard && navigator.clipboard.read ? await navigator.clipboard.read() : [])) {
+        for (const ci of await navigator.clipboard.read()) {
           const t = ci.types.find(x => x.startsWith('image/'));
           if (t) out.push(new File([await ci.getType(t)], 'Pasted photo', { type: t }));
         }
         if (out.length) addNotePhotos(b, out); else toast('No photo copied. Copy a photo first, then tap Paste photo.', 2600);
-      } catch { toast('This browser did not allow reading the copied photo. Use Add photo instead.', 2800); }
-    } }, 'Paste photo');
+      } catch { toast('Hold on Paste photo, then choose Paste.', 2600); }
+    });
+    b.pasteZone = zone;
     const bar = h('div', { class: 'np-bar' },
-      h('button', { class: 'btn sm', type: 'button', onclick: () => pick.click() }, 'Add photo'), pasteBtn, pick);
+      h('button', { class: 'btn sm', type: 'button', onclick: () => pick.click() }, 'Add photo'), zone, pick);
     strip.append(list, bar);
     b.strip = strip;
     b.fillPhotos = () => {
@@ -3980,10 +4010,7 @@ export async function mountEditor(root, docId, opts = {}) {
     };
     b.fillPhotos();
     b.ta.addEventListener('paste', e => {
-      const cd = e.clipboardData;
-      if (!cd) return;
-      let files = [...(cd.files || [])].filter(x => x.type && x.type.startsWith('image/'));
-      if (!files.length) files = [...(cd.items || [])].filter(x => x.type && x.type.startsWith('image/')).map(x => x.getAsFile()).filter(Boolean);
+      const files = photosIn(e.clipboardData);
       if (!files.length) return; // plain text pastes as text
       e.preventDefault();
       addNotePhotos(b, files);

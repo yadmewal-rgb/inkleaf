@@ -5096,3 +5096,14 @@ body.split-dragging canvas {
 .note-photos .np-x svg { width: 100%; height: 100%; }
 .note-photos .np-bar { display: flex; gap: 6px; flex-wrap: wrap; padding-top: 6px; }
 .note-photos .np-bar .btn { background: rgba(255, 255, 255, .7); color: #26282c; border: 1px solid rgba(0, 0, 0, .15); }
+/* vB17: "Paste photo" is an editable spot (tap = read the copied photo, hold = the phone's own Paste) */
+.note-photos .np-paste {
+  position: static; display: inline-flex; align-items: center; min-height: 30px; max-width: 100%; overflow: hidden;
+  padding: 0 12px; border-radius: 8px; border: 1px dashed rgba(0, 0, 0, .4); background: rgba(255, 255, 255, .7);
+  color: #26282c; font-size: 13px; white-space: nowrap; cursor: pointer; outline: none; caret-color: transparent;
+  -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+}
+.note-photos .np-paste:empty::before { content: attr(data-label); pointer-events: none; }
+.note-photos .np-paste:focus { border: 1px solid var(--accent); }
+.note-photos .np-paste:focus:empty::before { content: 'Hold here, then Paste'; }
+.note-photos .np-paste img { max-height: 24px; }

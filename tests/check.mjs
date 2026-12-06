@@ -717,17 +717,24 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('a photo in a sticky note is drawn under its text and the note grows to fit', npDraw.h1 > npDraw.h0 && /^2(2\d|1\d),(4\d|[0-3]\d),(4\d|[0-3]\d)$/.test(npDraw.px), npDraw);
     await c.ev(`document.querySelectorAll('.pop').forEach(p=>p.remove());[...document.querySelectorAll('button')].find(b=>/^Insert:/.test(b.title)).click();await new Promise(r=>setTimeout(r,250));
       [...document.querySelectorAll('.menu .mi')].find(b=>/Sticky note/.test(b.textContent)).click();await new Promise(r=>setTimeout(r,300));`);
-    const npUi = { strip: await c.ev(`const s=document.querySelector('.note-photos');return !!s && s.getBoundingClientRect().height>10 && /Add photo/.test(s.textContent) && /Paste photo/.test(s.textContent)`) };
+    const npUi = { strip: await c.ev(`const s=document.querySelector('.note-photos');return !!s && s.getBoundingClientRect().height>10 && /Add photo/.test(s.textContent) && !!s.querySelector('.np-paste[contenteditable=true]')`) };
     await c.ev(`const cv0=document.createElement('canvas');cv0.width=60;cv0.height=30;const g=cv0.getContext('2d');g.fillStyle='#2f9e44';g.fillRect(0,0,60,30);
       const f=new File([await new Promise(r=>cv0.toBlob(r,'image/png'))],'green.png',{type:'image/png'});const dt=new DataTransfer();dt.items.add(f);dt.items.add(new File([f],'green2.png',{type:'image/png'}));
       const inp=document.querySelector('.note-photos input[type=file]');inp.files=dt.files;inp.dispatchEvent(new Event('change'));
       for(let i=0;i<40&&document.querySelectorAll('.note-photos .np').length<2;i++)await new Promise(r=>setTimeout(r,100));`);
     npUi.thumbs = await c.ev(`return document.querySelectorAll('.note-photos .np').length`);
+    // vB17 (owner: hold-and-Paste in a sticky note did not take a photo): the Paste photo spot takes a pasted picture, and no typing
+    npUi.paste = await c.ev(`const z=document.querySelector('.note-photos .np-paste');const cv0=document.createElement('canvas');cv0.width=40;cv0.height=40;cv0.getContext('2d').fillRect(0,0,40,40);
+      const dt=new DataTransfer();dt.items.add(new File([await new Promise(r=>cv0.toBlob(r,'image/png'))],'p.png',{type:'image/png'}));
+      const pe=new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true});z.dispatchEvent(pe);
+      for(let i=0;i<40&&document.querySelectorAll('.note-photos .np').length<3;i++)await new Promise(r=>setTimeout(r,100));
+      const bi=new InputEvent('beforeinput',{inputType:'insertText',data:'x',bubbles:true,cancelable:true});z.dispatchEvent(bi);
+      return {n:document.querySelectorAll('.note-photos .np').length,took:pe.defaultPrevented,typingBlocked:bi.defaultPrevented}`);
     await c.ev(`document.querySelectorAll('.note-photos .np-x')[1].click();await new Promise(r=>setTimeout(r,100));const t=document.querySelector('textarea.boxed');t.value='Map';t.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));`);
     const npSaved = await until(async () => { const n = await c.ev(`${E.D}return (await D.db.byDoc('${spDoc}'))[0].items.find(i=>i.t==='nt'&&i.s==='Map')||null`); return n && n.ph && n; }, 5000);
     npUi.saved = npSaved ? { ph: npSaved.ph.length, r: npSaved.ph[0].r, asset: !!(await c.ev(`${E.D}return !!(await D.db.get('assets','${npSaved.ph[0].a}'))`)) } : null;
     npUi.stripGone = await c.ev(`return !document.querySelector('.note-photos')`);
-    ok('a sticky note takes photos while typed in (Add photo, several, remove one) and keeps them', npUi.strip && npUi.thumbs === 2 && npUi.saved && npUi.saved.ph === 1 && npUi.saved.r === 0.5 && npUi.saved.asset && npUi.stripGone, npUi);
+    ok('a sticky note takes photos while typed in (Add photo, several, Paste photo spot, remove one) and keeps them', npUi.strip && npUi.thumbs === 2 && npUi.paste.n === 3 && npUi.paste.took && npUi.paste.typingBlocked && npUi.saved && npUi.saved.ph === 2 && npUi.saved.r === 0.5 && npUi.saved.asset && npUi.stripGone, npUi);
     // Owner, 2026-11-28: "increase zoom level in pdfs". Ctrl + wheel all the way in now goes to 20x (was 6x).
     await c.ev(`document.querySelectorAll('.pop').forEach(p=>p.remove())`);
     const zm = await c.ev(`${E.D}const pw=(await D.db.byDoc('${spDoc}'))[0].w;const vp=document.querySelector('.vp'),r=vp.getBoundingClientRect();
