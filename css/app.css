@@ -4248,6 +4248,7 @@ body.split-dragging canvas {
   gap: 12px;
 }
 
+/* Full-screen wait cover only (ui.js busy()). Never give any other element the plain class "busy": it would cover the screen (vB14). */
 .busy {
   position: fixed;
   inset: 0;
@@ -4587,7 +4588,7 @@ body.split-dragging canvas {
 }
 
 /* Under way, how far not known (a file sent to Drive in one go): a stripe moving along the bar. */
-.usage-fill.busy {
+.usage-fill.u-wait {
   background: linear-gradient(90deg, transparent 0%, var(--accent) 35%, var(--accent) 65%, transparent 100%) 0 0 / 40% 100% no-repeat, color-mix(in srgb, var(--accent) 25%, transparent);
   animation: usage-busy 1.4s linear infinite;
 }
@@ -4848,7 +4849,7 @@ body.split-dragging canvas {
   background: #2f9e44;
 }
 
-.health .dot.busy {
+.health .dot.wait {
   background: #f08c00;
 }
 

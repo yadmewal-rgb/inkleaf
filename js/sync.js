@@ -3491,7 +3491,7 @@ export async function openSettings() {
     if (!x.signedIn) { healthEl.replaceChildren(); return; }
     const okNow = !x.waiting && !x.files && !x.retrying && !(x.err && x.err.t > Math.max(x.sent, x.checked));
     const rows = [
-      h('div', null, h('span', { class: 'dot ' + (okNow ? 'ok' : x.err && !x.waiting ? 'bad' : 'busy') }), okNow ? 'All in step.' : x.waiting ? 'Changes waiting to be sent.' : 'Working on it.'),
+      h('div', null, h('span', { class: 'dot ' + (okNow ? 'ok' : x.err && !x.waiting ? 'bad' : 'wait') }), okNow ? 'All in step.' : x.waiting ? 'Changes waiting to be sent.' : 'Working on it.'),
       h('div', { class: 'bk-sub' }, `Last change sent: ${x.sent ? ago(x.sent) : 'none since Inkleaf opened'} · Checked for changes: ${x.checked ? ago(x.checked) : 'not yet'} · ${route === 'drive' ? 'Through Google Drive (checks every 5 s)' : route === 'paused' ? 'Paused' : 'Live connection: ' + (x.live ? 'on' : 'off (checking every few seconds)')}`)
     ];
     if (x.files) rows.push(h('div', { class: 'bk-sub' }, `${x.files} file${x.files === 1 ? '' : 's'} (PDFs, pictures) being transferred.`));
@@ -3566,7 +3566,7 @@ export async function openSettings() {
 
   // A bar with its words: pct null = under way, how far not known (sent in one go).
   const progressRow = (pct, text) => [h('div', { class: 'bk-sub', style: 'margin-top: 6px;' }, text),
-    h('div', { class: 'usage-bar', style: 'margin: 4px 0;' }, h('div', { class: 'usage-fill' + (pct == null ? ' busy' : ''), style: { width: (pct == null ? 100 : Math.max(1, Math.min(100, pct))) + '%' } }))];
+    h('div', { class: 'usage-bar', style: 'margin: 4px 0;' }, h('div', { class: 'usage-fill' + (pct == null ? ' u-wait' : ''), style: { width: (pct == null ? 100 : Math.max(1, Math.min(100, pct))) + '%' } }))];
   const driveLine = t => {
     const what = t.dir === 'up' ? 'Sending' : 'Getting';
     if (t.whole || t.pct == null) return progressRow(null, `${what} "${t.name}"${t.size ? ' (' + fmtBytes(t.size) + (t.whole ? ', in one go' : '') + ')' : ''}…`);

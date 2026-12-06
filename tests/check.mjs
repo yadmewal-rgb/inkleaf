@@ -119,6 +119,15 @@ await tstep('code', 'styles', async () => {
 // Version names (owner, 2026-12-03): the hundreds are a letter (vB11 = v111, vC00 = v200).
 const VER_RE = /const CACHE = 'inkleaf-(v[A-Z]?\d+)'/;
 const cache = (VER_RE.exec(read('sw.js')) || [])[1], ver = (/APP_VER = '(v[A-Z]?\d+)'/.exec(read('js/sync.js')) || [])[1];
+// vB14 (owner: "popup cover whole page"): the plain class "busy" is the full-screen wait cover (css .busy, inset 0).
+// Three other things (a friend's status line, a Settings dot and usage bar) also used it and covered the screen.
+await tstep('code', 'busy class', async () => {
+  const bad = [];
+  for (const f of jsFiles) read('js/' + f).split('\n').forEach((l, i) => {
+    if (/['"]\s*busy\s*['"]/.test(l) && !/^\s*\/\//.test(l) && !(f === 'ui.js' && /class: 'busy' \}/.test(l)) && !/const BUSY = 'busy'|kind = 'busy'|pill\.show\(/.test(l)) bad.push(f + ':' + (i + 1));
+  });
+  ok('only the full-screen wait cover has the class "busy" (nothing else can cover the screen by mistake)', !bad.length, bad);
+});
 await tstep('code', 'versions', async () => {
   ok('sw.js and Settings show the same version', cache && cache === ver, `${cache} / ${ver}`);
   const list = [...read('sw.js').split('SHELL = [')[1].split('];')[0].matchAll(/'([^']+)'/g)].map(m => m[1]);
