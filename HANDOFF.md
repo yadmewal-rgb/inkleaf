@@ -2,11 +2,11 @@
 
 **Written:** 2026-12-06 ~14:15 IST, by Claude Code. **State:** **vB16 LIVE** (pushed 9df567b on the owner's "ok", after-publish ALL GOOD). vB15 (9488875) + vB16 (6f40cc1), FULL CHECK
 291/291. Next: the owner and a friend try friends' writing for real (friends need vB15+ too).
-**vB17 NOT PUSHED, NOT FULLY CHECKED** (uncommitted, version raised in sw.js + sync.js): owner on phone/iPad: hold-and-Paste
+**vB17 LIVE** (d414163, check 291/291, after-publish ALL GOOD): owner on phone/iPad: hold-and-Paste
 in a sticky note did not take a photo (a textarea takes text only, so the phone offers no Paste for a picture). "Paste photo"
 is now an editable spot `.np-paste` (contenteditable, inputmode none, typing blocked): tap = clipboard.read, hold = the
 phone's own Paste (paste event files/items, or an <img> it inserted, fetched). Check extended (writing part). Next: run
-tests/check.cmd (ask the owner first), then push only on the owner's "push it".
+the owner tries Paste photo on the phone and iPad.
 
 ## vB15 (owner chose: friends' writing saved on the server; Remove from Shared sticks; Claude builds it)
 - Server `PUT /live/:share/blob/p/:id` (canWrite, signed in, existing page of the notebook, no new files, base/409);
