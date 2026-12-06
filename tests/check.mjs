@@ -697,6 +697,27 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       v.dispatchEvent(new PointerEvent('pointerup',o('pointerup',64)));await new Promise(r=>setTimeout(r,900));`);
     const penOnMark = await until(async () => (await c.ev(`${E.D}return (await D.db.byDoc('${spDoc}'))[0].items.filter(i=>i.t==='s').length`)) || 0, 4000);
     ok('the Pencil writes over an underlined word', penOnMark === 1, penOnMark);
+    // vB18 (owner: "tap and hold on any text or handwritten, it should select that text ... with 2 pins ... copy,
+    // translate"): holding still selects the word, sliding on selects more, the bar copies the words
+    const ts = await c.ev(`const R=await import('/js/render.js');${E.D}const pg=(await D.db.byDoc('${spDoc}'))[0];const it=pg.items.find(i=>i.t==='tx');
+      const wb=R.textWordBoxes(it),pr=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50)[0],k=pr.width/pg.w;
+      const at=w=>[pr.left+(w.x0+w.w/2)*k,pr.top+(w.y0+w.h/2)*k],v=document.querySelector('.vp'),[x,y]=at(wb[0]),[x2,y2]=at(wb[wb.length-1]);
+      const o=(t,X,Y)=>({pointerId:12,pointerType:'pen',pressure:.5,clientX:X,clientY:Y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true});
+      v.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown',x,y)));
+      for(let i=0;i<30&&!document.querySelector('.tsel-run');i++)await new Promise(r=>setTimeout(r,100));
+      const first=document.querySelectorAll('.tsel-run').length;
+      for(let i=1;i<=6;i++){v.dispatchEvent(new PointerEvent('pointermove',o('pointermove',x+(x2-x)*i/6,y+(y2-y)*i/6)));await new Promise(r=>setTimeout(r,20));}
+      v.dispatchEvent(new PointerEvent('pointerup',o('pointerup',x2,y2)));await new Promise(r=>setTimeout(r,200));
+      const bar=document.querySelector('.tsel-bar'),labels=bar&&!bar.hidden?[...bar.querySelectorAll('button')].map(b=>b.textContent.trim()):[];
+      const pins=[...document.querySelectorAll('.tsel-pin')].filter(p=>!p.hidden).length;
+      await navigator.clipboard.writeText('');[...bar.querySelectorAll('button')].find(b=>b.textContent.trim()==='Copy')?.click();await new Promise(r=>setTimeout(r,300));
+      const now=(await D.db.byDoc('${spDoc}'))[0].items.filter(i=>i.t==='s').length;
+      return {first,labels,pins,clip:await navigator.clipboard.readText(),gone:!document.querySelector('.tsel-run'),added:now-pg.items.filter(i=>i.t==='s').length}`);
+    ok('holding on a word selects it with 2 pins, sliding selects more, Copy copies the words (no dot left)', ts.first === 1 && ts.pins === 2 && ts.labels.includes('Translate') && ts.clip === 'The goverment of India' && ts.gone && ts.added === 0, ts);
+    const tw = await c.ev(`const T=await import('/js/textsel.js');
+      const g={kind:'pdf',words:[{t:'inter-',x:10,y:10,w:30,h:10,run:1},{t:'national',x:10,y:24,w:40,h:10,run:2},{t:'law',x:55,y:24,w:15,h:10,run:2}]};
+      return {txt:T.selText(g,0,2),runs:T.lineRuns(g.words,0,2).length,at:T.wordAt([g],60,28,2)?.i,near:T.nearestWord(g,200,29)}`);
+    ok('selected PDF words join up across a hyphen at a line end, line by line', tw.txt === 'international law' && tw.runs === 2 && tw.at === 2 && tw.near === 2, tw);
     const ml = await c.ev(`const S=await import('/js/spellcheck.js');const e=S.findSpellingErrorsOnPage({id:'x',items:[{id:'t3',t:'tx',x:50,y:100,w:400,s:'Hello there\\nThe goverment',fs:20,c:'#000'}]});return e.map(m=>Math.round(m.box.y0))`);
     ok('a mark on the second line of a typed box sits on that line', ml.length === 1 && ml[0] === 126, ml);
     // vB16 (owner: "keep making dark every time i highlight same part"): the same colour over itself is not darker
@@ -705,6 +726,15 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       R.drawItems(x,[s('a',10,120,'#ffd43b'),s('b',80,190,'#ffd43b'),s('c',10,190,'#74c0fc')].slice(0,2),null,false);
       const px=X=>[...x.getImageData(X,30,1,1).data].slice(0,3).join(',');return {one:px(40),both:px(100),other:px(160)}`);
     ok('highlighting the same place twice in one colour is not darker', hlc.one === hlc.both && hlc.both === hlc.other && hlc.one !== '255,255,255', hlc);
+    // vB18 (owner: Highlights "struggle to open", switching Order marked / Page order "hangs"): pictures of highlights on
+    // the page already drawn go first (pages 1,11,1,11 draw 2 pages, not 4), and ones nobody wants any more are skipped
+    const hls = await c.ev(`const P=await import('/js/pageshots.js');
+      const s=(id,y)=>({id,t:'s',tool:'hl',c:'#ffd43b',w:20,p:[40,y,.5,300,y,.5],z:1});
+      const pg=id=>({id,docId:'x',w:595,h:842,modified:1,paper:'white',items:[s(id+'1',100),s(id+'2',400)]});
+      const A=pg('hA'),B=pg('hB'),done=[];
+      const one=(p,k,alive)=>P.hlShot(p,[p.items[k]],null,alive).then(c=>done.push(p.id+k+':'+(c.width>100))).catch(()=>done.push(p.id+k+':skipped'));
+      await Promise.all([one(A,0),one(B,0),one(A,1),one(B,1),one(A,0,()=>false)]);return done.join(' ')`);
+    ok('highlight pictures are made page by page and unwanted ones are skipped', hls === 'hA0:true hA1:true hA0:skipped hB0:true hB1:true', hls);
     // vB16 (owner: "add option to paste photos in sticky note ... useful where no space to add any details")
     const npDraw = await c.ev(`const R=await import('/js/render.js');${E.D}
       const cv0=document.createElement('canvas');cv0.width=40;cv0.height=20;const g=cv0.getContext('2d');g.fillStyle='#e03131';g.fillRect(0,0,40,20);
@@ -755,7 +785,13 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await c.ev(`${E.D}const d=await D.db.get('docs','${id}');for(let i=0;i<3;i++){const p=D.newPage(d.id,{w:d.w,h:d.h});await D.db.put('pages',p);d.pages.push(p.id);}d.modified=Date.now();await D.db.put('docs',d)`);
     await c.ev(`location.hash='#/'`); await closed();
     await c.ev(`${E.D}const d=await D.db.get('docs','${id}');const p=(await D.db.byDoc('${id}')).filter(x=>!d.pages.includes(x.id));return p.length`);
+    await c.ev(`${E.D}const d=await D.db.get('docs','${id}');d.thumb=null;await D.db.put('docs',d)`);
     await open('?p=2');
+    // vB18 (owner: Jump Back In showed a page already deleted): the notebook's picture is remade when the app goes to
+    // the background, not only when the notebook is shut (phones and iPads close the app straight from a notebook)
+    await c.ev(`Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>'hidden'});document.dispatchEvent(new Event('visibilitychange'));delete document.visibilityState;`);
+    const bgThumb = await until(() => c.ev(`${E.D}const d=await D.db.get('docs','${id}');return !!(d&&d.thumb)`), 5000);
+    ok('the notebook picture is remade when the app goes to the background', bgThumb === true, bgThumb);
     await c.ev(more + `const m=[...document.querySelectorAll('.pop .mi')].find(b=>/^Pages: down/.test(b.textContent.trim()));m.click()`); await sleep(900);
     const where = () => c.ev(`await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const n=document.querySelector('.pageind').textContent.trim();const vr=document.querySelector('.vp').getBoundingClientRect();const pg=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50&&r.height>50);const mid=vr.left+vr.width/2;const off=Math.min(...pg.map(r=>Math.abs(r.left+r.width/2-mid)));return {n,off:Math.round(off)}`);
     const a = await where();

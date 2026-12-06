@@ -3858,6 +3858,103 @@ body.split-dragging canvas {
   box-shadow: var(--shadow);
 }
 
+/* Hold to select words (vB18): blue over the words, a pin at each end, a bar of actions over them. */
+.overlay>.tsel-layer {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 15;
+}
+
+.tsel-layer>div>.tsel-run {
+  position: absolute;
+  background: rgba(0, 122, 255, .28);
+  border-radius: 2px;
+  mix-blend-mode: multiply;
+}
+
+.tsel-pin {
+  position: absolute;
+  width: 32px;
+  box-sizing: content-box;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ew-resize;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tsel-pin.start {
+  padding-top: 16px;
+  transform: translate(-50%, -16px);
+}
+
+.tsel-pin.end {
+  padding-bottom: 16px;
+  transform: translateX(-50%);
+}
+
+.tsel-pin::after {
+  content: '';
+  position: absolute;
+  left: 15px;
+  width: 2px;
+  background: #007aff;
+}
+
+.tsel-pin.start::after {
+  top: 16px;
+  bottom: 0;
+}
+
+.tsel-pin.end::after {
+  top: 0;
+  bottom: 16px;
+}
+
+.tsel-pin>i {
+  position: absolute;
+  left: 10px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #007aff;
+}
+
+.tsel-pin.start>i {
+  top: 5px;
+}
+
+.tsel-pin.end>i {
+  bottom: 5px;
+}
+
+.overlay>.tsel-bar {
+  z-index: 30;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: min(560px, calc(100% - 8px));
+}
+
+.tsel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.tsel-btn .mi-ic {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+}
+
+.tsel-btn .mi-ic svg {
+  width: 16px;
+  height: 16px;
+}
+
 .texted {
   pointer-events: auto;
   resize: none;

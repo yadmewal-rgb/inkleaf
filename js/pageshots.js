@@ -117,10 +117,29 @@ export async function hlRegion(pg, items) {
   return { x: Math.round(x0), y: Math.round(y0), w: Math.max(1, Math.round(x1 - x0)), h: Math.max(1, Math.round(y1 - y0)) };
 }
 
-let shotChain = Promise.resolve();
-export function hlShot(pg, items, mask) {
-  const p = shotChain.then(async () => regionCanvas(pg, await hlRegion(pg, items), 3.5, 0, mask)); // sharp at full screen width
-  shotChain = p.catch(() => {});
-  return p;
+// Pictures of highlights are made one at a time (each needs a whole page drawn at 3.5x, ~24 MB). Waiting ones of the
+// page already drawn go first, so highlights marked on pages 1, 11, 9, 11, 1 draw 3 pages, not 5. alive() false at
+// its turn = nobody wants it any more (the highlights view was closed or re-sorted): it is skipped, not drawn.
+const SHOT_K = 3.5; // sharp at full screen width
+const shotJobs = [];
+let shotsRunning = false;
+export function hlShot(pg, items, mask, alive) {
+  return new Promise((res, rej) => {
+    shotJobs.push({ pg, items, mask, alive, res, rej });
+    if (!shotsRunning) runShots();
+  });
+}
+async function runShots() {
+  shotsRunning = true;
+  try {
+    while (shotJobs.length) {
+      const drawn = regionCache && regionCache.key;
+      let n = drawn ? shotJobs.findIndex(j => j.pg.id + ':' + j.pg.modified + ':' + SHOT_K === drawn) : -1;
+      if (n < 0) n = 0;
+      const j = shotJobs.splice(n, 1)[0];
+      if (j.alive && !j.alive()) { j.rej(new Error('not needed any more')); continue; }
+      try { j.res(await regionCanvas(j.pg, await hlRegion(j.pg, j.items), SHOT_K, 0, j.mask)); } catch (e) { j.rej(e); }
+    }
+  } finally { shotsRunning = false; }
 }
 

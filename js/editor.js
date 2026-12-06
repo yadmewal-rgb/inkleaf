@@ -13,6 +13,7 @@ import { exportFlow, pdfAsPictures } from './export.js';
 import { syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta, sendGuestLiveDelta, guestTookIn } from './sync.js';
 import { matchPage, matchSync, hwOn, pageIndex, warmDocIndexes, queuePages, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { findSpellingErrorsOnPage, addToUserDict, ignoreWord, loadDictionary } from './spellcheck.js';
+import { pageGroups, wordAt, nearestWord, lineRuns, selText } from './textsel.js';
 import {
   GAP, MIN_S, MAX_S, COARSE, MAXPX, REGION_PX, REGION_PAD, PULL_PX, PALM_MS, INK, INK_ON_DARK, PEN_COLORS, HL_COLORS, SHAPES,
   MM, mmToPt, TAPE_COLORS, LASER_COLORS, RULER_L, RULER_W, ZOOM_TOOLS, NOTE_COLORS, FILL_COLORS, HIST_GAP, HIST_MAX, HIST_DAYS,
@@ -36,7 +37,7 @@ export async function mountEditor(root, docId, opts = {}) {
     await db.put('pages', pg);
     await db.put('docs', doc);
   }
-  const page0Id0 = pages[0]?.id, page0Mod0 = pages[0]?.modified;
+  let thumbId = pages[0]?.id, thumbMod = pages[0]?.modified; // the first page as the notebook's picture shows it
   let startAt = 0;
   try {
     const loc = parseInt(localStorage.getItem('inkleaf.pos.' + doc.id) || '-1', 10);
@@ -200,6 +201,8 @@ export async function mountEditor(root, docId, opts = {}) {
 
   let ptrs = new Map();
   let action = null, pan = null, pinch = null, spaceDown = false, inertiaRaf = 0;
+  let tsel = null;   // hold-to-select: { page, group, a, b, runs } words a..b of one group of that page
+  let tsDrag = null; // { pid, fixed, ox, oy, el } the pointer moving one end; fixed = the word the other end stays on
   let penSeen = !!prefs.penSeen;
   let lastPenT = -1e9;   // when the stylus was last seen (touching or hovering)
   let multiTap = null;   // a two/three finger tap in progress
@@ -1158,6 +1161,7 @@ export async function mountEditor(root, docId, opts = {}) {
   function dirty(page) {
     page.modified = Date.now();
     dirtyPages.add(page);
+    if (tsel && tsel.page === page) clearTextSel(); // its words may have moved
     saveSoon(250);
     if (panelOpen) refreshThumb(page);
     if (zw && zw.pv.page === page) queueZoom();
@@ -1446,17 +1450,16 @@ export async function mountEditor(root, docId, opts = {}) {
   let lastPenEraseT = 0;
 
   function startPointerHold(e) {
-    if (readOnly) return;
     clearPointerHold();
     if (e.button !== 0 || (e.buttons & 34)) return; // the pen's barrel button and eraser end erase, they never open the menu
     holdPos = { x: e.clientX, y: e.clientY, id: e.pointerId };
     holdTimer = setTimeout(() => {
       if (holdPos) {
-        const { x, y } = holdPos;
+        const { x, y, id } = holdPos;
         holdPos = null;
         holdFired = true;
         if (action && !action.far) cancelAction();
-        openCanvasContextMenu(x, y);
+        holdAt(x, y, id);
       }
     }, 550);
   }
@@ -1479,9 +1482,16 @@ export async function mountEditor(root, docId, opts = {}) {
     measure();
     pullHint.hidden = true;
     if (textEd || boxEd) { commitText(); return; } // this press just closes the text box
+    // With words selected, a pen or mouse press only clears them (no dot); a finger still scrolls, and a finger
+    // tap clears them when it lifts.
+    let tselTap = false;
+    if (tsel) {
+      if (e.pointerType !== 'touch' || fingerDraws()) { clearTextSel(); return; }
+      tselTap = true;
+    }
     startPointerHold(e);
     try { vp.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
-    const p = { id: e.pointerId, type: e.pointerType, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, ignored: false };
+    const p = { id: e.pointerId, type: e.pointerType, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, ignored: false, tselTap };
     ptrs.set(e.pointerId, p);
     stopInertia();
     penHoverCur.hidden = true;
@@ -1564,6 +1574,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   function onMove(e) {
     checkPointerHoldMove(e);
+    if (tsDrag && tsDrag.pid === e.pointerId) { dragTextSel(e.clientX, e.clientY); return; } // still down after the hold: select on
     if (e.pointerType === 'pen') lastPenT = performance.now();
     if (dbg) dbgEv(e);
     const p = ptrs.get(e.pointerId);
@@ -1584,8 +1595,10 @@ export async function mountEditor(root, docId, opts = {}) {
     if (e.pointerType === 'pen') lastPenT = performance.now();
     if (dbg) dbgEv(e);
     const p = ptrs.get(e.pointerId);
+    if (tsDrag && tsDrag.pid === e.pointerId) { ptrs.delete(e.pointerId); endTextDrag(); return; }
     if (!p) return;
     ptrs.delete(e.pointerId);
+    if (p.tselTap && tsel && Math.hypot(p.x - p.x0, p.y - p.y0) < 10) clearTextSel();
     if (action && action.pid === e.pointerId) {
       if (action.ptype === 'pen' && action.tool === 'eraser') lastPenEraseT = performance.now();
       if (e.type !== 'pointercancel') endAction(e);
@@ -2792,6 +2805,163 @@ export async function mountEditor(root, docId, opts = {}) {
     }
   }
 
+  // --- hold to select words (vB18): hold still on PDF text, a typed box or read handwriting and that word turns
+  // blue with a pin at each end; drag a pin (or keep the finger down and slide) to take in more. A bar over it offers
+  // Copy, Translate and more. Holding anywhere else opens the page menu as before.
+  const tselLayer = h('div', { class: 'tsel-layer' });
+  const tselRuns = h('div');
+  const tselPin = end => {
+    const el = h('div', { class: 'tsel-pin ' + end, hidden: true }, h('i'));
+    el.addEventListener('pointerdown', e => {
+      if (!tsel) return;
+      e.stopPropagation(); e.preventDefault();
+      try { el.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
+      const r = el.getBoundingClientRect(); // the word's edge is the pin's middle line, not where the finger landed
+      tsDrag = { pid: e.pointerId, fixed: end === 'start' ? tsel.b : tsel.a, ox: r.left + r.width / 2 - e.clientX, oy: r.top + r.height / 2 - e.clientY, el };
+      tselBar.hidden = true;
+    });
+    el.addEventListener('pointermove', e => { if (tsDrag && tsDrag.pid === e.pointerId) dragTextSel(e.clientX, e.clientY); });
+    const up = e => { if (tsDrag && tsDrag.pid === e.pointerId) endTextDrag(); };
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    return el;
+  };
+  const pinA = tselPin('start'), pinB = tselPin('end');
+  const tselBar = h('div', { class: 'selbar tsel-bar', hidden: true });
+  for (const ev of ['pointerdown', 'pointerup']) tselBar.addEventListener(ev, e => e.stopPropagation());
+  tselLayer.append(tselRuns, pinA, pinB);
+  overlay.append(tselLayer, tselBar);
+
+  // The groups of words of a page (PDF text read and handwriting index loaded as needed), and the word at a point.
+  async function textAt(pv, cx, cy) {
+    const pg = pv.page, [px, py] = toPage(pv, cx, cy);
+    if (px < -10 || py < -10 || px > pg.w + 10 || py > pg.h + 10) return null;
+    let t = null, hw = pg.hw || null;
+    if (pg.pdf && !pg.tpl) { try { t = await pageText(pg.pdf.a, pg.pdf.i); } catch { /* not on this device */ } }
+    try { hw = (await pageIndex(pg.id, pg)) || hw; } catch { /* none */ }
+    return wordAt(pageGroups(pg, t, hw), px, py, 10 / scale);
+  }
+
+  async function holdAt(x, y, pid) {
+    measure();
+    const pv = pvAt(x, y);
+    const hit = pv ? await textAt(pv, x, y).catch(() => null) : null;
+    if (destroyed) return;
+    if (hit) { startTextSel(pv.page, hit.group, hit.i, pid); return; }
+    if (!readOnly) openCanvasContextMenu(x, y);
+  }
+
+  function startTextSel(page, group, i, pid) {
+    if (sel) clearSel();
+    tsel = { page, group, a: i, b: i, runs: [] };
+    const p = pid != null && ptrs.get(pid);
+    if (p) { // the finger or pen is still down: sliding it selects more, it no longer scrolls
+      tsDrag = { pid, fixed: i, ox: 0, oy: 0 };
+      if (pan && pan.pid === pid) pan = null;
+    }
+    drawTextSel();
+    if (!tsDrag) showTselBar();
+    if (navigator.vibrate) try { navigator.vibrate(8); } catch { /* not allowed */ }
+  }
+
+  function clearTextSel() {
+    tsel = null;
+    tsDrag = null;
+    tselRuns.replaceChildren();
+    pinA.hidden = pinB.hidden = tselBar.hidden = true;
+  }
+
+  function dragTextSel(cx, cy) {
+    if (!tsel || !tsDrag) return;
+    measure();
+    const pv = pvs.find(v => v.page === tsel.page);
+    if (!pv) return;
+    const [px, py] = toPage(pv, cx + tsDrag.ox, cy + tsDrag.oy);
+    const i = nearestWord(tsel.group, px, py);
+    const a = Math.min(i, tsDrag.fixed), b = Math.max(i, tsDrag.fixed);
+    if (a !== tsel.a || b !== tsel.b) { tsel.a = a; tsel.b = b; drawTextSel(); }
+  }
+
+  function endTextDrag() {
+    tsDrag = null;
+    if (tsel) showTselBar();
+  }
+
+  function drawTextSel() {
+    tsel.runs = lineRuns(tsel.group.words, tsel.a, tsel.b);
+    tselRuns.replaceChildren(...tsel.runs.map(() => h('div', { class: 'tsel-run' })));
+    positionTextSel();
+  }
+
+  function positionTextSel() {
+    if (!tsel) return;
+    const pv = pvs.find(v => v.page === tsel.page);
+    const seen = !!pv && inRange(pv, 0);
+    tselLayer.hidden = !seen;
+    if (!seen) { tselBar.hidden = true; return; }
+    const els = tselRuns.children;
+    tsel.runs.forEach((r, k) => {
+      const [sx, sy] = toScreen(pv, r.x, r.y);
+      Object.assign(els[k].style, { left: sx + 'px', top: sy + 'px', width: r.w * scale + 'px', height: r.h * scale + 'px' });
+    });
+    const f = tsel.runs[0], l = tsel.runs[tsel.runs.length - 1];
+    const [ax, ay] = toScreen(pv, f.x, f.y), [bx, by] = toScreen(pv, l.x + l.w, l.y);
+    pinA.hidden = pinB.hidden = false;
+    Object.assign(pinA.style, { left: ax + 'px', top: ay + 'px', height: f.h * scale + 'px' });
+    Object.assign(pinB.style, { left: bx + 'px', top: by + 'px', height: l.h * scale + 'px' });
+    if (!tselBar.hidden) placeTselBar(pv);
+  }
+
+  function placeTselBar(pv) {
+    const f = tsel.runs[0], l = tsel.runs[tsel.runs.length - 1];
+    const [, top] = toScreen(pv, f.x, f.y), [, bot] = toScreen(pv, l.x, l.y + l.h);
+    const x0 = Math.min(...tsel.runs.map(r => toScreen(pv, r.x, 0)[0])), x1 = Math.max(...tsel.runs.map(r => toScreen(pv, r.x + r.w, 0)[0]));
+    const bw = tselBar.offsetWidth, bh = tselBar.offsetHeight;
+    let y = top - bh - 22; // above, clear of the start pin's knob
+    if (y < 6) y = bot + 22; // no room above: below
+    y = clamp(y, 6, Math.max(6, vpRect.height - bh - 6));
+    Object.assign(tselBar.style, { left: clamp((x0 + x1) / 2 - bw / 2, 4, Math.max(4, vpRect.width - bw - 4)) + 'px', top: y + 'px' });
+  }
+
+  const tselText = () => tsel ? selText(tsel.group, tsel.a, tsel.b) : '';
+  async function tselCopy() {
+    const t = tselText();
+    if (!t) return;
+    try { await navigator.clipboard.writeText(t); toast(t.length > 40 ? 'Copied' : `Copied "${t}"`, 1600); } catch { toast('This browser would not copy the text.'); }
+    clearTextSel();
+  }
+  const webOpen = url => { window.open(url, '_blank', 'noopener,noreferrer'); clearTextSel(); };
+
+  // The selected lines marked with the highlighter's colour, as real highlighter strokes (undo takes them away).
+  function tselHighlight() {
+    const pv = pvs.find(v => v.page === tsel.page);
+    if (!pv || readOnly) return;
+    const r2 = v => Math.round(v * 100) / 100, t0 = Date.now();
+    const items = tsel.runs.map(r => {
+      const w = r.h * 1.05, cut = Math.min(w * 0.35, r.w / 3), y = r.y + r.h / 2;
+      return { id: uid(), t: 's', tool: 'hl', c: prefs.hl.color, w: r2(w), p: [r2(r.x + cut), r2(y), 0.5, r2(r.x + r.w - cut), r2(y), 0.5], z: nextZ(), m: t0 };
+    });
+    clearTextSel();
+    finishStroke({ pv }, items);
+  }
+
+  function showTselBar() {
+    const t = tselText(), one = !/\s/.test(t.trim()), all = tsel.a === 0 && tsel.b === tsel.group.words.length - 1;
+    const b = (label, icon, fn) => h('button', { class: 'btn sm tsel-btn', type: 'button', onclick: fn }, h('span', { class: 'mi-ic', html: icon }), label);
+    tselBar.replaceChildren(...[
+      b('Copy', I.copy, () => tselCopy()),
+      b('Translate', I.translate, () => webOpen('https://translate.google.com/?sl=auto&op=translate&text=' + encodeURIComponent(t))),
+      b(one ? 'Meaning' : 'Look up', I.search, () => webOpen('https://www.google.com/search?q=' + encodeURIComponent((one ? 'meaning of ' : '') + t))),
+      !readOnly ? b('Highlight', I.hl, () => tselHighlight()) : null,
+      'speechSynthesis' in window ? b('Read aloud', I.play, () => { try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); speechSynthesis.speak(u); } catch { toast('This browser cannot read aloud.'); } }) : null,
+      navigator.share ? b('Share', I.share, () => { navigator.share({ text: t }).catch(() => {}); }) : null,
+      !all ? b('Select all', I.lasso, () => { tsel.a = 0; tsel.b = tsel.group.words.length - 1; drawTextSel(); showTselBar(); }) : null
+    ].filter(Boolean));
+    tselBar.hidden = false;
+    const pv = pvs.find(v => v.page === tsel.page);
+    if (pv) placeTselBar(pv);
+  }
+
   function openCanvasContextMenu(clientX, clientY) {
     if (readOnly) return;
     measure();
@@ -3205,6 +3375,7 @@ export async function mountEditor(root, docId, opts = {}) {
     }
     if (ruler) positionRuler();
     positionSpellMarks();
+    positionTextSel();
   }
 
   // --- tape: a strip that hides what is under it until it is tapped
@@ -5948,18 +6119,17 @@ export async function mountEditor(root, docId, opts = {}) {
 
   // --- highlights: everything marked with the highlighter, in one list
   // focus: ids of strokes of the highlight to show first (a tap on it in the tray).
+  // It opens at once: the PDF text (for Copy the text) is read afterwards, and pictures are made only for the cards
+  // near the screen. Changing the order moves the cards already made; nothing is drawn again.
   async function highlightsDialog(focus) {
     commitText();
     const rawRows = [];
     for (let i = 0; i < pages.length; i++) {
-      const pg = pages[i], groups = hlGroups(pg);
-      if (!groups.length) continue;
-      let lines = null;
-      if (pg.pdf && !pg.tpl) { try { lines = await pageText(pg.pdf.a, pg.pdf.i); } catch { /* not on this device */ } }
-      for (const g of groups) {
+      const pg = pages[i];
+      for (const g of hlGroups(pg)) {
         const z = Math.min(...g.items.map(it => it.z || 0));
         const m = Math.min(...g.items.map(it => it.m || 0));
-        rawRows.push({ pg, i, ...g, z, m, text: lines ? textUnder(pg, lines, g.items) : '' });
+        rawRows.push({ pg, i, ...g, z, m, text: '' });
       }
     }
     if (!rawRows.length) { toast('Nothing is highlighted in this notebook yet.'); return; }
@@ -5976,31 +6146,52 @@ export async function mountEditor(root, docId, opts = {}) {
       return rows;
     }
 
-    const close = () => { view.remove(); document.removeEventListener('keydown', onEsc, true); };
+    const close = () => { seen.disconnect(); view.remove(); document.removeEventListener('keydown', onEsc, true); };
     const onEsc = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
     const btn = (label, fn, cls = 'btn sm') => h('button', { class: cls, type: 'button', onclick: fn }, label);
     let target = null;
     const list = h('div', { class: 'hlv-list' });
+    const open = () => view.isConnected;
+
+    // A card's picture is made when the card comes within about two screens of view, once.
+    const want = new Map(); // card -> make its picture
+    const seen = new IntersectionObserver(es => {
+      for (const e of es) {
+        if (!e.isIntersecting) continue;
+        const make = want.get(e.target);
+        if (make) { want.delete(e.target); seen.unobserve(e.target); make(); }
+      }
+    }, { root: list, rootMargin: '1500px 0px' });
+
+    const cards = new Map(); // row -> { card, badge }
+    for (const r of rawRows) {
+      const pic = h('canvas', { class: 'hlv-pic' });
+      const badge = h('span', { class: 'badge sm', style: 'margin-left: 6px; font-size: 11px; color: var(--muted); background: var(--surface-2); padding: 1px 6px; border-radius: 4px;' });
+      const card = h('div', { class: 'hlv-card' },
+        h('div', { class: 'hlv-bar' },
+          h('span', { class: 'tag-dot', style: { background: r.items[0].c } }),
+          h('b', null, `Page ${r.i + 1}`),
+          badge,
+          h('div', { class: 'grow' }),
+          cardToggle(r),
+          btn('Go to it', () => { close(); goToRect(r.pg, r.b); })),
+        pic);
+      want.set(card, () => hlShot(r.pg, r.items, null, open).then(src => { pic.width = src.width; pic.height = src.height; pic.getContext('2d').drawImage(src, 0, 0); src.width = src.height = 0; }).catch(() => {}));
+      if (focus && !target && r.items.some(it => focus.has(it.id))) target = card;
+      cards.set(r, { card, badge });
+    }
 
     function buildCards() {
-      list.replaceChildren();
       const rows = sortRows();
       rows.forEach((r, idx) => {
-        const pic = h('canvas', { class: 'hlv-pic' });
-        hlShot(r.pg, r.items).then(src => { pic.width = src.width; pic.height = src.height; pic.getContext('2d').drawImage(src, 0, 0); }).catch(() => {});
-        const card = h('div', { class: 'hlv-card' },
-          h('div', { class: 'hlv-bar' },
-            h('span', { class: 'tag-dot', style: { background: r.items[0].c } }),
-            h('b', null, `Page ${r.i + 1}`),
-            curSort === 'marked' ? h('span', { class: 'badge sm', style: 'margin-left: 6px; font-size: 11px; color: var(--muted); background: var(--surface-2); padding: 1px 6px; border-radius: 4px;' }, `#${idx + 1} marked`) : null,
-            h('div', { class: 'grow' }),
-            cardToggle(r),
-            btn('Go to it', () => { close(); goToRect(r.pg, r.b); })),
-          pic);
-        if (focus && r.items.some(it => focus.has(it.id))) target = card;
-        list.append(card);
+        const { badge } = cards.get(r);
+        badge.hidden = curSort !== 'marked';
+        badge.textContent = `#${idx + 1} marked`;
       });
+      list.replaceChildren(...rows.map(r => cards.get(r).card)); // the same cards, pictures and all, in the new order
+      for (const c of want.keys()) { seen.unobserve(c); seen.observe(c); } // look again at which are near the screen now
       if (target) requestAnimationFrame(() => target.scrollIntoView({ block: 'center' }));
+      else list.scrollTop = 0;
     }
 
     const sortChips = h('div', { class: 'chips sm', style: 'margin: 0 8px;' });
@@ -6037,13 +6228,28 @@ export async function mountEditor(root, docId, opts = {}) {
     renderSortChips();
     buildCards();
 
-    const all = rawRows.filter(r => r.text).map(r => `p. ${r.i + 1}: ${r.text}`).join('\n\n');
+    // The highlighted PDF text, read after the view is open; the button shows once there is some.
+    let all = '';
+    const copyBtn = btn('Copy the text', async () => { try { await navigator.clipboard.writeText(all); toast('Highlighted text copied'); } catch { toast('This browser would not copy the text.'); } });
+    copyBtn.hidden = true;
+    const readText = async () => {
+      const texts = new Map();
+      for (const r of rawRows) {
+        if (!open() || !r.pg.pdf || r.pg.tpl) continue;
+        const key = r.pg.pdf.a + ':' + r.pg.pdf.i;
+        if (!texts.has(key)) { try { texts.set(key, await pageText(r.pg.pdf.a, r.pg.pdf.i)); } catch { texts.set(key, null); /* not on this device */ } }
+        const lines = texts.get(key);
+        r.text = lines ? textUnder(r.pg, lines, r.items) : '';
+      }
+      all = rawRows.filter(r => r.text).map(r => `p. ${r.i + 1}: ${r.text}`).join('\n\n');
+      copyBtn.hidden = !all;
+    };
     const view = h('div', { class: 'hlview' },
       h('div', { class: 'hlv-head' },
         h('b', { class: 'hlv-title' }, `Highlights (${rawRows.length})`),
         sortChips,
         h('div', { class: 'hlv-acts' },
-          all ? btn('Copy the text', async () => { try { await navigator.clipboard.writeText(all); toast('Highlighted text copied'); } catch { toast('This browser would not copy the text.'); } }) : null,
+          copyBtn,
           prefs.hlTray ? btn('Hide from screen', () => { prefs.hlTray = false; savePrefs(); drawTray(); }) : btn('Show them on screen', () => { prefs.hlTray = true; savePrefs(); drawTray(); }),
           btn('Highlights notebook', () => { close(); highlightsNotebook(); }),
           btn('Export as PDF', () => { close(); exportPdf(); }),
@@ -6052,6 +6258,7 @@ export async function mountEditor(root, docId, opts = {}) {
       list);
     el.append(view);
     document.addEventListener('keydown', onEsc, true);
+    readText();
   }
 
   // --- highlight flashcards. A card made from a highlight remembers its strokes (h = their ids) and always
@@ -7434,6 +7641,8 @@ export async function mountEditor(root, docId, opts = {}) {
     if (e.target.closest && e.target.closest('input, textarea, dialog')) return;
     const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
     if (mod && key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
+    else if (mod && key === 'c' && tsel) { e.preventDefault(); tselCopy(); }
+    else if (e.key === 'Escape' && tsel) { e.preventDefault(); clearTextSel(); }
     else if (mod && (key === 'c' || key === 'x') && sel) { e.preventDefault(); copySel(key === 'x'); }
     else if (mod && key === 'v') { e.preventDefault(); if (!readOnly) { lastKeyPasteT = performance.now(); pasteClip(); } }
     else if (mod && key === 'y') { e.preventDefault(); redo(); }
@@ -7597,7 +7806,22 @@ export async function mountEditor(root, docId, opts = {}) {
   function onVisibility() {
     if (document.visibilityState !== 'hidden') { if (full) keepAwake(true); return; } // the lock is dropped while hidden
     commitText();
-    flush().catch(saveFailed); // saving triggers the upload
+    // saving triggers the upload; then the notebook's picture, if page 1 changed (a phone or iPad app is often
+    // closed straight from a notebook, so waiting for the notebook to be shut left a deleted page as its picture)
+    flush().then(freshThumb).then(ch => { if (ch) { docTouch = true; return flush(); } }).catch(saveFailed);
+  }
+
+  // The notebook's picture (library, Jump Back In) is its first page: remade when that page changed or was
+  // deleted or moved. true = remade.
+  async function freshThumb() {
+    const p0 = pages[0];
+    if (!p0 || (doc.thumb && p0.id === thumbId && p0.modified === thumbMod)) return false;
+    const c = document.createElement('canvas');
+    await R.renderPageTo(p0, c, 320);
+    doc.thumb = c.toDataURL('image/jpeg', 0.72);
+    c.width = c.height = 0;
+    thumbId = p0.id; thumbMod = p0.modified;
+    return true;
   }
 
   const ro = new ResizeObserver(() => {
@@ -7660,13 +7884,7 @@ export async function mountEditor(root, docId, opts = {}) {
     const curIdx = pvs.indexOf(currentPv());
     for (const pv of pvs) releasePv(pv);
     try {
-      const p0 = pages[0];
-      const page0Changed = !doc.thumb || (p0 && (p0.id !== page0Id0 || p0.modified !== page0Mod0));
-      if (page0Changed && p0) {
-        const c = document.createElement('canvas');
-        await R.renderPageTo(p0, c, 320);
-        doc.thumb = c.toDataURL('image/jpeg', 0.72);
-      }
+      await freshThumb();
       const now = Date.now();
       doc.lastOpened = now;
       if (curIdx >= 0) doc.lastPage = curIdx + 1;
