@@ -1,6 +1,22 @@
 # Handoff
 
-**Written:** 2026-12-06 ~19:00 IST, by Claude Code. **State:** **vB18 LIVE** (pushed 4ffe7dc on the owner's "push", after-publish ALL GOOD; FULL CHECK 296/296).
+**Written:** 2026-12-06 ~19:20 IST, by Claude Code. **State:** **vB19 committed locally (5391fb0), FULL CHECK 298/298
+"ready to publish", NOT pushed** (waiting for the owner's "push"; then tests/after-publish.cmd). vB18 is live.
+Owner's words: "sticky note option a" (= take photos in sticky notes away completely) and "for photos in PDF, show
+original size in KB or MB and ... a slider so that we can change the resolution of photo in real time and see the photo
+... and also show the new size ... after saving the photo original photo got deleted after current session ... but options
+to move, resize and other options should still available".
+- Photo size: editor `photoSizer` (modal `.ps`: preview img of the real encoded result, tap = real pixels, Original
+  KB/MB + px, New size, slider 320 px..original longest side, chips Small 800/Medium 1600 (default)/Large 2400/Original;
+  JPEG 0.85, a see-through PNG stays PNG; Original of a JPEG/PNG = the file untouched), `pastePhoto` (all paste paths via
+  `insertImageBlob` + Insert > image `onImageFile`; layout by the ORIGINAL's size, so a small resolution does not make the
+  picture smaller on the page), `resizePhoto` (sel bar "Photo size" button). Originals: module-level `photoOriginals`
+  Map (memory only, gone when the app closes; never saved/synced). The old asset stays in the database (undo needs it).
+- Sticky notes: UI/drawing/export of `ph` removed (render.js `noteH` text only; `notePhotos` kept only for the move-out).
+  Editor mount: notes with `ph` -> note without ph (m+1) + `im` items id `<note>-ph<i>` (deterministic). File lists in
+  db/sync/worker still know `ph` on purpose (pages not yet converted keep their photo files).
+
+**Earlier, 2026-12-06 ~19:00 IST, by Claude Code.** **State:** **vB18 LIVE** (pushed 4ffe7dc on the owner's "push", after-publish ALL GOOD; FULL CHECK 296/296).
 Next: the owner tries hold-to-select on the iPad and phone.
 Owner's words: (1) "when go to highlights then it stuggle to open ... switch between order marked and page order then it
 hangs"; (2) "in recent notes for example in journal is showing page which i already deleted"; (3) "tap and hold on any
