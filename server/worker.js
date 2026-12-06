@@ -1237,6 +1237,38 @@ Return ONLY the valid JSON array without commentary or code fences.`;
       return json({ ok: true, outline: [] });
     }
 
+    // POST /ai/explain : words chosen by holding on them (vB20): their translation, or their meaning (in the passage
+    // they come from). Used when the free translation and dictionary cannot answer. { kind, text, to, context }
+    if (p[0] === 'ai' && p[1] === 'explain' && req.method === 'POST') {
+      const apiKey = this.kvGet('geminiKey') || this.env.GEMINI_KEY;
+      if (!apiKey) return json({ error: 'no-gemini-key' }, 501);
+      const body = await req.json().catch(() => ({}));
+      const text = String(body.text || '').slice(0, 2000).trim();
+      if (!text) return json({ error: 'no-text' }, 400);
+      const LANG = { hi: 'Hindi', en: 'English', mr: 'Marathi', bn: 'Bengali', gu: 'Gujarati', pa: 'Punjabi', ta: 'Tamil', te: 'Telugu', kn: 'Kannada', ml: 'Malayalam', or: 'Odia', ur: 'Urdu', ne: 'Nepali', sa: 'Sanskrit', fr: 'French', de: 'German', es: 'Spanish', ar: 'Arabic', ru: 'Russian', ja: 'Japanese', 'zh-CN': 'Chinese' };
+      const to = LANG[body.to] || 'Hindi', context = String(body.context || '').slice(0, 600).replace(/"/g, "'");
+      const prompt = body.kind === 'translate'
+        ? `Translate the following text into ${to}. Return ONLY the translation, with no notes or quotes.\n\n${text}`
+        : `Explain the meaning of the text below in simple English for a student, in at most 80 words.${context ? ` It comes from this passage, so give the meaning it has there (for a legal or technical term, its meaning in that field): "${context}"` : ''} Plain text only, no markdown.\n\nText: ${text}`;
+      const reqModel = this.kvGet('geminiModel') || 'gemini-4-hydrogen';
+      const model = GEMINI_MODELS.has(reqModel) ? reqModel : 'gemini-4-hydrogen';
+      const ask = m => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2 } })
+      });
+      try {
+        let res = await ask(model);
+        if (!res.ok && model !== 'gemini-3.5-flash-lite') res = await ask('gemini-3.5-flash-lite');
+        if (!res.ok) return json({ error: 'gemini-failed', detail: (await res.text().catch(() => '')).slice(0, 200) }, 502);
+        const j = await res.json();
+        const out = (j?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+        return out ? json({ ok: true, text: out }) : json({ error: 'empty' }, 502);
+      } catch (err) {
+        return json({ error: 'gemini-failed', detail: String(err && err.message || err).slice(0, 200) }, 502);
+      }
+    }
+
     // GET /meta/k/id : one record's entry, if the service holds it.
     if (p[0] === 'meta' && KINDS.has(p[1]) && p[2] && req.method === 'GET') {
       const r = this.sql.exec('SELECT k, id, s, size, parts, info, gz FROM recs WHERE k = ? AND id = ?', p[1], p[2]).toArray()[0];

@@ -3932,9 +3932,105 @@ body.split-dragging canvas {
 
 .overlay>.tsel-bar {
   z-index: 30;
+  flex-direction: column;
+  max-width: min(560px, calc(100% - 8px));
+}
+
+.tsel-btns {
+  display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  max-width: min(560px, calc(100% - 8px));
+  gap: 2px;
+}
+
+.tsel-btn.on {
+  background: var(--accent);
+  color: #fff;
+}
+
+/* vB20: the answer (translation, meaning, Wikipedia) under the buttons, in the same box */
+.tsel-ans {
+  border-top: 1px solid var(--line);
+  margin-top: 3px;
+  padding: 8px 8px 4px;
+  max-height: min(42vh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-user-select: text;
+  user-select: text;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.tsel-ans-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.tsel-lang {
+  width: auto;
+}
+
+.tsel-big {
+  font-size: 18px;
+  line-height: 1.5;
+}
+
+.tsel-wait,
+.tsel-by,
+.tsel-sound,
+.tsel-ex {
+  color: var(--muted);
+}
+
+.tsel-err {
+  color: #c92a2a;
+}
+
+.tsel-word {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  margin-bottom: 4px;
+}
+
+.tsel-sense ol {
+  margin: 2px 0 6px;
+  padding-left: 20px;
+}
+
+.tsel-ex {
+  font-size: 13px;
+}
+
+.tsel-img {
+  float: right;
+  max-width: 96px;
+  max-height: 96px;
+  margin: 0 0 6px 8px;
+  border-radius: 6px;
+}
+
+.tsel-title {
+  display: block;
+  margin-bottom: 2px;
+}
+
+.tsel-ans-foot {
+  clear: both;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.tsel-by {
+  font-size: 12px;
+  margin-right: auto;
 }
 
 .tsel-btn {

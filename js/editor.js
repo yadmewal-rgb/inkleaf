@@ -14,6 +14,7 @@ import { syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta,
 import { matchPage, matchSync, hwOn, pageIndex, warmDocIndexes, queuePages, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { findSpellingErrorsOnPage, addToUserDict, ignoreWord, loadDictionary } from './spellcheck.js';
 import { pageGroups, wordAt, nearestWord, lineRuns, selText } from './textsel.js';
+import { LANGS, translate, meaning, wiki, askAi } from './lookup.js';
 import {
   GAP, MIN_S, MAX_S, COARSE, MAXPX, REGION_PX, REGION_PAD, PULL_PX, PALM_MS, INK, INK_ON_DARK, PEN_COLORS, HL_COLORS, SHAPES,
   MM, mmToPt, TAPE_COLORS, LASER_COLORS, RULER_L, RULER_W, ZOOM_TOOLS, NOTE_COLORS, FILL_COLORS, HIST_GAP, HIST_MAX, HIST_DAYS,
@@ -2853,6 +2854,8 @@ export async function mountEditor(root, docId, opts = {}) {
   };
   const pinA = tselPin('start'), pinB = tselPin('end');
   const tselBar = h('div', { class: 'selbar tsel-bar', hidden: true });
+  const tselBtns = h('div', { class: 'tsel-btns' }), tselAns = h('div', { class: 'tsel-ans', hidden: true });
+  tselBar.append(tselBtns, tselAns);
   for (const ev of ['pointerdown', 'pointerup']) tselBar.addEventListener(ev, e => e.stopPropagation());
   tselLayer.append(tselRuns, pinA, pinB);
   overlay.append(tselLayer, tselBar);
@@ -2971,20 +2974,96 @@ export async function mountEditor(root, docId, opts = {}) {
   }
 
   function showTselBar() {
-    const t = tselText(), one = !/\s/.test(t.trim()), all = tsel.a === 0 && tsel.b === tsel.group.words.length - 1;
-    const b = (label, icon, fn) => h('button', { class: 'btn sm tsel-btn', type: 'button', onclick: fn }, h('span', { class: 'mi-ic', html: icon }), label);
-    tselBar.replaceChildren(...[
+    const t = tselText(), all = tsel.a === 0 && tsel.b === tsel.group.words.length - 1;
+    const b = (label, icon, fn, k) => h('button', { class: 'btn sm tsel-btn', type: 'button', onclick: fn, 'data-k': k || '' }, h('span', { class: 'mi-ic', html: icon }), label);
+    ansJob++;
+    tselAns.hidden = true;
+    tselAns.replaceChildren();
+    tselBtns.replaceChildren(...[
       b('Copy', I.copy, () => tselCopy()),
-      b('Translate', I.translate, () => webOpen('https://translate.google.com/?sl=auto&op=translate&text=' + encodeURIComponent(t))),
-      b(one ? 'Meaning' : 'Look up', I.search, () => webOpen('https://www.google.com/search?q=' + encodeURIComponent((one ? 'meaning of ' : '') + t))),
+      b('Translate', I.translate, () => tselAnswer('tr'), 'tr'),
+      b('Meaning', I.book, () => tselAnswer('mean'), 'mean'),
+      b('Search', I.search, () => tselAnswer('wiki'), 'wiki'),
       !readOnly ? b('Highlight', I.hl, () => tselHighlight()) : null,
-      'speechSynthesis' in window ? b('Read aloud', I.play, () => { try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); speechSynthesis.speak(u); } catch { toast('This browser cannot read aloud.'); } }) : null,
+      'speechSynthesis' in window ? b('Read aloud', I.play, () => speak(t)) : null,
       navigator.share ? b('Share', I.share, () => { navigator.share({ text: t }).catch(() => {}); }) : null,
       !all ? b('Select all', I.lasso, () => { tsel.a = 0; tsel.b = tsel.group.words.length - 1; drawTextSel(); showTselBar(); }) : null
     ].filter(Boolean));
     tselBar.hidden = false;
-    const pv = pvs.find(v => v.page === tsel.page);
-    if (pv) placeTselBar(pv);
+    rePlaceTsel();
+  }
+  const rePlaceTsel = () => { const pv = tsel && pvs.find(v => v.page === tsel.page); if (pv) placeTselBar(pv); };
+
+  function speak(t, lang) {
+    try {
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(t);
+      if (lang) u.lang = /^(hi|mr|bn|gu|pa|ta|te|kn|ml|or|ur|ne|sa|en)$/.test(lang) ? lang + '-IN' : lang;
+      speechSynthesis.speak(u);
+    } catch { toast('This browser cannot read aloud.'); }
+  }
+
+  // vB20 (owner: "cant we open translate, meaning, search in the same box?"; chose free services first, Gemini where
+  // they cannot help, Hindi by default): the answer opens under the buttons, in the same box.
+  let ansJob = 0;
+  async function tselAnswer(kind, opts = {}) {
+    const t = tselText();
+    if (!t) return;
+    const my = ++ansJob;
+    for (const x of tselBtns.children) x.classList.toggle('on', x.getAttribute('data-k') === kind);
+    const head = h('div', { class: 'tsel-ans-head' }), body = h('div', { class: 'tsel-ans-body' }, h('span', { class: 'tsel-wait' }, 'Looking it up…')), foot = h('div', { class: 'tsel-ans-foot' });
+    tselAns.replaceChildren(head, body, foot);
+    tselAns.hidden = false;
+    const btn = (label, fn) => h('button', { class: 'btn sm', type: 'button', onclick: fn }, label);
+    const copy = s => btn('Copy', async () => { try { await navigator.clipboard.writeText(s); toast('Copied', 1400); } catch { toast('This browser would not copy the text.'); } });
+    const by = s => h('span', { class: 'tsel-by' }, s);
+    const google = q => btn('Open in Google', () => webOpen('https://www.google.com/search?q=' + encodeURIComponent(q)));
+    const ctx = () => selText(tsel.group, Math.max(0, tsel.a - 25), Math.min(tsel.group.words.length - 1, tsel.b + 25));
+    rePlaceTsel();
+    try {
+      if (kind === 'tr') {
+        const to = prefs.tlang || 'hi';
+        const pick = h('select', { class: 'inp sm tsel-lang', 'aria-label': 'Language', onchange: () => { prefs.tlang = pick.value; savePrefs(); tselAnswer('tr'); } }, LANGS.map(([c, n]) => h('option', { value: c }, n)));
+        pick.value = to;
+        head.replaceChildren(h('b', null, 'Translate into'), pick);
+        const r = await translate(t, to);
+        if (my !== ansJob) return;
+        body.replaceChildren(h('div', { class: 'tsel-big', lang: to }, r.text));
+        foot.replaceChildren(by(r.by), copy(r.text), 'speechSynthesis' in window ? btn('Read aloud', () => speak(r.text, to)) : '',
+          btn('Google Translate', () => webOpen(`https://translate.google.com/?sl=auto&tl=${encodeURIComponent(to)}&op=translate&text=${encodeURIComponent(t)}`)));
+      } else if (kind === 'mean') {
+        head.replaceChildren(h('b', null, opts.ai ? 'Meaning in this passage' : 'Meaning'));
+        const r = opts.ai ? { text: await askAi('meaning', t, { context: ctx() }), by: 'Gemini' } : await meaning(t, ctx());
+        if (my !== ansJob) return;
+        if (r.senses) {
+          const say = r.audio ? btn('▶ Hear it', () => { try { new Audio(r.audio).play().catch(() => speak(r.word, 'en')); } catch { speak(r.word, 'en'); } }) : null;
+          body.replaceChildren(
+            h('div', { class: 'tsel-word' }, h('b', null, r.word), r.sound ? h('span', { class: 'tsel-sound' }, r.sound) : null, say),
+            ...r.senses.map(sn => h('div', { class: 'tsel-sense' }, h('i', null, sn.kind),
+              h('ol', null, sn.defs.map(d => h('li', null, d.d, d.ex ? h('div', { class: 'tsel-ex' }, '“' + d.ex + '”') : null))))));
+          const plain = r.senses.map(sn => sn.kind + ': ' + sn.defs.map(d => d.d).join(' / ')).join('\n');
+          foot.replaceChildren(by(r.by), copy(plain), btn('Meaning in this passage (AI)', () => tselAnswer('mean', { ai: true })), google('meaning of ' + t));
+        } else {
+          body.replaceChildren(h('div', { class: 'tsel-text' }, r.text));
+          foot.replaceChildren(by(r.by), copy(r.text), google('meaning of ' + t));
+        }
+      } else {
+        head.replaceChildren(h('b', null, 'Wikipedia'));
+        const r = await wiki(t);
+        if (my !== ansJob) return;
+        if (!r) { body.replaceChildren(h('span', { class: 'tsel-wait' }, 'Nothing on Wikipedia for this.')); foot.replaceChildren(google(t)); }
+        else {
+          body.replaceChildren(r.img ? h('img', { class: 'tsel-img', src: r.img, alt: '' }) : '', h('b', { class: 'tsel-title' }, r.title), h('div', { class: 'tsel-text' }, r.text));
+          foot.replaceChildren(by('Wikipedia'), btn('Read on Wikipedia', () => webOpen(r.url)), google(t));
+        }
+      }
+    } catch (e) {
+      if (my !== ansJob) return;
+      const off = !navigator.onLine || (e && e.message === 'offline');
+      body.replaceChildren(h('span', { class: 'tsel-err' }, off ? 'No internet. This needs a connection.' : 'Could not get an answer just now. Try again, or open it in Google.'));
+      foot.replaceChildren(btn('Try again', () => tselAnswer(kind, opts)), google(kind === 'mean' ? 'meaning of ' + t : t));
+    }
+    rePlaceTsel();
   }
 
   function openCanvasContextMenu(clientX, clientY) {

@@ -369,6 +369,10 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
   for (let n = 0; n < 2; n++) await call(own.token, `/part/up1/${n}`, { method: 'PUT', body: new Uint8Array(1000) });
   ok('big files arrive in pieces', (await call(own.token, '/commit/a/big1?size=2000', { method: 'POST', body: JSON.stringify({ up: 'up1', parts: 2 }) })).status === 200);
   ok('files can be deleted', (await call(own.token, '/blob/a/big1', { method: 'DELETE' })).status === 200);
+  // vB20: the AI explain route exists for signed-in people only (no Gemini key in the test service: it says so)
+  const ax = await call(own.token, '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'meaning', text: 'mens rea' }) });
+  const axOut = await call('22222.fake', '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'meaning', text: 'x' }) });
+  ok('the AI meaning/translation route answers signed-in people only', ax.status === 501 && /no-gemini-key/.test(await ax.text()) && axOut.status === 401, { in: ax.status, out: axOut.status });
   const me = await call(own.token, '/me', { headers: { Origin: WEB } });
   const meBody = await js(me);
   ok('the app can read the usage count', /X-CF-Calls/i.test(me.headers.get('access-control-expose-headers') || '') && !!me.headers.get('x-cf-calls-today') && !!me.headers.get('x-cf-total-today'));
@@ -714,6 +718,33 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       const now=(await D.db.byDoc('${spDoc}'))[0].items.filter(i=>i.t==='s').length;
       return {first,labels,pins,clip:await navigator.clipboard.readText(),gone:!document.querySelector('.tsel-run'),added:now-pg.items.filter(i=>i.t==='s').length}`);
     ok('holding on a word selects it with 2 pins, sliding selects more, Copy copies the words (no dot left)', ts.first === 1 && ts.pins === 2 && ts.labels.includes('Translate') && ts.clip === 'The goverment of India' && ts.gone && ts.added === 0, ts);
+    // vB20 (owner: "cant we open translate, meaning, search in the same box?"; Hindi by default): the answers open
+    // under the buttons, in the same box (pretend answers from Google Translate, the dictionary and Wikipedia)
+    const ib = await c.ev(`const R=await import('/js/render.js');${E.D}const pg=(await D.db.byDoc('${spDoc}'))[0];const it=pg.items.find(i=>i.t==='tx');
+      const wb=R.textWordBoxes(it),pr=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50)[0],k=pr.width/pg.w;
+      const w=wb[wb.length-1],x=pr.left+(w.x0+w.w/2)*k,y=pr.top+(w.y0+w.h/2)*k,v=document.querySelector('.vp');
+      const o=t=>({pointerId:13,pointerType:'pen',pressure:.5,clientX:x,clientY:y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true});
+      const real=window.fetch,asked=[];
+      const reply=o2=>new Response(JSON.stringify(o2),{status:200,headers:{'Content-Type':'application/json'}});
+      window.fetch=async(u,op)=>{u=String(u);if(/translate\\.googleapis|dictionaryapi|wikipedia\\.org/.test(u))asked.push(u.replace(/\\?.*/,'')+(u.match(/tl=[^&]+/)||[''])[0]);
+        if(/translate\\.googleapis/.test(u))return reply([[['भारत','India']],null,'en']);
+        if(/dictionaryapi/.test(u))return reply([{word:'india',phonetic:'/ˈɪndiə/',phonetics:[],meanings:[{partOfSpeech:'noun',definitions:[{definition:'A country in South Asia.',example:'India is large.'}]}]}]);
+        if(/list=search/.test(u))return reply({query:{search:[{title:'India'}]}});
+        if(/page\\/summary/.test(u))return reply({title:'India',extract:'India is a country in South Asia.',content_urls:{desktop:{page:'https://en.wikipedia.org/wiki/India'}}});
+        return real(u,op);};
+      const wait=async f=>{for(let i=0;i<40;i++){const r=f();if(r)return r;await new Promise(r=>setTimeout(r,100));}return null;};
+      try{
+        v.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown')));await wait(()=>document.querySelector('.tsel-run'));
+        v.dispatchEvent(new PointerEvent('pointerup',o('pointerup')));await new Promise(r=>setTimeout(r,200));
+        const tap=l=>[...document.querySelectorAll('.tsel-btns .btn')].find(b=>b.textContent.trim()===l).click();
+        tap('Translate');const tr=await wait(()=>{const b=document.querySelector('.tsel-big');return b&&b.textContent});
+        const lang=document.querySelector('.tsel-lang')?.value;
+        tap('Meaning');const mean=await wait(()=>{const s=document.querySelector('.tsel-sense');return s&&s.textContent});
+        tap('Search');const wk=await wait(()=>{const t=document.querySelector('.tsel-title');return t&&document.querySelector('.tsel-ans').textContent});
+        const sameBox=!!document.querySelector('.tsel-bar .tsel-ans:not([hidden])')&&!!document.querySelector('.tsel-run');
+        return {tr,lang,mean,wk,sameBox,asked};
+      }finally{window.fetch=real;document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));}`);
+    ok('Translate (Hindi), Meaning and Search answer inside the same box, the words staying selected', ib.tr === 'भारत' && ib.lang === 'hi' && /South Asia/.test(ib.mean) && /India is a country/.test(ib.wk) && ib.sameBox && ib.asked.some(u => /tl=hi/.test(u)), ib);
     const tw = await c.ev(`const T=await import('/js/textsel.js');
       const g={kind:'pdf',words:[{t:'inter-',x:10,y:10,w:30,h:10,run:1},{t:'national',x:10,y:24,w:40,h:10,run:2},{t:'law',x:55,y:24,w:15,h:10,run:2}]};
       return {txt:T.selText(g,0,2),runs:T.lineRuns(g.words,0,2).length,at:T.wordAt([g],60,28,2)?.i,near:T.nearestWord(g,200,29)}`);
