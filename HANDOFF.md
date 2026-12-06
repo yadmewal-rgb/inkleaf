@@ -1,7 +1,7 @@
 # Handoff
 
-**Written:** 2026-12-06 ~19:20 IST, by Claude Code. **State:** **vB19 committed locally (5391fb0), FULL CHECK 298/298
-"ready to publish", NOT pushed** (waiting for the owner's "push"; then tests/after-publish.cmd). vB18 is live.
+**Written:** 2026-12-06 ~19:30 IST, by Claude Code. **State:** **vB19 LIVE** (pushed fa2f938 on the owner's "push", after-publish ALL GOOD; FULL CHECK 298/298).
+Next: the owner tries the photo size window and hold-to-select on the iPad and phone.
 Owner's words: "sticky note option a" (= take photos in sticky notes away completely) and "for photos in PDF, show
 original size in KB or MB and ... a slider so that we can change the resolution of photo in real time and see the photo
 ... and also show the new size ... after saving the photo original photo got deleted after current session ... but options
