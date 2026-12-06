@@ -1,6 +1,18 @@
 # Handoff
 
-**Written:** 2026-12-06 ~19:30 IST, by Claude Code. **State:** **vB19 LIVE** (pushed fa2f938 on the owner's "push", after-publish ALL GOOD; FULL CHECK 298/298).
+**Written:** 2026-12-06 ~19:45 IST, by Claude Code. **State:** **vB20 committed locally (4e9c938), FULL CHECK 301/301
+"ready to publish", NOT pushed** (waiting for "push"; then tests/after-publish.cmd; the server changed too, so check
+Cloudflare's build). vB19 is live.
+Owner's words: "when we tap and hold any text, cant we open translate, meaning, search in the same box?" -> chose
+"build C, hindi default" (C = free services first, Gemini where they cannot help).
+- js/lookup.js: `translate` (translate.googleapis.com client=gtx, unofficial, -> Gemini), `meaning` (dictionaryapi.dev
+  for one word -> Gemini), `wiki` (Wikipedia search + REST summary), `askAi` (device key `inkleaf.geminiKey` else server
+  POST /ai/explain). All CORS * (checked 2026-12-06). Every request through `countedFetch`.
+- editor: tselBar = `.tsel-btns` + `.tsel-ans`; `tselAnswer(kind)`; `prefs.tlang` (default 'hi'). Remote text only
+  ever as text (never html).
+- Not done: the server's Gemini use is not counted in the AI usage meter (outline isn't either).
+
+**Earlier, 2026-12-06 ~19:30 IST, by Claude Code.** **State:** **vB19 LIVE** (pushed fa2f938 on the owner's "push", after-publish ALL GOOD; FULL CHECK 298/298).
 Next: the owner tries the photo size window and hold-to-select on the iPad and phone.
 Owner's words: "sticky note option a" (= take photos in sticky notes away completely) and "for photos in PDF, show
 original size in KB or MB and ... a slider so that we can change the resolution of photo in real time and see the photo
