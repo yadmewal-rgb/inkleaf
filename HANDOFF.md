@@ -1,8 +1,7 @@
 # Handoff
 
-**Written:** 2026-12-06 ~19:45 IST, by Claude Code. **State:** **vB20 committed locally (4e9c938), FULL CHECK 301/301
-"ready to publish", NOT pushed** (waiting for "push"; then tests/after-publish.cmd; the server changed too, so check
-Cloudflare's build). vB19 is live.
+**Written:** 2026-12-06 ~19:55 IST, by Claude Code. **State:** **vB20 LIVE** (pushed ffc7b37 on the owner's "push", after-publish ALL GOOD incl. Cloudflare build; FULL CHECK 301/301).
+Next: the owner tries Translate/Meaning/Search in the box on the iPad and phone (real Gemini answers not yet seen).
 Owner's words: "when we tap and hold any text, cant we open translate, meaning, search in the same box?" -> chose
 "build C, hindi default" (C = free services first, Gemini where they cannot help).
 - js/lookup.js: `translate` (translate.googleapis.com client=gtx, unofficial, -> Gemini), `meaning` (dictionaryapi.dev
