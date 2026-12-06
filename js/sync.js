@@ -18,7 +18,7 @@ import { hwOn, setHwOn, status as hwStatus, setCloudOcr, setDirectOcrReport, get
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB14';
+export const APP_VER = 'vB15';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -666,6 +666,8 @@ export async function signOut() {
   await db.setMeta('cloudState', {});
   await db.setMeta('cloudCursor', 0);
   await db.setMeta('shared_items', []);
+  await db.setMeta('shared_hidden', []);
+  await db.setMeta('sharedCursor', 0); sharedCursor = null;
   await db.setMeta('my_shares', []);
   await db.setMeta('my_shared_folders', []);
   await db.setMeta('lastSync', 0);
@@ -1788,6 +1790,36 @@ async function pullChanges() {
   return changed;
 }
 
+// vB15: friends save what they write in a shared notebook to Cloudflare. A device syncing through Google Drive
+// still brings those pages in: at most once a minute, only while the share part may run (NEEDS.share), only pages of
+// notebooks this person shares, and with its own place in Cloudflare's list (the main one stays for the way back).
+let sharedCursor = null, lastSharedPull = 0;
+const SHARED_PULL = 60e3;
+async function pullSharedCf(force = false) {
+  if (!viaDrive() || !session || !serviceOk('share')) return false;
+  if (!force && Date.now() - lastSharedPull < SHARED_PULL) return false;
+  const docs = cachedMyShares || new Set((await db.getMeta('my_shares').catch(() => null)) || []);
+  const folders = (await db.getMeta('my_shared_folders').catch(() => null)) || [];
+  if (!docs.size && !folders.length) return false;
+  lastSharedPull = Date.now();
+  if (sharedCursor == null) sharedCursor = (await db.getMeta('sharedCursor').catch(() => null)) || cursor;
+  let changed = false;
+  for (;;) {
+    const j = await (await call('/changes?since=' + sharedCursor + '&limit=500')).json();
+    for (const it of j.items) {
+      if (it.k !== 'p') continue;
+      let docId = null;
+      try { docId = JSON.parse(it.info || '{}').docId || null; } catch { /* none */ }
+      if (docId && await isSharedDoc(docId) && await applyRemote(it)) changed = true;
+    }
+    if (j.items.length) sharedCursor = Math.max(sharedCursor, ...j.items.map(i => i.s));
+    if (!j.more) break;
+  }
+  await db.setMeta('sharedCursor', sharedCursor);
+  return changed;
+}
+export const _pullSharedCf = pullSharedCf; // the check
+
 // Everything, both directions: bring in what is new there, then send whatever here is not there yet.
 // Used at start-up, on demand, and for library changes.
 async function fullPass() {
@@ -1801,7 +1833,12 @@ async function fullPass() {
   const guests = new Set(); // friends' notebooks opened through a live link: theirs, never sent into this account
   for (const kind of ['f', 'd', 'p']) {
     const locals = await db.all(STORES[kind]);
-    if (kind === 'd') for (const d of locals) if (isGuestDoc(d)) guests.add(d.id);
+    if (kind === 'd') for (const d of locals) if (isGuestDoc(d)) {
+      guests.add(d.id);
+      if (!d.deleted) { // what was written in it goes back to its owner if they allow it (vB15); never stops this pass
+        try { await pushGuest(d, null); } catch (e) { console.warn('Writing in a friend\'s notebook did not reach it now', e); }
+      }
+    }
     await pool(6, locals, async L => { if ((kind === 'd' ? guests.has(L.id) : kind === 'p' && guests.has(L.docId)) || !unsent(kind, L)) return; await pushRecord(kind, L); });
   }
   if (viaDrive()) { // removed files wait for Cloudflare; new ones go to Drive
@@ -1843,7 +1880,7 @@ async function fullPass() {
 // push; reading just those back, not the whole notebook, keeps writing smooth in long notebooks.
 export async function pushDoc(docId, only) {
   const own = await db.get('docs', docId);
-  if (isGuestDoc(own)) return; // a friend's notebook opened through a live link: never sent into this account
+  if (isGuestDoc(own)) return pushGuest(own, only); // a friend's notebook: never into this account, only back to its owner
   inFlightDocs.add(docId);
   scheduleTargetsUpdate();
   try {
@@ -1999,6 +2036,7 @@ async function tick() {
         const cfDue = viaDrive() || !bridge || Date.now() - lastCfAsk >= (wsLive ? POLL_LIVE : openDocs.size ? POLL_NOLIVE : POLL_IDLE) - 50;
         let changed = cfDue ? await pullAny() : false;
         if (cfDue && !viaDrive()) lastCfAsk = Date.now();
+        if (viaDrive()) { try { if (await pullSharedCf()) changed = true; } catch (e) { if (!e.quota) console.warn('Writing by friends did not come in from Cloudflare now', e); } }
         if (bridge && !viaDrive()) { try { if (await drivePull()) changed = true; } catch (e) { console.warn('Looking at Google Drive failed', e); } }
         if (changed) bus.emit('synced');
         if (writeSeq === pushedSeq) syncFailCount = 0;
@@ -2024,6 +2062,9 @@ let savedPages = null;
 // Folders saved here since the last push. While a notebook is open only it is pushed, so a folder change (a colour, a
 // folder made from the editor) waited until it closed; these go up with it now.
 const savedFolders = new Set();
+// vB15: notebooks saved while others are open (a rename from a split screen, handwriting search, a page moved to
+// another notebook) go up with them: before, only the open ones were sent and the rest counted as sent.
+const savedDocs = new Set();
 
 function pushNow() {
   let ids = [], seq = 0, only = null, folders = [];
@@ -2031,8 +2072,11 @@ function pushNow() {
     // Taken when it runs, not when it was asked for: a push waiting behind one that failed then sees savedPages = null
     // (check every page) instead of only the pages saved meanwhile.
     ids = [...openDocs]; seq = writeSeq; only = savedPages; folders = [...savedFolders];
+    const others = [...savedDocs].filter(id => !openDocs.has(id));
     savedPages = new Set();
     savedFolders.clear();
+    savedDocs.clear();
+    if (ids.length) ids.push(...others);
     if (!ids.length) return fullPass();
     for (const id of folders) {
       const f = await db.get('folders', id);
@@ -2043,7 +2087,7 @@ function pushNow() {
   }, false)
     .then(ok => {
       if (ok) pushedSeq = Math.max(pushedSeq, seq);
-      else { savedPages = null; for (const id of folders) savedFolders.add(id); }
+      else { savedPages = null; for (const id of folders) savedFolders.add(id); for (const id of ids) savedDocs.add(id); }
     });
 }
 
@@ -2111,6 +2155,7 @@ export async function initSync() {
       if (w && w.s === 'folders' && folderParentMap) for (const id of w.ids || []) staleFolderMeta.add(id);
       if (savedPages && w && w.s === 'pages') for (const id of w.ids) savedPages.add(id);
       if (w && w.s === 'folders') for (const id of w.ids || []) savedFolders.add(id);
+      if (w && Array.isArray(w.docIds)) for (const id of w.docIds) savedDocs.add(id);
       if (session && !off) {
         if (w && Array.isArray(w.docIds)) for (const id of w.docIds) pendingDocs.add(id);
         if (w && Array.isArray(w.folderIds)) for (const id of w.folderIds) pendingFolders.add(id);
@@ -2298,22 +2343,37 @@ export async function setLiveSharePerm(docId, canWrite, allowedEmails, extra = {
 let lastSharedFetch = 0, lastMySharesFetch = 0;
 let cachedSharedItems = null, cachedMyShares = null;
 
+// vB15 (owner: "Remove from Shared" should stay removed): removed links are kept here and told to the server, which
+// leaves them out on every device of this person; the list here also leaves them out if the server was not reached.
+const hiddenShares = async () => new Set((await db.getMeta('shared_hidden').catch(() => null)) || []);
+export async function hideShared(shareIds) {
+  const hid = await hiddenShares();
+  for (const id of shareIds) hid.add(id);
+  await db.setMeta('shared_hidden', [...hid]);
+  if (cachedSharedItems) cachedSharedItems = cachedSharedItems.filter(x => !hid.has(x.shareId));
+  const kept = (await db.getMeta('shared_items').catch(() => null)) || [];
+  await db.setMeta('shared_items', kept.filter(x => !hid.has(x.shareId)));
+  for (const id of shareIds) await dropLiveCopy(id).catch(() => {});
+  if (session && navigator.onLine) await tellHidden(shareIds).catch(() => {});
+}
+const tellHidden = async ids => (await call('/shared-with-me/hide', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shareIds: ids }) })).ok;
+
 export async function fetchSharedWithMe(force = false) {
-  if (!session) {
-    try { return (await db.getMeta('shared_items')) || []; } catch { return []; }
-  }
+  const hid = await hiddenShares();
+  const kept = async () => { try { return ((await db.getMeta('shared_items')) || []).filter(x => !hid.has(x.shareId)); } catch { return []; } };
+  if (!session) return kept();
   const now = Date.now();
   if (!force && now - lastSharedFetch < 30000 && cachedSharedItems) {
     return cachedSharedItems;
   }
-  if ((!navigator.onLine && !force) || !serviceOk('view')) { // stopped by the limits it uses (NEEDS.view)
-    try { return (await db.getMeta('shared_items')) || []; } catch { return []; }
-  }
+  if ((!navigator.onLine && !force) || !serviceOk('view')) return kept(); // stopped by the limits it uses (NEEDS.view)
   try {
     const r = await call('/shared-with-me');
     if (r.ok) {
       const data = await r.json();
-      const shares = Array.isArray(data.shares) ? data.shares : [];
+      const all = Array.isArray(data.shares) ? data.shares : [];
+      const shares = all.filter(x => !hid.has(x.shareId));
+      if (shares.length < all.length) tellHidden([...new Set(all.filter(x => hid.has(x.shareId)).map(x => x.shareId))]).catch(() => {}); // the server missed it
       lastSharedFetch = now;
       cachedSharedItems = shares;
       await db.setMeta('shared_items', shares);
@@ -2322,7 +2382,7 @@ export async function fetchSharedWithMe(force = false) {
   } catch (e) {
     console.warn('Failed to fetch shared with me:', e);
   }
-  try { return (await db.getMeta('shared_items')) || []; } catch { return []; }
+  return kept();
 }
 
 export async function fetchMyShares(force = false) {
@@ -2399,8 +2459,36 @@ export function isGuestDoc(d) {
 // - the first open shows the notebook once its first pages are in (onFirst), the rest arrive behind it;
 // - a link the owner stopped, or one this account was taken off, removes the copy here (error .gone).
 const liveKey = shareId => 'live_' + shareId;
+// seen = { docId, canWrite, d, p: {pageId: s}, m: {pageId: modified} }: m (vB15) is the page's `modified` when it last
+// matched Cloudflare's copy (fetched or sent); a page whose `modified` differs holds writing not sent yet.
+// One object per link in memory, so fetching and sending never overwrite each other's numbers.
+const liveSeen = new Map();
+async function seenOf(shareId) {
+  if (!liveSeen.has(shareId)) liveSeen.set(shareId, (await db.getMeta(liveKey(shareId)).catch(() => null)) || null);
+  return liveSeen.get(shareId);
+}
+const keepSeen = shareId => db.setMeta(liveKey(shareId), liveSeen.get(shareId) || null);
+const liveAuth = () => (session && session.token ? { Authorization: 'Bearer ' + session.token } : {});
+const liveUrl = (shareId, rest) => (server || SERVER) + '/live/' + encodeURIComponent(shareId) + rest;
+// One record of a shared notebook, every piece. page: for a file, the page that uses it (the server checks it, vB15).
+async function liveBlob(shareId, k, id, page) {
+  const at = n => liveUrl(shareId, '/blob/' + k + '/' + encodeURIComponent(id) + '/' + n + (page ? '?page=' + encodeURIComponent(page) : ''));
+  const first = await http(at(0), { headers: liveAuth() });
+  if (!first.ok) throw Object.assign(new Error('Could not load ' + k + '/' + id), { status: first.status });
+  const parts = Number(first.headers.get('X-Parts') || '1');
+  const bufs = [new Uint8Array(await first.arrayBuffer())];
+  for (let n = 1; n < parts; n++) {
+    const r = await http(at(n), { headers: liveAuth() });
+    if (!r.ok) throw new Error('Part ' + n + ' missing');
+    bufs.push(new Uint8Array(await r.arrayBuffer()));
+  }
+  let info = {};
+  try { info = JSON.parse(decodeURIComponent(first.headers.get('X-Info') || '') || '{}'); } catch { /* none */ }
+  return { bytes: joinBuffers(bufs), gz: first.headers.get('X-Gz') === '1', s: Number(first.headers.get('X-Seq') || 0) || null, info };
+}
+
 export async function liveLocal(shareId) {
-  const seen = await db.getMeta(liveKey(shareId)).catch(() => null);
+  const seen = await seenOf(shareId);
   if (!seen || !seen.docId) return null;
   const doc = await db.get('docs', seen.docId);
   if (!doc || doc.deleted || doc.liveShare !== shareId) return null;
@@ -2409,19 +2497,18 @@ export async function liveLocal(shareId) {
 }
 // The copy of a link that has ended: gone from this device (only ever a friend's notebook, never the person's own).
 export async function dropLiveCopy(shareId) {
-  const seen = await db.getMeta(liveKey(shareId)).catch(() => null);
+  const seen = await seenOf(shareId);
   const doc = seen && seen.docId ? await db.get('docs', seen.docId) : null;
   if (doc && doc.liveShare === shareId) {
     for (const p of await db.byDoc(doc.id)) await db.put('pages', { ...p, deleted: true, items: [], dels: {} }, true);
     await db.put('docs', { ...doc, deleted: true }, true);
   }
+  liveSeen.delete(shareId);
   await db.setMeta(liveKey(shareId), null);
 }
 
 export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null, firstPages = 3 } = {}) {
-  const base = server || SERVER;
-  const authHeaders = session?.token ? { 'Authorization': 'Bearer ' + session.token } : {};
-  const r = await http(base + '/live/' + encodeURIComponent(shareId) + '/doc', { headers: authHeaders });
+  const r = await http(liveUrl(shareId, '/doc'), { headers: liveAuth() });
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
     if (err.error === 'signin-required') throw new Error('SIGNIN_REQUIRED:' + (err.message || 'Please sign in with Google to view this private notebook.'));
@@ -2432,19 +2519,7 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
   }
   const j = await r.json();
 
-  const fetchBlob = async (k, id) => {
-    const firstRes = await http(base + '/live/' + encodeURIComponent(shareId) + '/blob/' + k + '/' + encodeURIComponent(id) + '/0', { headers: authHeaders });
-    if (!firstRes.ok) throw new Error('Could not load ' + k + '/' + id);
-    const partsCount = Number(firstRes.headers.get('X-Parts') || '1');
-    const isGz = firstRes.headers.get('X-Gz') === '1';
-    const bufs = [new Uint8Array(await firstRes.arrayBuffer())];
-    for (let n = 1; n < partsCount; n++) {
-      const partRes = await http(base + '/live/' + encodeURIComponent(shareId) + '/blob/' + k + '/' + encodeURIComponent(id) + '/' + n, { headers: authHeaders });
-      if (!partRes.ok) throw new Error('Part ' + n + ' missing');
-      bufs.push(new Uint8Array(await partRes.arrayBuffer()));
-    }
-    return { bytes: joinBuffers(bufs), gz: isGz };
-  };
+  const fetchBlob = (k, id, page) => liveBlob(shareId, k, id, page);
 
   const mine = !!mySub() && String(shareId).split('_')[0] === mySub();
   if (mine) { // the person's own notebook: keep this device's copy (it may hold writing not yet sent), open it as theirs
@@ -2452,8 +2527,9 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
     if (own && !own.deleted) return { doc: own, canWrite: true, own: true };
   }
 
-  let seen = (await db.getMeta(liveKey(shareId)).catch(() => null)) || null;
-  if (!seen || seen.docId !== j.docId) seen = { docId: j.docId, d: 0, p: {} };
+  let seen = await seenOf(shareId);
+  if (!seen || seen.docId !== j.docId) { seen = { docId: j.docId, d: 0, p: {}, m: {} }; liveSeen.set(shareId, seen); }
+  if (!seen.m) seen.m = {};
   const permChanged = seen.canWrite !== undefined && seen.canWrite !== !!j.canWrite;
   seen.canWrite = !!j.canWrite;
   const tell = (kind, rec) => bus.emit('remote-record', { kind, rec, guest: true }); // an open notebook takes it in
@@ -2479,7 +2555,8 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
   const order = new Map((docData.pages || []).map((id, i) => [id, i]));
   const want = [];
   for (const pr of listed) {
-    if (seen.p[pr.id] === pr.s && await db.get('pages', pr.id)) continue;
+    const here = seen.p[pr.id] === pr.s && await db.get('pages', pr.id);
+    if (here) { if (seen.m[pr.id] == null) seen.m[pr.id] = here.modified; continue; } // a copy from before vB15: in step
     want.push(pr);
   }
   want.sort((a, b) => (order.has(a.id) ? order.get(a.id) : 1e9) - (order.has(b.id) ? order.get(b.id) : 1e9));
@@ -2497,15 +2574,20 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
         const curAsset = await db.get('assets', aid);
         if (!curAsset || !curAsset.data) {
           try {
-            const aBlob = await fetchBlob('a', aid);
-            await db.put('assets', { id: aid, data: aBlob.bytes.buffer.slice(aBlob.bytes.byteOffset, aBlob.bytes.byteOffset + aBlob.bytes.byteLength), mime: 'application/octet-stream' }, true);
+            const aBlob = await fetchBlob('a', aid, pr.id);
+            await db.put('assets', { id: aid, data: aBlob.bytes.buffer.slice(aBlob.bytes.byteOffset, aBlob.bytes.byteOffset + aBlob.bytes.byteLength), mime: aBlob.info.mime || 'application/octet-stream', name: aBlob.info.name || '' }, true);
             tell('a', { id: aid });
           } catch { /* the page shows without it; fetched again next time */ }
         }
       }
-      await db.put('pages', pageData, true);
+      // vB15: writing done here and not sent yet is merged in, not overwritten (and goes to the owner afterwards)
+      const L = await db.get('pages', pr.id);
+      const unsentHere = L && !L.deleted && seen.m[pr.id] != null && L.modified !== seen.m[pr.id];
+      const m = unsentHere ? mergePage(L, pageData) : pageData;
+      if (m !== L) await db.put('pages', m, true);
       seen.p[pr.id] = pr.s;
-      tell('p', pageData);
+      if (m === pageData) seen.m[pr.id] = pageData.modified; else if (seen.m[pr.id] === m.modified) seen.m[pr.id] = -1;
+      if (m !== L) tell('p', m);
     } catch (e) {
       failed++;
       console.warn('Live page fetch error:', e);
@@ -2530,6 +2612,7 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
     tell('p', gone);
   }
   await db.setMeta(liveKey(shareId), seen);
+  if (seen.canWrite && !mine) pushGuest(docData, null).catch(e => console.warn('Writing here did not reach the owner now', e));
   return { ...result, fetched: total, failed };
 }
 
@@ -2550,6 +2633,7 @@ export function openLiveGuestSocket(shareId) {
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.hello) { guestWait = 2000; bus.emit('live-guest', { state: 'live', again }); return; }
+    if (m.live && m.type === 'perm') seenOf(shareId).then(s => { if (s) { s.canWrite = !!m.canWrite; return keepSeen(shareId); } }).catch(() => {}); // vB15
     if (m.live) bus.emit('live-message', m);
   };
   sock.onclose = () => {
@@ -2569,6 +2653,70 @@ export function closeLiveGuestSocket() {
   clearTimeout(guestT);
   if (guestWs) { try { guestWs.onclose = null; guestWs.close(); } catch {} guestWs = null; }
 }
+
+// vB15 (owner, 2026-12-06: "Save their writing on the sync server, so it reaches you even if your devices are off"):
+// a friend allowed to write sends each page they wrote on back to the owner's account (before, writing only went out
+// live and was lost unless the owner had the notebook open). Like the owner's devices: base = the version it builds on;
+// if the owner changed the page meanwhile (409), theirs is fetched, merged and the merged page is sent.
+async function pushGuest(doc, only) {
+  const shareId = doc && doc.liveShare;
+  if (!shareId || !session || !serviceOk('share')) return;
+  const seen = await seenOf(shareId);
+  // the permission as the server last gave it (the notebook record here can be older: an open editor saves its own copy)
+  if (!seen || seen.docId !== doc.id || !seen.canWrite) return;
+  if (!seen.m) seen.m = {};
+  const pages = only
+    ? (await Promise.all([...only].map(id => db.get('pages', id)))).filter(p => p && p.docId === doc.id)
+    : await db.byDoc(doc.id);
+  let sent = 0;
+  for (let p of pages) {
+    // only pages the owner's copy has (new pages need the notebook itself changed, which friends cannot do)
+    if (p.deleted || seen.p[p.id] == null || seen.m[p.id] == null || seen.m[p.id] === p.modified) continue;
+    for (let tries = 0; ; tries++) {
+      if (tries >= 4) throw new Error('This page keeps changing; it is sent on the next round.');
+      const { bytes, gz } = await encode(p);
+      const r = await http(liveUrl(shareId, '/blob/p/' + encodeURIComponent(p.id) + '?base=' + seen.p[p.id] + (gz ? '&gz=1' : '')),
+        { method: 'PUT', headers: { ...liveAuth(), 'Content-Type': 'application/octet-stream' }, body: bytes });
+      if (r.ok) { seen.p[p.id] = (await r.json()).s; seen.m[p.id] = p.modified; sent++; health.sent = Date.now(); break; }
+      if (r.status === 409) { // the owner (or another friend) changed it first
+        const R0 = await liveBlob(shareId, 'p', p.id);
+        const R = await decode(R0.bytes, R0.gz);
+        const L = (await db.get('pages', p.id)) || p;
+        const m = mergePage(L, R);
+        if (m !== L) {
+          if (!await db.putIf('pages', m, L.modified)) { p = (await db.get('pages', p.id)) || p; continue; }
+          bus.emit('remote-record', { kind: 'p', rec: m, guest: true });
+        }
+        seen.p[p.id] = R0.s != null ? R0.s : seen.p[p.id];
+        if (m === R) { seen.m[p.id] = R.modified; break; } // theirs already had everything
+        p = m;
+        continue;
+      }
+      const e = await r.json().catch(() => ({}));
+      if (r.status === 400 || r.status === 403 || r.status === 413) { // cannot be sent at all: not tried again for this version
+        seen.m[p.id] = p.modified;
+        console.warn('A page of a friend\'s notebook could not be saved there:', e.message || e.error || r.status);
+        break;
+      }
+      await keepSeen(shareId);
+      throw Object.assign(new Error(e.message || 'Could not reach the notebook\'s owner'), { status: r.status, quota: r.status === 429 });
+    }
+  }
+  await keepSeen(shareId);
+  return sent;
+}
+// A page changed here only by what came in live from the owner: still in step with Cloudflare if it was before, so
+// it is not sent back (each stroke of the owner would otherwise make every friend send the page again).
+export async function guestTookIn(doc, page, before) {
+  const seen = doc && doc.liveShare ? await seenOf(doc.liveShare) : null;
+  if (!seen || !seen.m || seen.docId !== doc.id) return;
+  if (seen.m[page.id] === before) seen.m[page.id] = page.modified;
+}
+export const _pushGuest = pushGuest; // the check
+export const _guestWhy = async docId => { // the check: why a friend's device would not send
+  const d = await db.get('docs', docId), seen = d && d.liveShare ? await seenOf(d.liveShare) : null;
+  return { signedIn: !!session, share: serviceOk('share'), canWrite: d && d.canWrite, seenWrite: seen && seen.canWrite, liveShare: d && d.liveShare, seenDoc: seen && seen.docId, m: seen && seen.m, p: seen && seen.p };
+};
 
 export function sendGuestLiveDelta(docId, pageId, delta) {
   if (guestWs && guestWs.readyState === WebSocket.OPEN) {

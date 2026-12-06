@@ -175,6 +175,20 @@ async function readMeter(env) {
   return { ok: Object.values(used).some(v => v !== null), day, at: Date.now(), limits: FREE, used, problems };
 }
 
+// A stored record (bytes, gzip or not) back to its object.
+async function decodeRec(bytes, gz) {
+  const res = new Response(bytes);
+  return new Response(gz ? res.body.pipeThrough(new DecompressionStream('gzip')) : res.body).json();
+}
+// The files a page uses: its PDF, its background, its pictures (the same as the app's pages' files).
+function pageFiles(pg) {
+  const out = new Set();
+  if (pg && pg.pdf && pg.pdf.a) out.add(pg.pdf.a);
+  if (pg && pg.bg && pg.bg.a) out.add(pg.bg.a);
+  for (const it of (pg && pg.items) || []) if (it && it.t === 'im' && it.a) out.add(it.a);
+  return out;
+}
+
 // Which of Cloudflare's free daily limits refused (v109): the app then stops only what needs that limit.
 function quotaLimit(msg) {
   if (/Exceeded allowed rows written/i.test(msg)) return 'rowsWritten';
@@ -278,6 +292,8 @@ export class User extends DurableObject {
       CREATE INDEX IF NOT EXISTS inbox_shares_target ON inbox_shares (targetEmail);
       CREATE INDEX IF NOT EXISTS inbox_shares_owner ON inbox_shares (ownerEmail, docId);
       CREATE UNIQUE INDEX IF NOT EXISTS inbox_shares_uniq ON inbox_shares (shareId, targetEmail);
+      CREATE TABLE IF NOT EXISTS inbox_hidden (shareId TEXT, targetEmail TEXT, t INTEGER, PRIMARY KEY (shareId, targetEmail));
+      CREATE INDEX IF NOT EXISTS inbox_hidden_target ON inbox_hidden (targetEmail);
     `);
     try { this.sql.exec('ALTER TABLE shares ADD COLUMN allowedEmails TEXT'); } catch {}
     try { this.sql.exec('ALTER TABLE shares ADD COLUMN folderId TEXT'); } catch {}
@@ -286,6 +302,28 @@ export class User extends DurableObject {
     try { this.sql.exec('ALTER TABLE inbox_shares ADD COLUMN folderName TEXT'); } catch {}
     this._kvCache = new Map();
     this._sessCache = new Map();
+  }
+
+  // vB15, for friends' share links: a page record of this notebook (null if it is not one), a whole record read back
+  // (every piece), and the e-mail of the signed-in friend sending the request ('' if none).
+  pageOf(id, docId) {
+    const r = this.sql.exec("SELECT s, size, parts, info, gz FROM recs WHERE k = 'p' AND id = ?", id).toArray()[0];
+    if (!r || r.size < 0) return null;
+    try { return JSON.parse(r.info || '{}').docId === docId ? r : null; } catch { return null; }
+  }
+  async readRec(k, id, gz) {
+    const parts = this.sql.exec('SELECT data FROM parts WHERE k = ? AND id = ? ORDER BY n', k, id).toArray();
+    if (!parts.length) return null;
+    const bufs = parts.map(x => new Uint8Array(x.data)), out = new Uint8Array(bufs.reduce((t, b) => t + b.length, 0));
+    let o = 0;
+    for (const b of bufs) { out.set(b, o); o += b.length; }
+    try { return await decodeRec(out, gz); } catch { return null; }
+  }
+  async guestEmailOf(req) {
+    const t = ((req.headers.get('Authorization') || '').match(/^Bearer\s+(\S+)$/) || [])[1] || '';
+    const sub = t.split('.')[0];
+    if (!sub || !/^\d+$/.test(sub)) return '';
+    try { return String(await this.env.USER.get(this.env.USER.idFromName(sub)).emailFor(t) || '').toLowerCase(); } catch { return ''; }
   }
 
   // Who holds this device key? '' unless the key really is one of this person's signed-in devices.
@@ -687,8 +725,18 @@ export class User extends DurableObject {
     if (p[0] === 'registry') {
       if (p[1] === 'for') {
         const target = (url.searchParams.get('email') || '').trim().toLowerCase();
+        // vB15: what this person removed from their Shared tab stays removed (it came back on the next look)
+        const hidden = new Set(this.sql.exec('SELECT shareId FROM inbox_hidden WHERE targetEmail = ?', target).toArray().map(r => r.shareId));
         const rows = this.sql.exec('SELECT * FROM inbox_shares WHERE targetEmail = ? ORDER BY created DESC', target).toArray();
-        return json({ shares: rows });
+        return json({ shares: rows.filter(r => !hidden.has(r.shareId)) });
+      }
+      if (p[1] === 'hide' && req.method === 'POST') {
+        const b = await req.json().catch(() => ({}));
+        const target = String(b.targetEmail || '').toLowerCase();
+        if (target) for (const id of (Array.isArray(b.shareIds) ? b.shareIds : []).slice(0, 500)) {
+          this.sql.exec('INSERT OR REPLACE INTO inbox_hidden (shareId, targetEmail, t) VALUES (?, ?, ?)', String(id), target, Date.now());
+        }
+        return json({ ok: true });
       }
       if (p[1] === 'add' && req.method === 'POST') {
         const b = await req.json().catch(() => ({}));
@@ -768,29 +816,15 @@ export class User extends DurableObject {
       if (!p[2] || p[2] === 'doc') {
         const docRec = this.sql.exec("SELECT id, s, size, parts, info, gz FROM recs WHERE k = 'd' AND id = ?", sh.docId).toArray()[0];
         if (!docRec) return json({ error: 'doc-missing' }, 404);
-        const docPart = this.sql.exec("SELECT data FROM parts WHERE k = 'd' AND id = ? AND n = 0", sh.docId).toArray()[0];
-        let pageIds = [];
-        if (docPart && docPart.data) {
-          try {
-            const res = new Response(docPart.data);
-            const stream = docRec.gz ? res.body.pipeThrough(new DecompressionStream('gzip')) : res.body;
-            const docObj = await new Response(stream).json();
-            pageIds = docObj.pages || [];
-          } catch (e) {}
-        }
+        // vB15: every piece of the notebook record is read (a big one is stored in pieces; reading only the first made
+        // the page list unreadable), and an empty list no longer reads every page row of the account (rows-read limit).
+        const docObj = await this.readRec('d', sh.docId, docRec.gz);
+        const pageIds = (docObj && Array.isArray(docObj.pages)) ? docObj.pages : [];
         let pageRecs = [];
-        if (pageIds.length > 0) {
-          for (let i = 0; i < pageIds.length; i += 90) { // a query takes at most 100 values
-            const some = pageIds.slice(i, i + 90);
-            pageRecs.push(...this.sql.exec(`SELECT id, s, size, parts, info, gz FROM recs WHERE k = 'p' AND id IN (${some.map(() => '?').join(',')})`, ...some).toArray());
-          }
-        } else {
-          pageRecs = this.sql.exec("SELECT id, s, size, parts, info, gz FROM recs WHERE k = 'p' AND size >= 0").toArray()
-            .filter(r => {
-              try { const inf = JSON.parse(r.info || '{}'); return inf.docId === sh.docId; } catch { return false; }
-            });
-        }
-        return json({
+        for (let i = 0; i < pageIds.length; i += 90) { // a query takes at most 100 values
+          const some = pageIds.slice(i, i + 90);
+          pageRecs.push(...this.sql.exec(`SELECT id, s, size, parts, info, gz FROM recs WHERE k = 'p' AND id IN (${some.map(() => '?').join(',')})`, ...some).toArray().filter(r => r.size >= 0));
+        }        return json({
           ok: true,
           docId: sh.docId,
           canWrite: !!sh.canWrite,
@@ -805,22 +839,58 @@ export class User extends DurableObject {
         // Security check: restrict guest access to the shared doc, its pages, and assets
         if (k !== 'd' && k !== 'p' && k !== 'a') return json({ error: 'forbidden' }, 403);
         if (k === 'd' && id !== sh.docId) return json({ error: 'forbidden' }, 403);
-        if (k === 'p') {
-          const pr = this.sql.exec("SELECT info FROM recs WHERE k = 'p' AND id = ?", id).toArray()[0];
-          let docMatches = false;
-          try { docMatches = JSON.parse(pr?.info || '{}').docId === sh.docId; } catch {}
-          if (!docMatches) return json({ error: 'forbidden' }, 403);
+        if (k === 'p' && !this.pageOf(id, sh.docId)) return json({ error: 'forbidden' }, 403);
+        // vB15: a file only through a page of the shared notebook that uses it (?page=), never any file of the account.
+        if (k === 'a') {
+          const pid = url.searchParams.get('page') || '';
+          const pr = pid && this.pageOf(pid, sh.docId);
+          const pg = pr ? await this.readRec('p', pid, pr.gz) : null;
+          if (!pg || !pageFiles(pg).has(id)) return json({ error: 'forbidden' }, 403);
         }
-        const r = this.sql.exec('SELECT s, parts, gz FROM recs WHERE k = ? AND id = ?', k, id).toArray()[0];
+        const r = this.sql.exec('SELECT s, parts, gz, info FROM recs WHERE k = ? AND id = ?', k, id).toArray()[0];
         const part = this.sql.exec('SELECT data FROM parts WHERE k = ? AND id = ? AND n = ?', k, id, n).toArray()[0];
         if (!r || !part) return json({ error: 'missing' }, 404);
-        return new Response(part.data, {
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'X-Parts': String(r.parts || 1),
-            'X-Gz': r.gz ? '1' : '0'
-          }
-        });
+        const hd = {
+          'Content-Type': 'application/octet-stream',
+          'X-Parts': String(r.parts || 1),
+          'X-Gz': r.gz ? '1' : '0',
+          'X-Seq': String(r.s)
+        };
+        if (k === 'a' && r.info) hd['X-Info'] = encodeURIComponent(r.info); // the file's type and name (it was saved as "unknown")
+        return new Response(part.data, { headers: hd });
+      }
+
+      // vB15 (owner: "save their writing on the sync server, so it reaches you even if your devices are off"):
+      // a friend allowed to write sends a whole page of the shared notebook, like the owner's devices do: base = the
+      // version it builds on, a mismatch answers 409 and the friend merges and tries again. Only pages already in the
+      // notebook, only signed-in friends, and no new files (a page may not point at files it did not already use).
+      if (p[2] === 'blob' && p[3] === 'p' && p[4] && req.method === 'PUT') {
+        const id = p[4];
+        if (!sh.canWrite) return json({ error: 'forbidden', message: 'This notebook was shared with you as view-only.' }, 403);
+        if (!guestEmail) guestEmail = await this.guestEmailOf(req);
+        if (!guestEmail) return json({ error: 'signin-required', message: 'Please sign in with Google to write in this notebook.' }, 401);
+        const cur = this.pageOf(id, sh.docId);
+        if (!cur) return json({ error: 'forbidden' }, 403);
+        const q = url.searchParams;
+        if (Number(q.get('base') || -1) !== cur.s) return json({ error: 'conflict', s: cur.s }, 409);
+        const body = await req.arrayBuffer();
+        if (body.byteLength > PART + 1024) return json({ error: 'too-big' }, 413);
+        const gz = q.get('gz') === '1';
+        let pg = null;
+        try { pg = await decodeRec(body, gz); } catch { /* checked below */ }
+        if (!pg || pg.id !== id || pg.docId !== sh.docId || pg.deleted) return json({ error: 'bad' }, 400);
+        const old = await this.readRec('p', id, cur.gz);
+        const had = old ? pageFiles(old) : new Set();
+        for (const a of pageFiles(pg)) if (!had.has(a)) return json({ error: 'forbidden', message: 'Pictures cannot be added to a shared notebook.' }, 403);
+        const s = this.nextSeq();
+        this.sql.exec('DELETE FROM parts WHERE k = ? AND id = ?', 'p', id);
+        this.sql.exec('INSERT INTO parts (k, id, n, data) VALUES (?, ?, 0, ?)', 'p', id, body);
+        this.sql.exec('UPDATE recs SET s = ?, size = ?, parts = 1, gz = ?, info = ? WHERE k = ? AND id = ?',
+          s, body.byteLength, gz ? 1 : 0, JSON.stringify({ docId: sh.docId }), 'p', id);
+        this._cachedBytes = Math.max(0, this.usedBytes() - (cur.size > 0 ? cur.size : 0) + body.byteLength);
+        this.kvSet('total_bytes', this._cachedBytes);
+        this.broadcast(s); // the owner's devices fetch it
+        return json({ s });
       }
     }
 
@@ -897,6 +967,16 @@ export class User extends DurableObject {
         console.warn('Registry fetch error:', e);
       }
       return json({ shares: [] });
+    }
+
+    // POST /shared-with-me/hide {shareIds}: taken off this person's Shared tab, on all their devices (vB15).
+    if (p[0] === 'shared-with-me' && p[1] === 'hide' && req.method === 'POST') {
+      const myEmail = String(this.kvGet('email') || '').toLowerCase();
+      const b = await req.json().catch(() => ({}));
+      if (!myEmail || !Array.isArray(b.shareIds)) return json({ error: 'bad' }, 400);
+      const reg = this.env.USER.get(this.env.USER.idFromName('shares_registry'));
+      const r = await reg.fetch(new Request('http://internal/registry/hide', { method: 'POST', body: JSON.stringify({ targetEmail: myEmail, shareIds: b.shareIds }) }));
+      return r.ok ? json({ ok: true }) : json({ error: 'server' }, 500);
     }
 
     // GET /shares : list all active shares created by this user

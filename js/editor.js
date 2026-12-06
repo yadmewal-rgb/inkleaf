@@ -10,7 +10,7 @@ import { pageLinks, resolveDest, pdfOutline, generatePdfOutline, pageText, textM
 import { I } from './icons.js';
 import { popMenu, popover, confirmBox, promptText, toast, modal, chipGroup, templatePicker, PAPER_OPTS, busy } from './ui.js';
 import { exportFlow, pdfAsPictures } from './export.js';
-import { syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta, sendGuestLiveDelta } from './sync.js';
+import { syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta, sendGuestLiveDelta, guestTookIn } from './sync.js';
 import { matchPage, matchSync, hwOn, pageIndex, warmDocIndexes, queuePages, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { findSpellingErrorsOnPage, addToUserDict, ignoreWord, loadDictionary } from './spellcheck.js';
 import {
@@ -1125,8 +1125,10 @@ export async function mountEditor(root, docId, opts = {}) {
   function removeItems(page, items, fromRemote = false) {
     if (!items.length) return;
     const ids = new Set(items.map(i => i.id));
+    // vB15: never before the stroke itself (a stroke stamped +1 ms and erased in the same ms came back after a merge)
+    let t = Date.now();
+    for (const it of items) if ((it.m || 0) > t) t = it.m;
     page.items = page.items.filter(i => !ids.has(i.id));
-    const t = Date.now();
     for (const id of ids) page.dels[id] = t;
     if (!fromRemote) {
       if (opts.liveShare) sendGuestLiveDelta(doc.id, page.id, { remove: [...ids] });
@@ -1136,7 +1138,8 @@ export async function mountEditor(root, docId, opts = {}) {
 
   function addItems(page, items, fromRemote = false) {
     if (!items.length) return;
-    const t = Date.now() + 1;
+    let t = Date.now() + 1;
+    for (const it of items) if ((page.dels[it.id] || 0) >= t) t = page.dels[it.id] + 1; // brought back: after its erase
     let sorted = true;
     for (const it of items) {
       it.m = t;
@@ -2402,7 +2405,7 @@ export async function mountEditor(root, docId, opts = {}) {
       if (skip(it) || !R.hitsCircle(it, x, y, r)) { out.push(it); continue; }
       hit = true;
       if (a.added.has(it.id)) a.added.delete(it.id); else a.removed.set(it.id, it);
-      page.dels[it.id] = Date.now();
+      page.dels[it.id] = Math.max(Date.now(), it.m || 0); // never before the stroke itself (vB15)
       if (precise && it.t === 's') {
         for (const piece of R.splitStroke(it, x, y, r)) { out.push(piece); a.added.set(piece.id, piece); }
       }
@@ -7599,6 +7602,7 @@ export async function mountEditor(root, docId, opts = {}) {
     if (m.docId !== doc.id) return;
     if ((m.type === 'perm' || m.type === 'revoked') && !opts.liveShare) return; // the owner's own devices hear these too
     if (m.type === 'perm') {
+      doc.canWrite = !!m.canWrite; // vB15: closing saves this copy; it must not undo the new permission
       guestLocked = !m.canWrite;
       setReadOnly(!m.canWrite);
       toast(m.canWrite ? 'You now have write permission.' : 'Notebook switched to view-only.', 2600);
@@ -7620,9 +7624,10 @@ export async function mountEditor(root, docId, opts = {}) {
       }
       if (pv) paintInk(pv);
       if (!opts.liveShare) dirty(pg);
-      else {
+      else { // vB15: the owner's own writing is not sent back to them by each friend
+        const before = pg.modified;
         pg.modified = Date.now();
-        db.put('pages', pg).catch(() => {});
+        guestTookIn(doc, pg, before).then(() => db.put('pages', pg, true)).catch(() => {});
       }
     }
   }

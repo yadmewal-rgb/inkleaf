@@ -11,7 +11,7 @@ import { importGoodnotes } from './goodnotes.js';
 import { pdfPagesText } from './pdftools.js';
 import { exportFlow } from './export.js';
 import { renderPageTo } from './render.js';
-import { openSettings, syncNow, syncStatus, syncTargets, isSignedIn, signOut, initSync, shareNotebook, shareFolder, stopLiveShare, importBackup, fetchSharedWithMe, fetchLiveDoc, fetchMyShares, isGuestDoc } from './sync.js';
+import { openSettings, syncNow, syncStatus, syncTargets, isSignedIn, signOut, initSync, shareNotebook, shareFolder, stopLiveShare, importBackup, fetchSharedWithMe, fetchLiveDoc, fetchMyShares, isGuestDoc, hideShared } from './sync.js';
 import { pageIndex, matchIndex, hwOn, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { promptScanPhotos, isImageFile } from './scan.js';
 
@@ -1133,7 +1133,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
                 label: 'Remove from Shared', icon: I.close, danger: true, onClick: async () => {
                   if (!await confirmBox('Remove shared notebook', `Remove "${item.title || 'this notebook'}" from your Shared tab?`, 'Remove', true)) return;
                   sharedItems = sharedItems.filter(x => x.shareId !== item.shareId);
-                  await db.setMeta('shared_items', sharedItems);
+                  await hideShared([item.shareId]); // stays removed, on every device (vB15)
                   toast('Removed from your Shared tab');
                   render();
                 }
@@ -1768,7 +1768,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
                         if (!await confirmBox('Remove shared folder', `Remove "${fName}" and its ${cnt} notebooks from your Shared tab?`, 'Remove', true)) return;
                         const toRemove = new Set(fDocs.map(x => x.shareId));
                         sharedItems = sharedItems.filter(x => !toRemove.has(x.shareId));
-                        await db.setMeta('shared_items', sharedItems);
+                        await hideShared([...toRemove]); // stays removed, on every device (vB15)
                         toast(`Removed folder "${fName}" from your Shared tab`);
                         render();
                       }

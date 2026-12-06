@@ -330,6 +330,36 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
     ink('otherdoc'); await sleep(400);
     ok('but only in the shared notebook', !ws.got.some(m => m.docId === 'otherdoc'));
   } else ok('a guest connects', false);
+  // vB15 (owner: "save their writing on the sync server, so it reaches you even if your devices are off")
+  const sOf = async id => (await js(await call(own.token, `/meta/p/${id}`))).s;
+  const gput = (t, id, o, base) => call(t, `/live/${sh.shareId}/blob/p/${id}?gz=1&base=${base}`, { method: 'PUT', body: zlib.gzipSync(JSON.stringify(o)) });
+  const s0 = await sOf('pg0'), wsBefore = ws.got.length;
+  const w1 = await gput(fr.token, 'pg0', { id: 'pg0', docId: 'doc1', items: [{ id: 'fw1', t: 's', m: 5 }] }, s0);
+  const sNow = await sOf('pg0'), stored = zlib.gunzipSync(Buffer.from(await (await call(own.token, '/blob/p/pg0/0')).arrayBuffer())).toString();
+  ok("a friend who may write saves a page into the owner's account, and the owner's devices are told", w1.status === 200 && sNow > s0 && /fw1/.test(stored) && ws.got.slice(wsBefore).some(m => m.s >= sNow), { status: w1.status, s0, sNow });
+  ok('a friend saving on an older copy is told to merge first (409)', (await gput(fr.token, 'pg0', { id: 'pg0', docId: 'doc1', items: [] }, s0)).status === 409);
+  ok('a friend cannot save a page of another notebook', (await gput(fr.token, 's0', { id: 's0', docId: 'doc1', items: [] }, 0)).status === 403
+    && (await gput(fr.token, 'pg1', { id: 'pg1', docId: 's1', items: [] }, await sOf('pg1'))).status === 400);
+  ok('a friend cannot add pictures (files) to a page', (await gput(fr.token, 'pg0', { id: 'pg0', docId: 'doc1', items: [{ id: 'im1', t: 'im', a: 'someFile' }] }, sNow)).status === 403);
+  ok('someone not signed in, or not on the list, cannot save', (await gput(null, 'pg0', { id: 'pg0', docId: 'doc1', items: [] }, sNow)).status === 401
+    && (await gput(st.token, 'pg0', { id: 'pg0', docId: 'doc1', items: [] }, sNow)).status === 403);
+  await call(own.token, '/share/doc1/permission', { method: 'PUT', body: JSON.stringify({ canWrite: false, allowedEmails: 'friend@test.local' }) });
+  ok('a view-only friend cannot save', (await gput(fr.token, 'pg0', { id: 'pg0', docId: 'doc1', items: [] }, sNow)).status === 403);
+  await call(own.token, '/share/doc1/permission', { method: 'PUT', body: JSON.stringify({ canWrite: true, allowedEmails: 'friend@test.local' }) });
+  // vB15: a friend gets a file only through a page of the shared notebook that uses it
+  await call(own.token, `/blob/a/pic1?size=3&info=${encodeURIComponent(JSON.stringify({ mime: 'image/png', name: 'p.png' }))}`, { method: 'PUT', body: 'abc' });
+  await call(own.token, `/blob/a/secret1?size=3`, { method: 'PUT', body: 'xyz' });
+  await put('p', 'pgPic', { id: 'pgPic', docId: 'doc1', items: [{ id: 'i1', t: 'im', a: 'pic1' }] }, { docId: 'doc1' });
+  const fa = (id, page) => call(fr.token, `/live/${sh.shareId}/blob/a/${id}/0${page ? '?page=' + page : ''}`);
+  const viaPage = await fa('pic1', 'pgPic');
+  ok("a friend gets a picture through the page that uses it, with its type", viaPage.status === 200 && /image%2Fpng/.test(viaPage.headers.get('x-info') || ''), viaPage.headers.get('x-info'));
+  ok("but no other file of the owner's account", (await fa('secret1')).status === 403 && (await fa('secret1', 'pgPic')).status === 403 && (await fa('pic1', 'pg0')).status === 403);
+  // vB15 (owner: "Remove from Shared" should stay removed)
+  const listed = async () => ((await js(await call(fr.token, '/shared-with-me'))).shares || []).some(x => x.shareId === sh.shareId);
+  const wasListed = await listed();
+  const hide = await call(fr.token, '/shared-with-me/hide', { method: 'POST', body: JSON.stringify({ shareIds: [sh.shareId] }) });
+  await call(own.token, '/share/doc1/permission', { method: 'PUT', body: JSON.stringify({ canWrite: true, allowedEmails: 'friend@test.local' }) }); // registers it again
+  ok('a notebook removed from the Shared tab stays removed, even after the owner changes the sharing', wasListed && hide.status === 200 && !(await listed()));
   for (let n = 0; n < 2; n++) await call(own.token, `/part/up1/${n}`, { method: 'PUT', body: new Uint8Array(1000) });
   ok('big files arrive in pieces', (await call(own.token, '/commit/a/big1?size=2000', { method: 'POST', body: JSON.stringify({ up: 'up1', parts: 2 }) })).status === 200);
   ok('files can be deleted', (await call(own.token, '/blob/a/big1', { method: 'DELETE' })).status === 200);
@@ -1301,6 +1331,42 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const offline = await reopen(`()=>Promise.reject(new TypeError('Failed to fetch'))`);
     ok('with no internet the friend still reads the last saved copy', offline.open && /saved copy/.test(offline.pill), { ...offline, pill: await on('b', pillText) });
     await on('b', `${S_}S._setHttp((u,o)=>fetch(u,o))`);
+    // vB15 (owner, 2026-12-06: "Save their writing on the sync server, so it reaches you even if your devices are off").
+    // Before, a friend's writing only went out live and was lost unless the owner had the notebook open.
+    await call(s1.token, '/share/' + one + '/permission', { method: 'PUT', body: JSON.stringify({ canWrite: true, allowedEmails: 'friend@test.local' }) });
+    await on('a', `location.hash='#/'`); // the owner's notebook is closed
+    await reopen();
+    await until(() => on('b', `return document.querySelector('.ro')===null`).catch(() => false), 8000);
+    await on('b', `location.hash='#/'`);
+    await until(() => on('b', `return !document.querySelector('.vp')`).catch(() => false), 6000);
+    await stroke('b', 'gw1');
+    await until(async () => (await pgOnCf()).includes('gw1'), 12000).catch(() => {});
+    await on('a', `${S_}await S.syncNow(false)`);
+    const gw = { cf: (await pgOnCf()).includes('gw1'), owner: (await strokesOn('a')).includes('gw1') };
+    if (!gw.cf) gw.why = await on('b', `${S_}return JSON.stringify(await S._guestWhy('${one}'))`);
+    ok("a friend who may write: their writing is saved on the sync server and reaches the owner's device, notebook closed", gw.cf && gw.owner, gw);
+    // both wrote on the same page without seeing each other's writing: the friend's device merges, nothing is lost
+    await stroke('a', 'ow2');
+    await on('a', `${S_}await S.syncNow(false)`);
+    await until(async () => (await pgOnCf()).includes('ow2'), 10000);
+    await stroke('b', 'gw2');
+    await until(async () => (await pgOnCf()).includes('gw2'), 12000).catch(() => {});
+    const both = { cf: await pgOnCf(), b: await strokesOn('b') };
+    ok('owner and friend writing on the same page at once: both kept (the friend merges and sends again)', ['gw1', 'ow2', 'gw2'].every(x => both.cf.includes(x)) && ['ow2', 'gw2'].every(x => both.b.includes(x)), { b: both.b });
+    // the owner syncing through Google Drive still gets a friend's writing (it comes from Cloudflare, once a minute)
+    await on('a', `${S_}S._setHttp((u,o)=>parent.FDW('a',u,o));S._setSpeed('drive')`);
+    await until(async () => (await on('a', `${S_}return S.syncRoute().route`)) === 'drive', 5000);
+    await stroke('b', 'gw3');
+    await until(async () => (await pgOnCf()).includes('gw3'), 12000).catch(() => {});
+    await on('a', `${S_}await S._pullSharedCf(true)`);
+    const viaDrive = (await strokesOn('a')).includes('gw3');
+    await on('a', `${S_}S._setSpeed(null);S._setHttp((u,o)=>fetch(u,o))`);
+    await until(async () => (await on('a', `${S_}return S.syncRoute().route`)) === 'live', 5000).catch(() => {});
+    ok("the owner syncing through Google Drive still gets a friend's writing", viaDrive, await strokesOn('a'));
+    // the owner's strokes coming in live are not sent back by the friend (one upload per owner stroke per friend)
+    const sent = await on('b', `${S_}const d=(await (await import('/js/db.js')).db.get('docs','${one}'));return await S._pushGuest(d,null)`);
+    ok("a friend's device in step sends nothing", sent === 0, sent);
+    await call(s1.token, '/share/' + one + '/permission', { method: 'PUT', body: JSON.stringify({ canWrite: false, allowedEmails: 'friend@test.local' }) });
     // v110 review (agy): a friend's notebook opened through a link is not shown in the library; the owner opening their
     // OWN live link stays the owner (v110 marked it a friend's notebook, and that device never sent it again).
     const libIds = await on('a', `const L=await import('/js/library.js');return (await L.liveDocs()).map(d=>d.id).join(',')`);

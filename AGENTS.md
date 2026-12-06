@@ -100,6 +100,10 @@ v200 is vC00 (CACHE `inkleaf-vB11`). In chat, HANDOFF and commit messages use th
 - Testing: `?profile=a` / `?profile=b` give separate local libraries (two iframes = two devices);
   `sync.js` has `_setHttp`, `_setSocket`, `_setBig` test switches. Make a test PDF in the page with the vendored
   pdf-lib and feed it to the PDF file input with a DataTransfer.
+- **`node --check js/x.js` says nothing and exits 0 even for a broken file here** (no "type": "module"; seen
+  2026-12-06). Copy the file to a `.mjs` name and check that, or run `tests/check.cmd --only=code`.
+- Never give an element the plain class `busy` (the full-screen wait cover; vB14), and in server SQL do not add a
+  `size >= 0` condition beside `id IN (...)`: SQLite then picks the (k, size) index and reads every page row (vB15).
 - Gotchas: a fresh tab can load a stale editor.js from cache (`fetch(url, {cache:'reload'})` then reload);
   `.empty` is a library CSS class with big padding, don't reuse the name; headless Chrome can't render windows
   narrower than ~500 px; pdf-lib `copyPages` on the huge SnT.pdf froze a tab (don't).
