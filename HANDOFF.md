@@ -1,6 +1,16 @@
 # Handoff
 
-**Written:** 2026-12-05, by Claude Code. **State:** **vB13 LIVE** (5a200a8, pushed on the owner's "push"; after-publish ALL GOOD). vB13 = (46d4ebd corners,
+**Written:** 2026-12-06, by Claude Code. **State:** **vB14 LIVE** (ad3a523, check 273/273, after-publish ALL GOOD).
+
+## vB14 (2026-12-06): pop-ups covering the whole page
+- Owner's phone screenshot + "popup cover whole page": a friend's notebook showed "Loading pages 100 of 421" as a huge
+  dark oval over the page. Cause: the .live-pill got the class `busy`, which is also the full-screen wait cover
+  (`.busy` in app.css, position fixed, inset 0). Same mistake in Settings: usage bar fill `.usage-fill.busy` (full-screen
+  colour) and the health dot `.dot.busy`. Now `lp-busy/lp-live/lp-off/lp-tap`, `u-wait`, `.dot.wait`.
+- Checks: "busy class" (code part: only ui.js busy() may use the class "busy") and the pill measured in all 3 states
+  (devices part). Next: owner taps Reload on the phone and opens the friend's notebook again.
+
+## Before: vB13 (2026-12-05) **vB13 LIVE** (5a200a8, pushed on the owner's "push"; after-publish ALL GOOD). vB13 = (46d4ebd corners,
 751854c sharing, dfe40ab friend opens from saved copy). FULL CHECK 271/271 "ready to publish" (owner said yes; 2 fails in the first run fixed: offline pill overwritten by
 "Live", sharing-ended copy saved back by the editor closing). Then only wording changed (quick 78/78). Pictures of the
 Share window and friend view taken in a hidden Chrome with made-up friends, shown to the owner. Next: the owner and a friend try it for real
