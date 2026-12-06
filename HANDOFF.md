@@ -1,7 +1,7 @@
 # Handoff
 
-**Written:** 2026-12-06 ~18:45 IST, by Claude Code. **State:** **vB18 committed locally (b0091c1), FULL CHECK 296/296
-"ready to publish", NOT pushed** (waiting for the owner's "push"; then run tests/after-publish.cmd). vB17 is what is live.
+**Written:** 2026-12-06 ~19:00 IST, by Claude Code. **State:** **vB18 LIVE** (pushed 4ffe7dc on the owner's "push", after-publish ALL GOOD; FULL CHECK 296/296).
+Next: the owner tries hold-to-select on the iPad and phone.
 Owner's words: (1) "when go to highlights then it stuggle to open ... switch between order marked and page order then it
 hangs"; (2) "in recent notes for example in journal is showing page which i already deleted"; (3) "tap and hold on any
 text or handwritten, it should select that text ... with 2 pins ... copy, translate" -> owner chose "build own pins and menu".
