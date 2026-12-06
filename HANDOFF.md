@@ -44,6 +44,15 @@
 ## What is live
 - **vB14 (`ad3a523`)** on GitHub Pages and Cloudflare Worker `inkleaf-sync` (checked 2026-12-06: `ALL GOOD`).
 
+## Owner's answers (2026-12-06, to Claude Code)
+- Q2: **a) save friends' writing on the sync server**, so it reaches the owner even when the owner's devices are off
+  (owner chose this; Claude Code checked: today `worker.js` webSocketMessage only broadcasts guest `live` deltas, nothing is stored).
+- Claude Code spot-checked 6 audit items in the code: guest writes not stored (real, high), pushNow with open docs marks
+  closed docs' changes sent (real-ish, a later full pass likely sends them), asset blob without membership check (real, low:
+  needs the hidden asset id), empty pageIds scans all page rows (real, rows-read cost), same-ms erase zombie (real, very
+  rare), vendor/hw (87 MB) + _test/gn.goodnotes (8.9 MB) unreferenced (real). The other items were not checked.
+- Q1, Q3, Q4 and who builds vB15: not answered yet (Claude suggested yes to the check, removal should stick, delete the files).
+
 ## What the owner must do
 Answer these 4 questions before Phase 1 starts:
 1. May I run `tests/check.cmd` (~2 min in your Chrome tab) before & after the fixes?
