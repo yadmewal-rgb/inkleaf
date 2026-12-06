@@ -1,6 +1,23 @@
 # Handoff
 
-**Written:** 2026-12-06 ~14:15 IST, by Claude Code. **State:** **vB16 LIVE** (pushed 9df567b on the owner's "ok", after-publish ALL GOOD). vB15 (9488875) + vB16 (6f40cc1), FULL CHECK
+**Written:** 2026-12-06 ~18:45 IST, by Claude Code. **State:** **vB18 committed locally (b0091c1), FULL CHECK 296/296
+"ready to publish", NOT pushed** (waiting for the owner's "push"; then run tests/after-publish.cmd). vB17 is what is live.
+Owner's words: (1) "when go to highlights then it stuggle to open ... switch between order marked and page order then it
+hangs"; (2) "in recent notes for example in journal is showing page which i already deleted"; (3) "tap and hold on any
+text or handwritten, it should select that text ... with 2 pins ... copy, translate" -> owner chose "build own pins and menu".
+- Highlights view: opens at once (PDF text for Copy the text read after), pictures via IntersectionObserver only near the
+  screen, sort switch reorders the same cards; pageshots.js `hlShot(pg, items, mask, alive)` is a job list: jobs of the
+  page already drawn go first, `alive()` false = skipped. (Cause: one 3.5x page render cached; Order marked hops pages;
+  each switch re-queued every picture behind the old ones.) Not changed: `highlightCards` (export/Highlights notebook).
+- Jump Back In / library picture: `freshThumb()` also on visibilitychange hidden (was only on closing the notebook).
+  NOT confirmed with the owner that the picture was what showed the deleted page (asked; no answer yet).
+- Hold to select: js/textsel.js (`pageGroups` = PDF text words, typed boxes, handwriting-search words; `wordAt`,
+  `nearestWord`, `lineRuns`, `selText`); editor `holdAt` (the 550 ms hold: a word under it -> selection, else the old page
+  menu; also in read-only), `tsel`/`tsDrag`, pins `.tsel-pin`, bar `.tsel-bar` (Copy, Translate = Google Translate,
+  Meaning/Look up = Google, Highlight = real hl strokes with undo, Read aloud, Share, Select all), Ctrl+C / Esc.
+  Handwriting is only selectable once handwriting search has read the page. Not tried on a real iPad/phone yet.
+
+**Earlier, 2026-12-06 ~14:15 IST, by Claude Code.** **State:** **vB16 LIVE** (pushed 9df567b on the owner's "ok", after-publish ALL GOOD). vB15 (9488875) + vB16 (6f40cc1), FULL CHECK
 291/291. Next: the owner and a friend try friends' writing for real (friends need vB15+ too).
 **vB17 LIVE** (d414163, check 291/291, after-publish ALL GOOD): owner on phone/iPad: hold-and-Paste
 in a sticky note did not take a photo (a textarea takes text only, so the phone offers no Paste for a picture). "Paste photo"
