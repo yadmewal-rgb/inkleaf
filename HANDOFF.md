@@ -5,7 +5,7 @@
 **vB17 LIVE** (d414163, check 291/291, after-publish ALL GOOD): owner on phone/iPad: hold-and-Paste
 in a sticky note did not take a photo (a textarea takes text only, so the phone offers no Paste for a picture). "Paste photo"
 is now an editable spot `.np-paste` (contenteditable, inputmode none, typing blocked): tap = clipboard.read, hold = the
-phone's own Paste (paste event files/items, or an <img> it inserted, fetched). Check extended (writing part). Next: run
+phone's own Paste (paste event files/items, or an <img> it inserted, fetched). Check extended (writing part). Next:
 the owner tries Paste photo on the phone and iPad.
 
 ## vB15 (owner chose: friends' writing saved on the server; Remove from Shared sticks; Claude builds it)
