@@ -319,13 +319,13 @@ export function inkPaint(ctx, color, style) {
   return p;
 }
 
-function drawStroke(ctx, s) {
+function drawStroke(ctx, s, solid = false) {
   const P = s.p, n = P.length / 3;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.strokeStyle = ctx.fillStyle = inkPaint(ctx, s.c, s.st);
   if (s.tool === 'hl') {
-    ctx.globalAlpha = HL_ALPHA;
+    ctx.globalAlpha = solid ? 1 : HL_ALPHA; // solid: drawHighlights lays the whole colour on see-through once
     ctx.lineWidth = s.w;
     ctx.beginPath();
     if (n === 1) { ctx.moveTo(P[0], P[1]); ctx.lineTo(P[0] + 0.01, P[1]); } else tracePath(ctx, P);
@@ -569,7 +569,9 @@ function drawText(ctx, it, ox = it.x, oy = it.y) {
 }
 
 // ---------- sticky notes ----------
-// {t: 'nt', x, y, w, s (typed text), fs, c (note colour), fo: 1 when folded away}
+// {t: 'nt', x, y, w, s (typed text), fs, c (note colour), fo: 1 when folded away, ph: [{a (asset id), r (height / width)}]}
+// vB16 (owner: "add option to paste photos in sticky note ... useful where no space to add any details"): photos sit
+// under the text, as wide as the note, and the note grows to fit them.
 export const NOTE_PAD = 9, NOTE_FOLD = 22;
 const noteTx = new WeakMap();
 export function noteText(it) {
@@ -577,7 +579,21 @@ export function noteText(it) {
   if (!o) { o = { s: it.s || '', fs: it.fs || 13, w: Math.max(10, it.w - 2 * NOTE_PAD), c: '#26282c' }; noteTx.set(it, o); }
   return o;
 }
-export const noteH = it => Math.max(it.w * 0.7, textHeight(noteText(it)) + 2 * NOTE_PAD);
+export const NOTE_GAP = 6;
+const notePhotoW = it => Math.max(10, it.w - 2 * NOTE_PAD);
+// Where each photo sits in the note: [{a, x, y, w, h}] in page units.
+export function notePhotos(it) {
+  if (!it.ph || !it.ph.length) return [];
+  const w = notePhotoW(it), out = [];
+  let y = it.y + NOTE_PAD + (it.s ? textHeight(noteText(it)) + NOTE_GAP : 0);
+  for (const q of it.ph) { const h = Math.max(8, w * (q.r || 0.75)); out.push({ a: q.a, x: it.x + NOTE_PAD, y, w, h }); y += h + NOTE_GAP; }
+  return out;
+}
+export const noteH = it => {
+  if (!it.ph || !it.ph.length) return Math.max(it.w * 0.7, textHeight(noteText(it)) + 2 * NOTE_PAD);
+  const ps = notePhotos(it), last = ps[ps.length - 1];
+  return Math.max(it.w * 0.7, last.y + last.h + NOTE_PAD - it.y);
+};
 
 function drawNote(ctx, it) {
   const k = Math.abs(ctx.getTransform().a) || 1;
@@ -601,6 +617,11 @@ function drawNote(ctx, it) {
     ctx.fillRect(it.x, it.y, it.w, hh);
     ctx.shadowColor = 'transparent';
     drawText(ctx, noteText(it), it.x + NOTE_PAD, it.y + NOTE_PAD);
+    for (const p of notePhotos(it)) {
+      const img = getImage(p.a);
+      if (img) { ctx.imageSmoothingQuality = 'high'; ctx.drawImage(img, p.x, p.y, p.w, p.h); }
+      else { ctx.fillStyle = 'rgba(0,0,0,.08)'; ctx.fillRect(p.x, p.y, p.w, p.h); }
+    }
   }
   ctx.restore();
 }
@@ -766,6 +787,35 @@ export function drawItem(ctx, it) {
 
 const isHl = it => it.t === 's' && it.tool === 'hl';
 
+// vB16 (owner: "keep making dark every time i highlight same part"): highlighting the same place again in the same
+// colour no longer gets darker, as with a real highlighter. The strokes of one colour are drawn solid on a scratch
+// canvas, then laid on the page once, see-through. One colour with one stroke needs no scratch canvas. The scratch
+// canvas is emptied after each use (iPad canvas memory).
+let hlScratch = null;
+export function drawHighlights(ctx, hls) {
+  if (!hls.length) return;
+  const by = new Map();
+  for (const it of hls) { const k = String(it.c || '') + '|' + (it.st || ''); if (!by.has(k)) by.set(k, []); by.get(k).push(it); }
+  const W = ctx.canvas.width, H = ctx.canvas.height;
+  for (const group of by.values()) {
+    if (group.length === 1 || !W || !H || typeof document === 'undefined' && typeof OffscreenCanvas === 'undefined') {
+      for (const it of group) drawItem(ctx, it);
+      continue;
+    }
+    if (!hlScratch) hlScratch = typeof document !== 'undefined' ? document.createElement('canvas') : new OffscreenCanvas(1, 1);
+    hlScratch.width = W; hlScratch.height = H;
+    const s = hlScratch.getContext('2d');
+    s.setTransform(ctx.getTransform());
+    for (const it of group) drawStroke(s, it, true);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = HL_ALPHA;
+    ctx.drawImage(hlScratch, 0, 0);
+    ctx.restore();
+    hlScratch.width = hlScratch.height = 0;
+  }
+}
+
 // clip ({x, y, w, h} in page units) lets callers that only show part of a page skip everything outside it.
 function outside(it, clip) {
   if (!clip) return false;
@@ -782,7 +832,7 @@ export function drawImages(ctx, items, skip, clip) {
 export function drawItems(ctx, items, skip, images = true, clip = null) {
   if (images) drawImages(ctx, items, skip, clip);
   const vis = clip ? items.filter(it => !outside(it, clip)) : items;
-  for (const it of vis) if (isHl(it) && !(skip && skip.has(it.id))) drawItem(ctx, it);
+  drawHighlights(ctx, vis.filter(it => isHl(it) && !(skip && skip.has(it.id))));
   for (const it of vis) if (!isHl(it) && it.t !== 'im' && !onTop(it) && !(skip && skip.has(it.id))) drawItem(ctx, it);
 }
 
@@ -961,7 +1011,7 @@ export async function renderPageTo(page, canvas, pxW) {
       if (c) { const b = pdfBox(page); ctx.drawImage(c, b.x, b.y, b.w, b.h); c.width = c.height = 0; }
     } catch (e) { /* PDF not available yet: leave the paper blank */ }
   }
-  await Promise.all(page.items.filter(it => it.t === 'im').map(it => loadImage(it.a)));
+  await Promise.all(page.items.flatMap(it => it.t === 'im' ? [it.a] : it.t === 'nt' && it.ph ? it.ph.map(q => q.a) : []).map(a => loadImage(a)));
   drawImages(ctx, page.items);
   if (!paperOf(page).dark) ctx.globalCompositeOperation = 'multiply';
   drawItems(ctx, page.items, null, false);

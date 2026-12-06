@@ -149,7 +149,7 @@ export function assetIdsOf(pages) {
   for (const p of pages) {
     if (p.pdf) ids.add(p.pdf.a);
     if (p.bg) ids.add(p.bg.a);
-    for (const it of p.items || []) if (it.t === 'im') ids.add(it.a);
+    for (const it of p.items || []) if (it.t === 'im') ids.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) ids.add(q.a); // photos in sticky notes (vB16)
   }
   return ids;
 }

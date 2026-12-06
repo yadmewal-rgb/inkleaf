@@ -242,9 +242,19 @@ async function fillPdf(L, out, pages, progress, front, onBase) {
       ...pg.items.filter(it => !isHl(it) && it.t !== 'im' && it.t !== 'tp' && it.t !== 'nt'),
       ...pg.items.filter(it => it.t === 'tp' || it.t === 'nt')
     ];
+    // vB16 (owner: "keep making dark every time i highlight same part"): one see-through shape per highlighter colour
+    // and width, so going over the same place again is not darker in the PDF either.
+    const hlRuns = new Map();
+    for (const it of pg.items.filter(isHl)) if (it.p.length > 3) for (const run of R.strokeRuns(it)) {
+      const k = it.c + '|' + run.w;
+      if (!hlRuns.has(k)) hlRuns.set(k, { c: it.c, w: run.w, d: [] });
+      hlRuns.get(k).d.push(run.d);
+    }
+    let hlDone = false;
     for (const it of ordered) {
       if (it.t === 'nt' || it.t === 'tb') {
         // Sticky notes and tables go in as pictures of themselves.
+        if (it.ph) await Promise.all(it.ph.map(q => R.loadImage(q.a))); // photos in a sticky note (vB16)
         const bm = R.itemBitmap(it, 3);
         const png = await out.embedPng(await canvasBytes(bm.canvas, 'image/png'));
         page.drawImage(png, { x: bm.x, y: H - bm.y - bm.h, width: bm.w, height: bm.h });
@@ -254,6 +264,8 @@ async function fillPdf(L, out, pages, progress, front, onBase) {
           start: { x: it.x1, y: H - it.y1 }, end: { x: it.x2, y: H - it.y2 }, thickness: it.w,
           color: hex(it.c), opacity: it.o ? 0.2 : 1, lineCap: LineCapStyle.Butt
         });
+      } else if (isHl(it)) {
+        if (!hlDone) { hlDone = true; for (const g of hlRuns.values()) path(g.d.join(' '), g.c, g.w, R.HL_ALPHA); }
       } else if (it.t === 's') {
         if (it.p.length === 3) {
           if (it.tool !== 'hl') page.drawCircle({ x: it.p[0], y: H - it.p[1], size: R.pw(it, it.p[2]) / 2, color: hex(it.c), blendMode: blend });

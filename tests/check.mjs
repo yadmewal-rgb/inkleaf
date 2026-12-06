@@ -128,6 +128,10 @@ await tstep('code', 'busy class', async () => {
   });
   ok('only the full-screen wait cover has the class "busy" (nothing else can cover the screen by mistake)', !bad.length, bad);
 });
+// vB16 (owner: "make original in scan as default instead of clean document")
+await tstep('code', 'scan default', async () => {
+  ok('a scan starts as "Original colour", not "Clean document"', /let look = 'color';/.test(read('js/scan.js')));
+});
 await tstep('code', 'versions', async () => {
   ok('sw.js and Settings show the same version', cache && cache === ver, `${cache} / ${ver}`);
   const list = [...read('sw.js').split('SHELL = [')[1].split('];')[0].matchAll(/'([^']+)'/g)].map(m => m[1]);
@@ -353,7 +357,9 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
   const fa = (id, page) => call(fr.token, `/live/${sh.shareId}/blob/a/${id}/0${page ? '?page=' + page : ''}`);
   const viaPage = await fa('pic1', 'pgPic');
   ok("a friend gets a picture through the page that uses it, with its type", viaPage.status === 200 && /image%2Fpng/.test(viaPage.headers.get('x-info') || ''), viaPage.headers.get('x-info'));
-  ok("but no other file of the owner's account", (await fa('secret1')).status === 403 && (await fa('secret1', 'pgPic')).status === 403 && (await fa('pic1', 'pg0')).status === 403);
+  await put('p', 'pgNote', { id: 'pgNote', docId: 'doc1', items: [{ id: 'n1', t: 'nt', s: 'x', ph: [{ a: 'secret1', r: 1 }] }] }, { docId: 'doc1' });
+  ok('a photo in a sticky note of the shared notebook reaches the friend (vB16)', (await fa('secret1', 'pgNote')).status === 200);
+  ok("but no other file of the owner's account", (await fa('secret1')).status === 403 && (await fa('secret1', 'pgPic')).status === 403 && (await fa('pic1', 'pg0')).status === 403 && (await fa('pic1', 'pgNote')).status === 403);
   // vB15 (owner: "Remove from Shared" should stay removed)
   const listed = async () => ((await js(await call(fr.token, '/shared-with-me'))).shares || []).some(x => x.shareId === sh.shareId);
   const wasListed = await listed();
@@ -693,6 +699,35 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('the Pencil writes over an underlined word', penOnMark === 1, penOnMark);
     const ml = await c.ev(`const S=await import('/js/spellcheck.js');const e=S.findSpellingErrorsOnPage({id:'x',items:[{id:'t3',t:'tx',x:50,y:100,w:400,s:'Hello there\\nThe goverment',fs:20,c:'#000'}]});return e.map(m=>Math.round(m.box.y0))`);
     ok('a mark on the second line of a typed box sits on that line', ml.length === 1 && ml[0] === 126, ml);
+    // vB16 (owner: "keep making dark every time i highlight same part"): the same colour over itself is not darker
+    const hlc = await c.ev(`const R=await import('/js/render.js');const cv=document.createElement('canvas');cv.width=200;cv.height=60;const x=cv.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,200,60);
+      const s=(id,x0,x1,c)=>({id,t:'s',tool:'hl',c,w:20,p:[x0,30,.5,x1,30,.5],z:1});
+      R.drawItems(x,[s('a',10,120,'#ffd43b'),s('b',80,190,'#ffd43b'),s('c',10,190,'#74c0fc')].slice(0,2),null,false);
+      const px=X=>[...x.getImageData(X,30,1,1).data].slice(0,3).join(',');return {one:px(40),both:px(100),other:px(160)}`);
+    ok('highlighting the same place twice in one colour is not darker', hlc.one === hlc.both && hlc.both === hlc.other && hlc.one !== '255,255,255', hlc);
+    // vB16 (owner: "add option to paste photos in sticky note ... useful where no space to add any details")
+    const npDraw = await c.ev(`const R=await import('/js/render.js');${E.D}
+      const cv0=document.createElement('canvas');cv0.width=40;cv0.height=20;const g=cv0.getContext('2d');g.fillStyle='#e03131';g.fillRect(0,0,40,20);
+      const blob=await new Promise(r=>cv0.toBlob(r,'image/png'));await D.db.put('assets',{id:'nph1',mime:'image/png',name:'red.png',data:await blob.arrayBuffer(),modified:Date.now()});
+      await R.loadImage('nph1');
+      const plain={id:'n0',t:'nt',x:10,y:10,w:150,s:'Hi',fs:13,c:'#ffe066',z:1},withPh={...plain,id:'n1',ph:[{a:'nph1',r:0.5}]};
+      const cv=document.createElement('canvas');cv.width=200;cv.height=200;const x=cv.getContext('2d');R.drawItem(x,withPh);
+      const ps=R.notePhotos(withPh)[0],d=x.getImageData(Math.round(ps.x+ps.w/2),Math.round(ps.y+ps.h/2),1,1).data;
+      return {h0:R.noteH(plain),h1:R.noteH(withPh),px:[...d].slice(0,3).join(',')}`);
+    ok('a photo in a sticky note is drawn under its text and the note grows to fit', npDraw.h1 > npDraw.h0 && /^2(2\d|1\d),(4\d|[0-3]\d),(4\d|[0-3]\d)$/.test(npDraw.px), npDraw);
+    await c.ev(`document.querySelectorAll('.pop').forEach(p=>p.remove());[...document.querySelectorAll('button')].find(b=>/^Insert:/.test(b.title)).click();await new Promise(r=>setTimeout(r,250));
+      [...document.querySelectorAll('.menu .mi')].find(b=>/Sticky note/.test(b.textContent)).click();await new Promise(r=>setTimeout(r,300));`);
+    const npUi = { strip: await c.ev(`const s=document.querySelector('.note-photos');return !!s && s.getBoundingClientRect().height>10 && /Add photo/.test(s.textContent) && /Paste photo/.test(s.textContent)`) };
+    await c.ev(`const cv0=document.createElement('canvas');cv0.width=60;cv0.height=30;const g=cv0.getContext('2d');g.fillStyle='#2f9e44';g.fillRect(0,0,60,30);
+      const f=new File([await new Promise(r=>cv0.toBlob(r,'image/png'))],'green.png',{type:'image/png'});const dt=new DataTransfer();dt.items.add(f);dt.items.add(new File([f],'green2.png',{type:'image/png'}));
+      const inp=document.querySelector('.note-photos input[type=file]');inp.files=dt.files;inp.dispatchEvent(new Event('change'));
+      for(let i=0;i<40&&document.querySelectorAll('.note-photos .np').length<2;i++)await new Promise(r=>setTimeout(r,100));`);
+    npUi.thumbs = await c.ev(`return document.querySelectorAll('.note-photos .np').length`);
+    await c.ev(`document.querySelectorAll('.note-photos .np-x')[1].click();await new Promise(r=>setTimeout(r,100));const t=document.querySelector('textarea.boxed');t.value='Map';t.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));`);
+    const npSaved = await until(async () => { const n = await c.ev(`${E.D}return (await D.db.byDoc('${spDoc}'))[0].items.find(i=>i.t==='nt'&&i.s==='Map')||null`); return n && n.ph && n; }, 5000);
+    npUi.saved = npSaved ? { ph: npSaved.ph.length, r: npSaved.ph[0].r, asset: !!(await c.ev(`${E.D}return !!(await D.db.get('assets','${npSaved.ph[0].a}'))`)) } : null;
+    npUi.stripGone = await c.ev(`return !document.querySelector('.note-photos')`);
+    ok('a sticky note takes photos while typed in (Add photo, several, remove one) and keeps them', npUi.strip && npUi.thumbs === 2 && npUi.saved && npUi.saved.ph === 1 && npUi.saved.r === 0.5 && npUi.saved.asset && npUi.stripGone, npUi);
     // Owner, 2026-11-28: "increase zoom level in pdfs". Ctrl + wheel all the way in now goes to 20x (was 6x).
     await c.ev(`document.querySelectorAll('.pop').forEach(p=>p.remove())`);
     const zm = await c.ev(`${E.D}const pw=(await D.db.byDoc('${spDoc}'))[0].w;const vp=document.querySelector('.vp'),r=vp.getBoundingClientRect();

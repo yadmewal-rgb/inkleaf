@@ -18,7 +18,7 @@ import { hwOn, setHwOn, status as hwStatus, setCloudOcr, setDirectOcrReport, get
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB15';
+export const APP_VER = 'vB16';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -906,7 +906,7 @@ async function sendSharedToCf(docId) {
     const ids = new Set();
     if (p.pdf && p.pdf.a) ids.add(p.pdf.a);
     if (p.bg && p.bg.a) ids.add(p.bg.a);
-    for (const it of p.items || []) if (it.t === 'im' && it.a) ids.add(it.a);
+    for (const it of p.items || []) if (it.t === 'im' && it.a) ids.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) ids.add(q.a);
     for (const id of ids) await assetToCf(id);
     if (!onCf('p', p)) await pushRecordCf('p', p);
   }
@@ -1867,7 +1867,7 @@ async function fullPass() {
     const ids = new Set();
     for (const p of await db.all('pages')) if (!p.deleted && (p.modified || 0) > driveSince) {
       if (p.bg) ids.add(p.bg.a);
-      for (const it of p.items || []) if (it.t === 'im') ids.add(it.a);
+      for (const it of p.items || []) if (it.t === 'im') ids.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) ids.add(q.a);
     }
     for (const id of ids) if (id && !dst['a_' + id] && !(st['a_' + id] && st['a_' + id].drive)) await bridgeAsset(id);
   }
@@ -1891,7 +1891,7 @@ export async function pushDoc(docId, only) {
       if (p.deleted) continue;
       if (p.pdf && !st['a_' + p.pdf.a]) queueAsset(p.pdf.a, 'up', false, docId);
       if (p.bg && !st['a_' + p.bg.a]) queueAsset(p.bg.a, 'up', false, docId);
-      for (const it of p.items || []) if (it.t === 'im' && !st['a_' + it.a]) queueAsset(it.a, 'up', false, docId);
+      for (const it of p.items || []) if (it.t === 'im' && !st['a_' + it.a]) queueAsset(it.a, 'up', false, docId); else if (it.t === 'nt' && it.ph) for (const q of it.ph) if (!st['a_' + q.a]) queueAsset(q.a, 'up', false, docId);
     }
     for (const p of pages) if (unsent('p', p)) await pushRecord('p', p);
     const doc = await db.get('docs', docId);
@@ -2569,7 +2569,7 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
       const assetIds = new Set();
       if (pageData.pdf && pageData.pdf.a) assetIds.add(pageData.pdf.a);
       if (pageData.bg && pageData.bg.a) assetIds.add(pageData.bg.a);
-      for (const it of pageData.items || []) if (it.t === 'im' && it.a) assetIds.add(it.a);
+      for (const it of pageData.items || []) if (it.t === 'im' && it.a) assetIds.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) assetIds.add(q.a);
       for (const aid of assetIds) {
         const curAsset = await db.get('assets', aid);
         if (!curAsset || !curAsset.data) {

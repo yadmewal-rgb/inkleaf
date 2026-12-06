@@ -216,7 +216,7 @@ export async function promptScanPhotos(files, opts = {}) {
 
   const revokeAll = () => { for (const it of items) if (it.src && it.src.revoke) it.src.revoke(); };
   let active = 0;
-  let look = 'doc';
+  let look = 'color'; // owner (vB16): "make original in scan as default instead of clean document"
   let fit = 'fit';
   let destMode = 'new';
   let selectedFolder = opts.folderId || '';

@@ -185,7 +185,7 @@ function pageFiles(pg) {
   const out = new Set();
   if (pg && pg.pdf && pg.pdf.a) out.add(pg.pdf.a);
   if (pg && pg.bg && pg.bg.a) out.add(pg.bg.a);
-  for (const it of (pg && pg.items) || []) if (it && it.t === 'im' && it.a) out.add(it.a);
+  for (const it of (pg && pg.items) || []) if (it && it.t === 'im' && it.a) out.add(it.a); else if (it && it.t === 'nt' && Array.isArray(it.ph)) for (const q of it.ph) if (q && q.a) out.add(q.a);
   return out;
 }
 

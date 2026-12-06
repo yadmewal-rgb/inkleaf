@@ -1306,7 +1306,7 @@ export async function mountEditor(root, docId, opts = {}) {
     else if (kind === 'a') {
       for (const pv of pvs) {
         const pg = pv.page;
-        if (pv.rs && ((pg.pdf && pg.pdf.a === rec.id) || pg.items.some(it => it.t === 'im' && it.a === rec.id))) renderPv(pv, true);
+        if (pv.rs && ((pg.pdf && pg.pdf.a === rec.id) || pg.items.some(it => (it.t === 'im' && it.a === rec.id) || (it.t === 'nt' && it.ph && it.ph.some(q => q.a === rec.id))))) renderPv(pv, true);
       }
     }
   }
@@ -2319,7 +2319,8 @@ export async function mountEditor(root, docId, opts = {}) {
     const page = a.pv.page;
     if (!pages.includes(page)) return; // the page went away while PDF text was being read
     addItems(page, items);
-    if (a.pv.rs) {
+    if (a.pv.rs && items.some(it => it.tool === 'hl')) paintInk(a.pv); // vB16: the same colour over itself is not darker
+    else if (a.pv.rs) {
       const c = a.pv.ink.getContext('2d');
       xf(c, a.pv);
       for (const it of items) {
@@ -3191,7 +3192,8 @@ export async function mountEditor(root, docId, opts = {}) {
       if (b.kind === 'nt') {
         ta.style.padding = R.NOTE_PAD * scale + 'px';
         ta.style.height = 'auto';
-        ta.style.height = Math.max(ta.scrollHeight, b.w * 0.7 * scale) + 'px';
+        ta.style.height = Math.max(ta.scrollHeight, (b.strip ? 0 : b.w * 0.7) * scale) + 'px';
+        if (b.strip) Object.assign(b.strip.style, { left: sx + 'px', top: sy + parseFloat(ta.style.height) + 'px', width: b.w * scale + 'px', padding: `0 ${R.NOTE_PAD * scale}px ${R.NOTE_PAD * scale}px` });
       } else {
         ta.style.padding = `${3 * scale}px ${4 * scale}px`;
         ta.style.height = b.h * scale + 'px';
@@ -3929,6 +3931,7 @@ export async function mountEditor(root, docId, opts = {}) {
     ta.value = val;
     boxEd = { pv, item, kind, r, c, ta, x, y, w, h: hh, fs };
     overlay.append(ta);
+    if (kind === 'nt' && !readOnly) notePhotoStart(boxEd);
     if (kind === 'nt') { paintInk(pv); }
     positionOverlays();
     ta.addEventListener('input', () => positionOverlays());
@@ -3944,6 +3947,67 @@ export async function mountEditor(root, docId, opts = {}) {
     ta.focus();
   }
 
+  // vB16 (owner: "add option to paste photos in sticky note ... it is useful where no space to add any details"):
+  // while a note is being typed in, its photos show under the text with a remove button each, plus "Add photo" and
+  // "Paste photo"; pasting a picture into the note's text adds it too. Saved with the note when it closes (b.ph).
+  function notePhotoStart(b) {
+    b.ph = (b.item.ph || []).slice();
+    const strip = h('div', { class: 'note-photos' });
+    strip.style.background = b.item.c || '#ffe066';
+    const list = h('div', { class: 'np-list' });
+    const pick = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => { addNotePhotos(b, [...pick.files]); pick.value = ''; } });
+    const pasteBtn = h('button', { class: 'btn sm', type: 'button', onclick: async () => {
+      try {
+        const out = [];
+        for (const ci of (navigator.clipboard && navigator.clipboard.read ? await navigator.clipboard.read() : [])) {
+          const t = ci.types.find(x => x.startsWith('image/'));
+          if (t) out.push(new File([await ci.getType(t)], 'Pasted photo', { type: t }));
+        }
+        if (out.length) addNotePhotos(b, out); else toast('No photo copied. Copy a photo first, then tap Paste photo.', 2600);
+      } catch { toast('This browser did not allow reading the copied photo. Use Add photo instead.', 2800); }
+    } }, 'Paste photo');
+    const bar = h('div', { class: 'np-bar' },
+      h('button', { class: 'btn sm', type: 'button', onclick: () => pick.click() }, 'Add photo'), pasteBtn, pick);
+    strip.append(list, bar);
+    b.strip = strip;
+    b.fillPhotos = () => {
+      list.replaceChildren(...b.ph.map((q, i) => {
+        const im = h('img', { alt: 'Photo in the note' });
+        R.loadImage(q.a).then(x => { if (x) im.src = x.src; });
+        return h('div', { class: 'np' }, im,
+          h('button', { class: 'np-x', type: 'button', title: 'Take this photo out of the note', html: I.close, onclick: () => { b.ph.splice(i, 1); b.fillPhotos(); positionOverlays(); } }));
+      }));
+    };
+    b.fillPhotos();
+    b.ta.addEventListener('paste', e => {
+      const cd = e.clipboardData;
+      if (!cd) return;
+      let files = [...(cd.files || [])].filter(x => x.type && x.type.startsWith('image/'));
+      if (!files.length) files = [...(cd.items || [])].filter(x => x.type && x.type.startsWith('image/')).map(x => x.getAsFile()).filter(Boolean);
+      if (!files.length) return; // plain text pastes as text
+      e.preventDefault();
+      addNotePhotos(b, files);
+    });
+    overlay.append(strip);
+  }
+  async function addNotePhotos(b, files) {
+    for (const file of files) {
+      try {
+        const a = await imageAsset(file, 1600);
+        b.ph.push({ a: a.id, r: Math.round((a.h / Math.max(1, a.w)) * 1e4) / 1e4 });
+        await R.loadImage(a.id);
+      } catch (err) { toast('Could not add that photo: ' + err.message, 2600); }
+    }
+    if (boxEd === b) { b.fillPhotos(); positionOverlays(); return; }
+    // the note was closed meanwhile: the photos go into it now
+    const pg = b.pv.page, cur = pg.items.find(it => it.id === b.item.id) || pg.items.find(it => it.t === 'nt' && it.m >= b.item.m && it.x === b.item.x && it.y === b.item.y);
+    if (!cur) return;
+    const nu = { ...cur, ph: [...(cur.ph || []), ...b.ph.filter(q => !(cur.ph || []).some(o => o.a === q.a))] };
+    removeItems(pg, [cur]); addItems(pg, [nu]);
+    pushUndo({ pageId: pg.id, remove: [cur], add: [nu] });
+    paintInk(b.pv); dirty(pg);
+  }
+
   // Returns the item as it is after the change.
   function commitBox() {
     const b = boxEd;
@@ -3954,7 +4018,11 @@ export async function mountEditor(root, docId, opts = {}) {
     const pg = b.pv.page, old = b.item;
     if (!pg.items.includes(old)) { paintInk(b.pv); return null; } // removed meanwhile (undo, another device)
     let nu = null;
-    if (b.kind === 'nt' && v !== (old.s || '')) nu = { ...old, s: v };
+    if (b.strip) b.strip.remove();
+    if (b.kind === 'nt') {
+      const ph = b.ph || old.ph || [], phChanged = JSON.stringify(ph) !== JSON.stringify(old.ph || []);
+      if (v !== (old.s || '') || phChanged) { nu = { ...old, s: v }; if (ph.length) nu.ph = ph; else delete nu.ph; }
+    }
     if (b.kind === 'tb') {
       const cur = (old.cells && old.cells[b.r] && old.cells[b.r][b.c]) || '';
       if (v !== cur) {
@@ -7668,7 +7736,7 @@ export async function mountEditor(root, docId, opts = {}) {
     for (const pv of pvs) {
       if (!pv.rs) continue;
       if (pv.page.bg && pv.page.bg.a === id) renderPv(pv, true);
-      else if (pv.page.items.some(it => it.t === 'im' && it.a === id)) queueInk(pv);
+      else if (pv.page.items.some(it => (it.t === 'im' && it.a === id) || (it.t === 'nt' && it.ph && it.ph.some(q => q.a === id)))) queueInk(pv);
     }
   });
 
