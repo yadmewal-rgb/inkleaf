@@ -1,6 +1,33 @@
 # Handoff
 
-**Written:** 2026-12-06 13:08 IST, by agy (Antigravity).
+**Written:** 2026-12-06 ~14:15 IST, by Claude Code. **State:** vB14 LIVE; **vB15 (9488875) + vB16 (6f40cc1) committed
+locally, FULL CHECK 291/291 "ready to publish", NOT pushed** (waiting for the owner's "push").
+
+## vB15 (owner chose: friends' writing saved on the server; Remove from Shared sticks; Claude builds it)
+- Server `PUT /live/:share/blob/p/:id` (canWrite, signed in, existing page of the notebook, no new files, base/409);
+  guest blob `a` needs `?page=` of a page that uses it (+ `X-Info` mime/name, `X-Seq`); `/live/doc` reads all pieces of
+  the notebook record and never scans page rows (34 rows, was 3,004 with `size >= 0` in the SQL); `inbox_hidden` +
+  `POST /shared-with-me/hide`.
+- sync.js: `pushGuest` (seen.m[pageId] = modified when last in step; permission from seen.canWrite, NOT doc.canWrite:
+  an open editor saves an older doc copy), `guestTookIn` (owner's live strokes not sent back), fetchLiveDoc merges unsent
+  writing, `pullSharedCf` (owner on Drive route, once a minute, own `sharedCursor`), `hideShared`, `savedDocs` in pushNow,
+  editor: erase never earlier than the stroke (same-ms zombie).
+- NOT done from agy's list (still open): guest docs in backups/annotated PDFs/hwsearch, readOnly bypasses, card page ids
+  on copies, spellcheck/timer/memory items (vB16 plan of agy), privacy.html drive.file.
+- `vendor/hw/` (87 MB) and `_test/` NOT deleted: they are in .git/info/exclude (never published, laptop only);
+  `_test/gn.goodnotes` may be the owner's real GoodNotes file. Ask the owner.
+
+## vB16 (owner, 2026-12-06: photos in sticky notes "useful where no space to add any details"; highlighter "keep making
+dark every time i highlight same part"; "make original in scan as default"; web search: owner said "Not now")
+- Notes: `ph: [{a, r}]`, render.js `notePhotos`/`noteH`; editor `notePhotoStart`/`addNotePhotos` (Add photo, Paste photo,
+  paste into the note text, x to remove); every page-files list knows note photos (db, sync x4, worker pageFiles, export).
+- Highlighter: render.js `drawHighlights` (scratch canvas per colour, emptied after), editor repaints ink after a
+  highlighter stroke, export one path per colour+width. While drawing, the live stroke can still look darker for a moment.
+- Scan: `let look = 'color'`.
+
+---
+
+**Earlier, 2026-12-06 13:08 IST, by agy (Antigravity).**
 **State:** **vB14 LIVE** (`ad3a523`; `after-publish.mjs` ALL GOOD; `tests/check.mjs --quick` 79/79 passed; `/meter` OK). Local `main` has only doc commits ahead of `origin/main`; zero code files changed in this pass.
 **What the owner asked:**
 - "check inkleaf", then `/browser` (opened live site in Chrome, 0 console errors), then selected **"Deeply inspect Inkleaf for bugs or improvements and make a plan first"**, then **"just save this to handoff"**.
