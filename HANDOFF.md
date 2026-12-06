@@ -1,5 +1,59 @@
 # Handoff
 
+**Written:** 2026-12-06 13:08 IST, by agy (Antigravity).
+**State:** **vB14 LIVE** (`ad3a523`; `after-publish.mjs` ALL GOOD; `tests/check.mjs --quick` 79/79 passed; `/meter` OK). Local `main` has only doc commits ahead of `origin/main`; zero code files changed in this pass.
+**What the owner asked:**
+- "check inkleaf", then `/browser` (opened live site in Chrome, 0 console errors), then selected **"Deeply inspect Inkleaf for bugs or improvements and make a plan first"**, then **"just save this to handoff"**.
+
+## Done (Read-only Deep Audit & Verified 2-Phase Plan; NO code edited)
+- Verified `node tests/check.mjs --quick` (79/79), `node tests/rows.mjs --why`, `node tests/after-publish.mjs`, live `/meter`, and static icon/dictionary/collision checks.
+- **Phase 1 (`vB15` — Security, Data Integrity & Sync, verified in source):**
+  1. **Guest sharing & asset isolation (`server/worker.js`, `js/sync.js`, `js/library.js`, `js/hwsearch.js`):**
+     - `worker.js:803-824` (`GET /live/:shareId/blob/a/:id`): checks `d` and `p`, **no membership check for `k === 'a'`** (any valid share holder can read any owner asset) and omits asset `info` (`mime`/`name`), so `sync.js:2501` saves `'application/octet-stream'`.
+     - `worker.js:788-792`: empty `pageIds` in `GET /live/:shareId/doc` scans all `recs` page rows.
+     - `worker.js:848, 873`: `POST /share/:docId` preserves `shares.canWrite` locally but writes request's `canWrite` (`false` from `shareFolder`) to `inbox_shares`.
+     - `worker.js:1395-1398` + `editor.js:7622-7626` + `sync.js:2506`: `canWrite` guest WS deltas are broadcast-only and lost if owner doesn't have the doc open.
+     - `sync.js:1808, 1828`: `fullPass` loops all `db.keys('assets')` including guest-only assets & deleted tombstones; `annotatedPass` (`573`), `exportBackup` (`2211`), `autoBackup` (`3990`), `driveDaily` (`4040`), `promptImportPdf` (`library.js:196`), and `indexAll` (`hwsearch.js:877`) don't skip `isGuestDoc(d)`.
+     - `library.js:1109-1122` ("Save a personal copy"): `duplicateDoc(fresh)` triggers `db-write` before `liveShare`/`canWrite`/`shared` are deleted. `notebookFile` (`sync.js:2237`) keeps `liveShare, canWrite, shared, journal`; `restoreCopy` (`4057`) keeps stale `p.hw` and doesn't strip share markers.
+  2. **Large-PDF export (`>= 40 MB`) collisions & annotations (`js/pdfappend.js:232-238, 250`, `js/export.js:93, 182`):**
+     - Reproduced with `vendor/pdf-lib.min.js`: `mm.set(a, c)` overwrites original `/ExtGState` (`GS-9742682568`) & `/XObject` (`Image-...`) keys when two `pdf-lib` docs collide; `!plain` (rotated/cropped) pages drop `Annots` and skip `annotOverlay`.
+  3. **Zombie strokes & sync gaps (`js/editor.js`, `js/sync.js`, `js/hwsearch.js`):**
+     - `editor.js:1139` (`addItems`) uses `Date.now() + 1` while `removeItems` (`1129`) / `eraseAt` (`2405`) use `Date.now()`: same-ms undo/restore + erase leaves `dels[id] < it.m`, resurrecting deleted strokes in `mergePage` (`sync.js:1377`).
+     - `sync.js:2033-2047` (`pushNow`): when `openDocs.size > 0`, skips non-open dirty docs/pages yet advances `pushedSeq`. `pushDoc` (`1855-1857`) ignores `!dst['a_' + id]` on Drive/bridge. `fullPass` (`1807-1824`) skips `assetDels` on Drive and clears `assetDels` blindly (`[]`) on Cloudflare.
+     - `hwsearch.js:633-637` (`saveHw`): writes `fresh` non-silently (self-loops `db-write`), doesn't bump `modified` so `hw` never syncs (`sync.js:996`), and `mergePage` (`1379`) / `absorbPage` (`editor.js:1337`) drop `hw`.
+     - `editor.js:6781` (`pickedToNotebook`): updates `dest` in IDB without notifying an open split-screen sibling pane.
+  4. **`readOnly`/`guestLocked` bypasses, sorting & cards (`js/editor.js`, `js/library.js`, `js/app.js`, `js/db.js`):**
+     - Unchecked mutations in `readOnly`/`guestLocked`: pull-to-add (`editor.js:1780`), hotkeys (`7338-7352` Ctrl+Z/Y/X, Del/Backspace), rename (`77-80`), bookmark (`83`), Add page (`101, 7222`), spell fix (`1072`), restore version (`1284`), margins (`6448`), template/delete (`7252, 7327`), flashcard edits (`5964`); `updateIndicator` (`1114-1120`), open (`7630`), close (`7572`) call `touchDoc` on readOnly/guest and can race `docDirty`.
+     - `library.js`: `"Last edited"` uses `d.modified` (`434, 449, 1470, 1487, 1573, 1577`) instead of `editedAt(d)`; `"Last opened"` (`1574`) & `chooseNotebook` (`343`) pass `b.id` string to `openedAt()`, ignoring synced `doc.lastOpened`; `app.js:62-68` & `editor.js:42-44` ignore newer synced `doc.lastPage`.
+     - `db.js:348` (`duplicateDoc`), `editor.js:5735` (`verCopy`), `sync.js:4057` (`restoreCopy`) don't remap `cards[i].p` to new page IDs (`duplicateDoc` also keeps `journal`).
+- **Phase 2 (`vB16` — Spellcheck, Timer, Memory, AI & Cleanup):**
+  5. **Spellcheck (`spellcheck.js:189`, `editor.js:944-956, 1086-1089, 1478`):** `ladies'`/`buses'`/`classes'` fail `pieceOk` (`slice(0, -2)` instead of `-1`); `applySpellCorrection` strips punctuation from `mark.word`; `updateSpellMarks` skips `hw.pm === page.modified`; pointer-capture leak when `textEd || boxEd` is active and pan/tap fires under popover.
+  6. **Timer, updates, outlines & CSS (`editor.js`, `editor-consts.js`, `sync.js`, `app.js`, `library.js`, `css/app.css`):** missing `TM.focusDur` (`editor.js:5249` loads `TM.dur`); `5527` rewrites `playBtn.innerHTML` 4x/s; `5516` `Math.round` skew; `5478` timeouts not cleared on `destroy()`; presets/tags not persisted; `sync.js:3922` reloads before `reg.update()` finishes; `app.js:238` `if (!hadCopy)` hides toast; `editor.js:4846` `fillOutlines` lacks staleness token; `library.js:208, 212, 254` & `app.css:482-483` use undefined CSS vars (`--surface-1`, `--text`, `--surface-hover`, `--line-bright`); `library.js:500` omits `pg` in `pageIndex(pg.id)`; `library.js:1734` merges shared folders by raw `folderName` across different owners.
+  7. **iPad memory & AI (`render.js`, `pageshots.js`, `export.js`, `editor.js`, `pdfrender.js`, `pdftools.js`, `goodnotes.js`, `hwsearch.js`, `worker.js`):** unrevoked ObjectURLs (`render.js:709-715`) & unbounded `imgs`/`docs`/`regionCache`/`pdftools` caches; unzeroed temp canvases (`export.js:131, 248, 269, 279`, `editor.js:2957, 4256, 4665, 5786, 5836, 5892, 6048, 6078, 6299, 6303, 7568`); missing `page.cleanup()` (`pdftools.js`, `goodnotes.js`); `hwsearch.js:315-380` mutates `sessionActiveModel` on direct fail & steps down on empty `[]` (note: `pdftools.js:228` DOES use `countedFetch` + line `253` `call()`, just lacks `serviceOk('hw')` & direct fallback); `hwsearch.js:820` polls while hidden; `worker.js:508, 1122` counts failed/501 `/ocr` & `/ai/outline` calls and ignores selected model.
+  8. **Cleanup (`privacy.html`, `vendor/hw/`, `_test/`):** `privacy.html` still omits `drive.file`; `vendor/hw/` (~86.3 MB) & `_test/gn.goodnotes` (8.81 MB) are completely unreferenced.
+
+## Half-done / Not run yet
+- Baseline & post-fix full Chrome suite `tests/check.cmd` (`library`, `writing`, `devices`, `opening`) was NOT run yet (waiting for owner OK to take over Chrome tab ~2 min).
+- Implementation plan saved in agy artifacts (`implementation_plan.md`); waiting for owner answers & approval before editing code.
+
+## Exact next step
+1. Get owner answers on the 4 open questions below, then ask OK to run baseline `tests/check.cmd`.
+2. Implement **Phase 1 (`vB15`)** fixes + regression tests in `tests/check.mjs`, run `tests/check.cmd`, push on approval, and run `tests/after-publish.cmd`.
+3. Implement **Phase 2 (`vB16`)** fixes + cleanup + tests, verify, and publish.
+
+## What is live
+- **vB14 (`ad3a523`)** on GitHub Pages and Cloudflare Worker `inkleaf-sync` (checked 2026-12-06: `ALL GOOD`).
+
+## What the owner must do
+Answer these 4 questions before Phase 1 starts:
+1. May I run `tests/check.cmd` (~2 min in your Chrome tab) before & after the fixes?
+2. Should `canWrite` friends' edits be saved to your sync server (`PUT /live/:shareId/page/:pid`), or stay live-only while you are online?
+3. Should **"Remove from Shared"** persist across syncs instead of coming back on next fetch?
+4. May I delete the unused ~95.1 MB files in `vendor/hw/` and `_test/gn.goodnotes`?
+
+---
+
+## Earlier: vB14 (2026-12-06, LIVE at ad3a523)
 **Written:** 2026-12-06, by Claude Code. **State:** **vB14 LIVE** (ad3a523, check 273/273, after-publish ALL GOOD).
 
 ## vB14 (2026-12-06): pop-ups covering the whole page
