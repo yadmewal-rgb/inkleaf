@@ -1,7 +1,8 @@
 # Handoff
 
-**Written:** 2026-12-06 ~14:15 IST, by Claude Code. **State:** vB14 LIVE; **vB15 (9488875) + vB16 (6f40cc1) committed
-locally, FULL CHECK 291/291 "ready to publish", NOT pushed** (waiting for the owner's "push").
+**Written:** 2026-12-06 ~14:15 IST, by Claude Code. **State:** **vB16 LIVE** (pushed 9df567b on the owner's "ok", after-publish ALL GOOD). vB15 (9488875) + vB16 (6f40cc1), FULL CHECK
+291/291. Next: the owner and a friend try friends' writing for real (friends need vB15+ too); owner's answer about
+deleting `_test/gn.goodnotes` and `vendor/hw` still open.
 
 ## vB15 (owner chose: friends' writing saved on the server; Remove from Shared sticks; Claude builds it)
 - Server `PUT /live/:share/blob/p/:id` (canWrite, signed in, existing page of the notebook, no new files, base/409);
