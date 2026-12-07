@@ -369,10 +369,11 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
   for (let n = 0; n < 2; n++) await call(own.token, `/part/up1/${n}`, { method: 'PUT', body: new Uint8Array(1000) });
   ok('big files arrive in pieces', (await call(own.token, '/commit/a/big1?size=2000', { method: 'POST', body: JSON.stringify({ up: 'up1', parts: 2 }) })).status === 200);
   ok('files can be deleted', (await call(own.token, '/blob/a/big1', { method: 'DELETE' })).status === 200);
-  // vB20: the AI explain route exists for signed-in people only (no Gemini key in the test service: it says so)
+  // vB20/vB21: the AI explain route (meaning, translate, search) exists for signed-in people only (no Gemini key in the test service: it says so)
   const ax = await call(own.token, '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'meaning', text: 'mens rea' }) });
+  const axSearch = await call(own.token, '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'search', text: 'Mudumalai Tiger Reserve' }) });
   const axOut = await call('22222.fake', '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'meaning', text: 'x' }) });
-  ok('the AI meaning/translation route answers signed-in people only', ax.status === 501 && /no-gemini-key/.test(await ax.text()) && axOut.status === 401, { in: ax.status, out: axOut.status });
+  ok('the AI meaning/translation/search route answers signed-in people only', ax.status === 501 && axSearch.status === 501 && /no-gemini-key/.test(await ax.text()) && axOut.status === 401, { in: ax.status, search: axSearch.status, out: axOut.status });
   const me = await call(own.token, '/me', { headers: { Origin: WEB } });
   const meBody = await js(me);
   ok('the app can read the usage count', /X-CF-Calls/i.test(me.headers.get('access-control-expose-headers') || '') && !!me.headers.get('x-cf-calls-today') && !!me.headers.get('x-cf-total-today'));
@@ -749,6 +750,65 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       const g={kind:'pdf',words:[{t:'inter-',x:10,y:10,w:30,h:10,run:1},{t:'national',x:10,y:24,w:40,h:10,run:2},{t:'law',x:55,y:24,w:15,h:10,run:2}]};
       return {txt:T.selText(g,0,2),runs:T.lineRuns(g.words,0,2).length,at:T.wordAt([g],60,28,2)?.i,near:T.nearestWord(g,200,29)}`);
     ok('selected PDF words join up across a hyphen at a line end, line by line', tw.txt === 'international law' && tw.runs === 2 && tw.at === 2 && tw.near === 2, tw);
+    // vB21 (owner: show what the app understood for handwritten text, Google Search in the box, and Copy image for Wikipedia)
+    const hwDoc = await c.ev(`${E.D}const d=await D.createDoc({title:'HWTest'});const p=(await D.db.byDoc(d.id))[0];const now=Date.now();
+      p.modified=now;p.items=[
+        {id:'s1',t:'s',tool:'pen',c:'#000',w:3,p:[80,120,.5,180,120,.5],z:1,m:now},
+        {id:'s2',t:'s',tool:'pen',c:'#000',w:3,p:[195,120,.5,255,120,.5],z:2,m:now}
+      ];
+      p.hw={v:2,pm:now,r:[{t:'Mudumalai Tiger',ids:['s1','s2'],w:[{t:'Mudumalai',ids:['s1']},{t:'Tiger',ids:['s2']}]}]};
+      await D.db.put('pages',p);return d.id`);
+    await c.ev(noPops + `location.hash='#/d/${hwDoc}'`);
+    await until(() => c.ev(`return [...document.querySelectorAll('.world > *')].some(e=>e.getBoundingClientRect().width>50)`), 5000);
+    const hwRes = await c.ev(`${E.D}const pg=(await D.db.byDoc('${hwDoc}'))[0];
+      const pr=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50)[0],k=pr.width/pg.w;
+      const x=pr.left+130*k,y=pr.top+120*k,v=document.querySelector('.vp');
+      const o=t=>({pointerId:14,pointerType:'pen',pressure:.5,clientX:x,clientY:y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true});
+      const realFetch=window.fetch,oldKey=localStorage.getItem('inkleaf.geminiKey'),realWrite=navigator.clipboard.write;
+      const cv=document.createElement('canvas');cv.width=4;cv.height=4;cv.getContext('2d').fillRect(0,0,4,4);
+      const pngBlob=await new Promise(r=>cv.toBlob(r,'image/png'));
+      const reply=(o2)=>new Response(JSON.stringify(o2),{status:200,headers:{'Content-Type':'application/json'}});
+      let wroteImg=false,sawTools=false;
+      localStorage.setItem('inkleaf.geminiKey','test-key-vB21');
+      navigator.clipboard.write=async items=>{wroteImg=Array.isArray(items)&&items.some(it=>it.types&&it.types.includes('image/png'));return realWrite.call(navigator.clipboard,items);};
+      window.fetch=async(u,op)=>{u=String(u);
+        if(/generativelanguage\\.googleapis/.test(u)){
+          const body=JSON.parse(op?.body||'{}');
+          sawTools=Array.isArray(body.tools)&&body.tools.some(x=>x.google_search);
+          return reply({candidates:[{content:{parts:[{text:'Mudumalai Tiger Reserve is a protected reserve in Tamil Nadu.'}]},groundingMetadata:{groundingChunks:[{web:{uri:'https://en.wikipedia.org/wiki/Mudumalai_National_Park',title:'Mudumalai National Park'}}]}}]});
+        }
+        if(/translate\\.googleapis/.test(u))return reply([[['मुदुमलाई टाइगर','Mudumalai Tiger']],null,'en']);
+        if(/list=search/.test(u))return reply({query:{search:[{title:'Mudumalai National Park'}]}});
+        if(/page\\/summary/.test(u))return reply({title:'Mudumalai National Park',extract:'Protected tiger reserve in Tamil Nadu.',thumbnail:{source:'https://thumb.wikimedia.org/test-mtr.png'},content_urls:{desktop:{page:'https://en.wikipedia.org/wiki/Mudumalai_National_Park'}}});
+        if(/thumb\\.wikimedia\\.org\\/test-mtr\\.png/.test(u))return new Response(pngBlob,{status:200,headers:{'Content-Type':'image/png'}});
+        return realFetch(u,op);
+      };
+      const wait=async f=>{for(let i=0;i<40;i++){const r=f();if(r)return r;await new Promise(r=>setTimeout(r,100));}return null;};
+      try{
+        v.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown')));await wait(()=>document.querySelector('.tsel-run'));
+        v.dispatchEvent(new PointerEvent('pointerup',o('pointerup')));await new Promise(r=>setTimeout(r,200));
+        const hw1=document.querySelector('.tsel-hw:not([hidden]) .tsel-hw-txt')?.textContent||'';
+        const tap=l=>[...document.querySelectorAll('.tsel-btns .btn')].find(b=>b.textContent.trim()===l)?.click();
+        tap('Select all');await new Promise(r=>setTimeout(r,150));
+        const hw2=document.querySelector('.tsel-hw:not([hidden]) .tsel-hw-txt')?.textContent||'';
+        tap('Translate');const tr=await wait(()=>document.querySelector('.tsel-big')?.textContent);
+        const hwInTr=document.querySelector('.tsel-hw:not([hidden]) .tsel-hw-txt')?.textContent||'';
+        tap('Search');const gAns=await wait(()=>document.querySelector('.tsel-src')?.href?document.querySelector('.tsel-ans-body .tsel-text')?.textContent:'');
+        const srcHref=document.querySelector('.tsel-src')?.getAttribute('href')||'';
+        [...document.querySelectorAll('.tsel-tab')].find(b=>b.textContent.trim()==='Wikipedia')?.click();
+        const copyImgBtn=await wait(()=>[...document.querySelectorAll('.tsel-ans-foot .btn')].find(b=>b.textContent.trim()==='Copy image'));
+        copyImgBtn?.click();await wait(()=>wroteImg);
+        return {hw1,hw2,tr,hwInTr,gAns,srcHref,sawTools,hasCopyImg:!!copyImgBtn,wroteImg};
+      }finally{
+        window.fetch=realFetch;navigator.clipboard.write=realWrite;
+        if(oldKey===null)localStorage.removeItem('inkleaf.geminiKey');else localStorage.setItem('inkleaf.geminiKey',oldKey);
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      }`);
+    ok('handwritten text shows what the app understood in blue highlight and Translate, Search shows Google + Wikipedia Copy image',
+      hwRes.hw1 === 'Mudumalai' && hwRes.hw2 === 'Mudumalai Tiger' && hwRes.hwInTr === 'Mudumalai Tiger'
+      && hwRes.tr === 'मुदुमलाई टाइगर' && hwRes.sawTools && /Tamil Nadu/.test(hwRes.gAns)
+      && hwRes.srcHref === 'https://en.wikipedia.org/wiki/Mudumalai_National_Park'
+      && hwRes.hasCopyImg && hwRes.wroteImg, hwRes);
     const ml = await c.ev(`const S=await import('/js/spellcheck.js');const e=S.findSpellingErrorsOnPage({id:'x',items:[{id:'t3',t:'tx',x:50,y:100,w:400,s:'Hello there\\nThe goverment',fs:20,c:'#000'}]});return e.map(m=>Math.round(m.box.y0))`);
     ok('a mark on the second line of a typed box sits on that line', ml.length === 1 && ml[0] === 126, ml);
     // vB16 (owner: "keep making dark every time i highlight same part"): the same colour over itself is not darker

@@ -1,6 +1,27 @@
 # Handoff
 
-**Written:** 2026-12-06 ~19:55 IST, by Claude Code. **State:** **vB20 LIVE** (pushed ffc7b37 on the owner's "push", after-publish ALL GOOD incl. Cloudflare build; FULL CHECK 301/301).
+**Written:** 2026-12-07 21:23 IST, by agy (Antigravity). **State:** **vB21 ready locally (NOT pushed yet)**.
+- **What the owner asked:** "in inkleaf , option to copy image shown in tap and hold- search-wikipidia, in can google search be shown here? , when click on translate or even when text in highlighted in blue in case of handwritten text should show the text to show what the app undwerstood by the handwritten part" (plus two iPad screenshots showing Search → Wikipedia returning "Vanni Arasu" for "Mudumalai Tiger Reserve (MTR)" and "Visual crowding" for "crowding").
+- **Done (committed locally, not pushed):**
+  - `js/lookup.js` + `server/worker.js`: added `webSearch(text, context)` and `POST /ai/explain` `kind: 'search'` using Gemini `tools: [{ google_search: {} }]` (returns plain-text summary + deduplicated `https://` `groundingMetadata.groundingChunks` source links); improved `wiki()` (`srlimit=3` word-overlap ranking + parenthetical fallback); added `imagePngBlob(url)` to convert Wikipedia thumbnails to PNG on a zeroed canvas.
+  - `js/editor.js` + `css/app.css`:
+    - Added `.tsel-hw` ("Read as ...") inside `.tsel-bar` whenever `tsel.group.kind === 'hw'` — visible immediately when handwritten text is highlighted in blue and stays visible in Translate / Meaning / Search; updates when selection pins move.
+    - Updated `tselAnswer('search')` with `Google` / `Wikipedia` mode pills in the header (defaults to `Google`, falls back to `Wikipedia` if AI setup/key is missing), clickable `.tsel-src` source links + `Copy` + `Open in Google`, and in Wikipedia view added `Copy` (text) + `Copy image` button (Promise-in-`ClipboardItem` with Blob fallback) + `-webkit-touch-callout: default` on `.tsel-img`.
+  - `sw.js` & `js/sync.js`: bumped to `vB21` (`CACHE = 'inkleaf-vB21'`, `APP_VER = 'vB21'`).
+  - `tests/check.mjs`: extended server `/ai/explain` check for `kind: 'search'` and added browser `writing` check for `vB21` (`Read as` on `hw` strokes, `Search` Google grounding + source link, `Wikipedia` `Copy image` clipboard write).
+  - Verified: `node tests/check.mjs --quick` passed **93/93** (`Ready to publish` for code/server checks); visually tested in Antigravity browser (`http://localhost:8080/?profile=vb21demo`) with `0` console errors (`Search` -> Wikipedia fallback with Flag of India thumbnail + `Copy image` toast `Picture copied` + `Translate` Hindi `भारत`).
+- **Half-done / Not run yet:**
+  - Full Chrome suite `tests/check.cmd` (`library`, `writing`, `devices`, `opening`) NOT run yet (waiting for owner OK to take over Chrome tab ~2 min).
+  - Real Gemini `google_search` grounding response (live key/worker) and real iPad/phone handwritten selection NOT tested live yet.
+- **Exact next step:**
+  1. Get owner OK to run `tests/check.cmd` (~2 min in their Chrome tab) to verify the new `writing` check (`vB21`) passes end-to-end.
+  2. On owner approval, `git push` `main` (updates GitHub Pages + Cloudflare Worker `inkleaf-sync`), then run `tests/after-publish.cmd`.
+- **What is live:** **vB20** (`4e9c938` / `7f88a13` on GitHub Pages & Cloudflare Worker; vB21 is local only).
+- **What the owner must do:** Say yes to running `tests/check.cmd` in Chrome, then push to publish `vB21` and test on iPad.
+
+---
+
+**Earlier, 2026-12-06 ~19:55 IST, by Claude Code.** **State:** **vB20 LIVE** (pushed ffc7b37 on the owner's "push", after-publish ALL GOOD incl. Cloudflare build; FULL CHECK 301/301).
 Next: the owner tries Translate/Meaning/Search in the box on the iPad and phone (real Gemini answers not yet seen).
 Owner's words: "when we tap and hold any text, cant we open translate, meaning, search in the same box?" -> chose
 "build C, hindi default" (C = free services first, Gemini where they cannot help).

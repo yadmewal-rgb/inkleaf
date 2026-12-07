@@ -3943,12 +3943,41 @@ body.split-dragging canvas {
   gap: 2px;
 }
 
+/* vB21: recognized handwriting preview shown above the buttons whenever handwritten text is highlighted */
+.tsel-hw {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 8px 6px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--line);
+  max-height: 74px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-user-select: text;
+  user-select: text;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.tsel-hw-lbl {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tsel-hw-txt {
+  color: var(--ink);
+  word-break: break-word;
+}
+
 .tsel-btn.on {
   background: var(--accent);
   color: #fff;
 }
 
-/* vB20: the answer (translation, meaning, Wikipedia) under the buttons, in the same box */
+/* vB20: the answer (translation, meaning, Wikipedia, Google search) under the buttons, in the same box */
 .tsel-ans {
   border-top: 1px solid var(--line);
   margin-top: 3px;
@@ -3967,6 +3996,61 @@ body.split-dragging canvas {
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
+}
+
+.tsel-tabs {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.tsel-tab.on {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.tsel-note {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.tsel-srcs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.tsel-src {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.tsel-src:hover {
+  border-color: var(--accent);
+}
+
+.tsel-src-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tsel-src-host {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .tsel-lang {
@@ -4012,6 +4096,9 @@ body.split-dragging canvas {
   max-height: 96px;
   margin: 0 0 6px 8px;
   border-radius: 6px;
+  -webkit-touch-callout: default;
+  -webkit-user-select: auto;
+  user-select: auto;
 }
 
 .tsel-title {
