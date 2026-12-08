@@ -626,7 +626,7 @@ export function groupTopics(entries, q = '') {
     for (const t of e.rec.terms || []) if (t && t.term) add('term', String(t.term).trim(), e);
   }
   const list = [...groups.values()].map(g => ({ ...g, label: [...g.names].sort((a, b) => b[1] - a[1])[0][0] }));
-  list.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'topic' ? -1 : 1) || b.pages.length - a.pages.length || a.label.localeCompare(b.label));
+  list.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'topic' ? -1 : 1) || b.pages.length - a.pages.length || a.label.localeCompare(b.label, undefined, { numeric: true })); // Article 21 before Article 226
   return list;
 }
 
