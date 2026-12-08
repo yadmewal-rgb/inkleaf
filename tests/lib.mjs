@@ -194,11 +194,18 @@ export function ownChrome(opts = {}) {
       });
       return true;
     },
-    async open(web) {
-      if (!EXE) { fail('Google Chrome was not found on this computer'); throw new Error(tab.closed); }
-      spawn(EXE, [`${web}/__check?k=${key}`], { detached: true, stdio: 'ignore' }).unref(); // a new tab, if Chrome is already running
-      for (let i = 0; i < 120 && !connected; i++) await new Promise(r => setTimeout(r, 250));
-      if (!connected) { fail('the check tab did not open in Chrome'); throw new Error(tab.closed); }
+    async open(web, opts2 = {}) {
+      const url = `${web}/__check?k=${key}`;
+      if (opts2.wait) {
+        console.log('CHECK_URL=' + url);
+        for (let i = 0; i < 360 && !connected; i++) await new Promise(r => setTimeout(r, 250));
+        if (!connected) { fail('the check tab did not connect'); throw new Error(tab.closed); }
+      } else {
+        if (!EXE) { fail('Google Chrome was not found on this computer'); throw new Error(tab.closed); }
+        spawn(EXE, [url], { detached: true, stdio: 'ignore' }).unref(); // a new tab, if Chrome is already running
+        for (let i = 0; i < 120 && !connected; i++) await new Promise(r => setTimeout(r, 250));
+        if (!connected) { fail('the check tab did not open in Chrome'); throw new Error(tab.closed); }
+      }
       setInterval(() => { if (tab.hidden && Date.now() - tab.since > GIVE_UP) fail('the check tab was out of sight for 10 minutes; run the check again and keep it in front'); }, 1000).unref();
       await job('clean'); // whatever an earlier check that was cut off has left behind
     },

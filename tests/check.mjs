@@ -1,5 +1,6 @@
 // Inkleaf's checks before a release. Run check.cmd (or: node check.mjs). Exits with an error if anything fails.
 //   node check.mjs --quick         code and server only, no browser
+//   node check.mjs --wait          print the check URL and wait for any open browser tab (e.g. Antigravity's browser)
 //   node check.mjs --only=writing  only these parts (comma list): code, server, library, writing, devices
 //                                  (a part always runs from its beginning)
 //   INKLEAF_ROOT=<folder>          check another copy of the app (to see that an old bug is really caught)
@@ -423,7 +424,7 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
 if (!process.argv.includes('--quick') && (want('library') || want('writing') || want('devices') || want('opening'))) {
   console.log('\n3. The app (a tab opens in your Chrome; please keep it in front)');
   c.log('The app', 'h');
-  await step('the check tab opens', async () => { await c.open(WEB); await c.go(`${WEB}/privacy.html`, 300); });
+  await step('the check tab opens', async () => { await c.open(WEB, { wait: process.argv.includes('--wait') }); await c.go(`${WEB}/privacy.html`, 300); });
   let E = { D: `const D=await import('/js/db.js');` };
   const noErrors = name => { const e = [...new Set(c.errors)]; c.errors.length = 0; ok(`${name}: no errors`, !e.length, e.slice(0, 3).join(' ; ')); };
   const pointer = (pid, type) => `const v=document.querySelector('.vp');const P=(t,x,y)=>v.dispatchEvent(new PointerEvent(t,{pointerId:${pid},pointerType:'${type}',pressure:.6,clientX:x,clientY:y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true}));`;
@@ -454,10 +455,12 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('sidebar open: both headers are the same height', v.lines[0] === v.lines[1], v.lines);
     for (const [w, h] of [[820, 1180], [768, 1024], [1194, 834], [1366, 900]]) { await c.size(w, h); await sleep(500); v = await look(); ok(`sidebar open, ${w} wide: nothing covers anything in the top bar`, !v.on.length, v.on); }
     await c.size(820, 1180); await sleep(400);
-    await press('.side-head button'); v = await look();
+    await c.ev(`document.querySelector('.side-head button').click()`);
+    v = await until(async () => { const r = await look(); return r.side === 0 ? r : null; }, 2500) || await look();
     ok('the sidebar button closes it; the top bar then has the name and the button', v.side === 0 && v.name && v.button, v);
     ok('sidebar closed: nothing covers anything in the top bar', !v.on.length, v.on);
-    await press('.lib-head .sidebar-toggle-btn'); v = await look();
+    await c.ev(`document.querySelector('.lib-head .sidebar-toggle-btn').click()`);
+    v = await until(async () => { const r = await look(); return r.side === 250 ? r : null; }, 2500) || await look();
     ok('the top bar button opens it again', v.side === 250 && !v.name && !v.button, v);
     for (const [w, h] of [[694, 834], [507, 834], [412, 915], [375, 812]]) { await c.size(w, h); await sleep(500); v = await look(); ok(`${w} wide: nothing covers anything in the top bar`, !v.on.length && v.button, v); }
     await press('.lib-head .sidebar-toggle-btn');
@@ -718,7 +721,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       await navigator.clipboard.writeText('');[...bar.querySelectorAll('button')].find(b=>b.textContent.trim()==='Copy')?.click();await new Promise(r=>setTimeout(r,300));
       const now=(await D.db.byDoc('${spDoc}'))[0].items.filter(i=>i.t==='s').length;
       return {first,labels,pins,clip:await navigator.clipboard.readText(),gone:!document.querySelector('.tsel-run'),added:now-pg.items.filter(i=>i.t==='s').length}`);
-    ok('holding on a word selects it with 2 pins, sliding selects more, Copy copies the words (no dot left)', ts.first === 1 && ts.pins === 2 && ts.labels.includes('Translate') && ts.clip === 'The goverment of India' && ts.gone && ts.added === 0, ts);
+    ok('holding on a word selects it with 2 pins, sliding selects more, Copy copies the words (no dot left)', ts.first === 1 && ts.pins === 2 && ts.labels.includes('Translate') && !ts.labels.includes('Highlight') && ts.clip === 'The goverment of India' && ts.gone && ts.added === 0, ts);
     // vB20 (owner: "cant we open translate, meaning, search in the same box?"; Hindi by default): the answers open
     // under the buttons, in the same box (pretend answers from Google Translate, the dictionary and Wikipedia)
     const ib = await c.ev(`const R=await import('/js/render.js');${E.D}const pg=(await D.db.byDoc('${spDoc}'))[0];const it=pg.items.find(i=>i.t==='tx');

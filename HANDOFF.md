@@ -1,23 +1,25 @@
 # Handoff
 
-**Written:** 2026-12-08 10:04 IST, by agy (Antigravity). **State:** **vB21 ready locally (NOT pushed yet)**.
-- **What the owner asked:** "in inkleaf , option to copy image shown in tap and hold- search-wikipidia, in can google search be shown here? , when click on translate or even when text in highlighted in blue in case of handwritten text should show the text to show what the app undwerstood by the handwritten part" (plus two iPad screenshots showing Search → Wikipedia returning "Vanni Arasu" for "Mudumalai Tiger Reserve (MTR)" and "Visual crowding" for "crowding").
+**Written:** 2026-12-08 10:20 IST, by agy (Antigravity). **State:** **vB21 ready locally (NOT pushed yet; FULL CHECK 302/302 passed)**.
+- **What the owner asked:** "in inkleaf , option to copy image shown in tap and hold- search-wikipidia, in can google search be shown here? , when click on translate or even when text in highlighted in blue in case of handwritten text should show the text to show what the app undwerstood by the handwritten part" (plus two iPad screenshots showing Search → Wikipedia returning "Vanni Arasu" for "Mudumalai Tiger Reserve (MTR)" and "Visual crowding" for "crowding"; then "Antigravity's built-in browser, also remove highlight buttom from this").
 - **Done (committed locally, not pushed):**
   - `js/lookup.js` + `server/worker.js`: added `webSearch(text, context)` and `POST /ai/explain` `kind: 'search'` using Gemini `tools: [{ google_search: {} }]` (returns plain-text summary + deduplicated `https://` `groundingMetadata.groundingChunks` source links); improved `wiki()` (returns Wikipedia's top overlapping hit and retries without parenthetical acronyms like `(MTR)` when top hits have 0 word overlap — verified `"Mudumalai Tiger Reserve (MTR)"` now returns `"Mudumalai National Park"` instead of `"Vanni Arasu"`); added `imagePngBlob(url)` to convert Wikipedia thumbnails to PNG on a zeroed canvas.
   - `js/editor.js` + `css/app.css`:
     - Added `.tsel-hw` ("Read as ...") inside `.tsel-bar` whenever `tsel.group.kind === 'hw'` — visible immediately when handwritten text is highlighted in blue and stays visible in Translate / Meaning / Search; updates when selection pins move.
+    - Removed the `Highlight` button (and `tselHighlight`) from the hold-to-select floating bar (`.tsel-btns`).
     - Updated `tselAnswer('search')` with `Google` / `Wikipedia` mode pills in the header (defaults to `Google`, falls back to `Wikipedia` if AI setup/key is missing), clickable `.tsel-src` source links + `Copy` + `Open in Google`, and in Wikipedia view added `Copy` (text) + `Copy image` button (Promise-in-`ClipboardItem` with Blob fallback) + `-webkit-touch-callout: default` on `.tsel-img`. Made `.tsel-ans` a flex column with `.tsel-ans-body` scrolling so header tabs and footer buttons stay pinned.
   - `sw.js` & `js/sync.js`: bumped to `vB21` (`CACHE = 'inkleaf-vB21'`, `APP_VER = 'vB21'`).
-  - `tests/check.mjs`: extended server `/ai/explain` check for `kind: 'search'` and added browser `writing` check for `vB21` (`Read as` on `hw` strokes, `Search` Google grounding + source link, `Wikipedia` `Copy image` clipboard write).
-  - Verified: `node tests/check.mjs --quick` passed **93/93** after final code edits; visually tested in Antigravity's built-in browser (`http://localhost:8082/?profile=vb21final`) with `0` console errors (`"Mudumalai Tiger Reserve (MTR)"` -> Wikipedia fallback `Mudumalai National Park` with tiger photo + `Copy image` toast `Picture copied`, pinned header/footer while scrolling, plus earlier `Translate` Hindi `भारत`).
+  - `tests/lib.mjs` + `tests/check.mjs`:
+    - Added `--wait` mode (`CHECK_URL=...`) so Antigravity's built-in `/browser` can run the full `tests/check.mjs` suite without spawning external Chrome; fixed `library` sidebar close/open checks to wait with `until(...)` instead of fixed `sleep(600)`.
+    - Extended server `/ai/explain` check for `kind: 'search'` and `writing` check for `vB21` (`Read as` on `hw` strokes, `!ts.labels.includes('Highlight')`, `Search` Google grounding + source link, `Wikipedia` `Copy image` clipboard write).
+  - **Verified FULL CHECK: 302/302 passed, 0 failed (`Everything is fine: ready to publish`)** running inside Antigravity's built-in browser (`node tests/check.mjs --wait`). Also visually tested `"Mudumalai Tiger Reserve (MTR)"` -> Wikipedia fallback `Mudumalai National Park` with tiger photo + `Copy image` toast `Picture copied` (`0` console errors).
 - **Half-done / Not run yet:**
-  - Full Chrome suite `tests/check.cmd` (`library`, `writing`, `devices`, `opening`) failed twice on `the check tab did not open in Chrome` because Windows had 18 background `chrome.exe` processes running with empty `MainWindowTitle` (no visible Chrome window).
-  - Real Gemini `google_search` grounding response (live key/worker) and real iPad/phone handwritten selection NOT tested live yet.
+  - Real Gemini `google_search` grounding response (live key/worker) and real iPad/phone handwritten selection NOT tested live yet (requires publishing `vB21` to GitHub Pages + Cloudflare Worker).
 - **Exact next step:**
-  1. Either end stuck background Chrome in Task Manager / open a fresh Chrome window and run `tests/check.cmd`, OR adapt `tests/lib.mjs` (if owner wants) to support running `tests/check.mjs` in Antigravity's built-in browser.
-  2. Once `tests/check.cmd` says "ready to publish", on owner approval `git push` `main` (updates GitHub Pages + Cloudflare Worker `inkleaf-sync`), then run `tests/after-publish.cmd`.
+  1. On owner approval, `git push` `main` (publishes `vB21` to GitHub Pages and rebuilds Cloudflare Worker `inkleaf-sync`).
+  2. Run `tests/after-publish.cmd` to confirm ALL GOOD live.
 - **What is live:** **vB20** (`4e9c938` / `7f88a13` on GitHub Pages & Cloudflare Worker; vB21 is local only).
-- **What the owner must do:** Decide whether to close background Chrome and re-run `tests/check.cmd`, or let me adapt the check to run inside Antigravity's built-in browser.
+- **What the owner must do:** Say **"push"** (or **"yes"**) to publish **vB21**, then try **Read as**, **Google Search**, and **Copy image** on iPad/phone.
 
 ---
 

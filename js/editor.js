@@ -2963,19 +2963,6 @@ export async function mountEditor(root, docId, opts = {}) {
   }
   const webOpen = url => { window.open(url, '_blank', 'noopener,noreferrer'); clearTextSel(); };
 
-  // The selected lines marked with the highlighter's colour, as real highlighter strokes (undo takes them away).
-  function tselHighlight() {
-    const pv = pvs.find(v => v.page === tsel.page);
-    if (!pv || readOnly) return;
-    const r2 = v => Math.round(v * 100) / 100, t0 = Date.now();
-    const items = tsel.runs.map(r => {
-      const w = r.h * 1.05, cut = Math.min(w * 0.35, r.w / 3), y = r.y + r.h / 2;
-      return { id: uid(), t: 's', tool: 'hl', c: prefs.hl.color, w: r2(w), p: [r2(r.x + cut), r2(y), 0.5, r2(r.x + r.w - cut), r2(y), 0.5], z: nextZ(), m: t0 };
-    });
-    clearTextSel();
-    finishStroke({ pv }, items);
-  }
-
   function showTselBar() {
     const t = tselText(), all = tsel.a === 0 && tsel.b === tsel.group.words.length - 1;
     const b = (label, icon, fn, k) => h('button', { class: 'btn sm tsel-btn', type: 'button', onclick: fn, 'data-k': k || '' }, h('span', { class: 'mi-ic', html: icon }), label);
@@ -2997,7 +2984,6 @@ export async function mountEditor(root, docId, opts = {}) {
       b('Translate', I.translate, () => tselAnswer('tr'), 'tr'),
       b('Meaning', I.book, () => tselAnswer('mean'), 'mean'),
       b('Search', I.search, () => tselAnswer('search'), 'search'),
-      !readOnly ? b('Highlight', I.hl, () => tselHighlight()) : null,
       'speechSynthesis' in window ? b('Read aloud', I.play, () => speak(t)) : null,
       navigator.share ? b('Share', I.share, () => { navigator.share({ text: t }).catch(() => {}); }) : null,
       !all ? b('Select all', I.lasso, () => { tsel.a = 0; tsel.b = tsel.group.words.length - 1; drawTextSel(); showTselBar(); }) : null

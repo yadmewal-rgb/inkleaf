@@ -85,7 +85,9 @@ v200 is vC00 (CACHE `inkleaf-vB11`). In chat, HANDOFF and commit messages use th
 - **The owner wants testing in their own Chrome, as a normal tab, never in a separate Chrome window.** `tests/check.cmd`
   does that: it opens a tab "Inkleaf check" (own local address, pretend clipboard, no reach to the real library) that must
   stay in front, with the Chrome window not covered; it pauses when it is not, and gives up after 10 minutes. Ask the
-  owner before starting it: it takes over their Chrome for about 2 minutes. `--only=code,server,library,writing,devices,opening`
+  owner before starting it: it takes over their Chrome for about 2 minutes. `node tests/check.mjs --wait` prints
+  `CHECK_URL=...` without spawning Chrome so Antigravity's built-in `/browser` can open and run the full suite too
+  (useful if Windows Chrome is stuck or closed). `--only=code,server,library,writing,devices,opening`
   runs single parts (not enough before a push); the end shows a time report (each part, slowest checks, fixed waiting).
   Waits are "until ready" (`until`, `settle`), not fixed: keep it that way when adding checks.
 - **Before every push run `tests/check.cmd`** and push only if it
