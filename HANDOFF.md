@@ -1,6 +1,8 @@
 # Handoff
 
-**Written:** 2026-12-08 night, by Claude Code. **State:** vB23 still LOCAL only (not pushed); live is vB22 (72f7d4a).
+**Written:** 2026-12-08 night, by Claude Code. **State:** **vB23 LIVE** (pushed a3be0ba on the owner's "push";
+after-publish ALL GOOD incl. Cloudflare build). Last code change before the push (Topics sort numbers in order) had
+the code check 43/43 + the app loaded in a hidden Chrome; the full check 328/328 ran just before it.
 - Owner asked Claude to review agy's vB23, then "yes fix 1 to 4". Commit a3699f4 (local):
   1. Cap: indexing may use **30%** of the day's Gemini limit during the day (`DAY_CAP`), up to **95%** only in the
      last 3.5 h before Google's reset (`BOOST_CAP`, switch "Use what is left ..."). Was 80% at any hour (used the day
@@ -30,7 +32,7 @@
 - **FULL CHECK 328/328 "ready to publish"** (owner's Chrome tab, 2026-12-08 night). The "server tests -> fetch
   failed" flake: 2 of ~15 runs, never when run alone (11 clean runs); check.mjs now prints the cause and line if
   it comes back. Pictures of the 3 windows taken in a hidden Chrome with made-up notes (scratch pics.mjs pattern).
-- Next: owner says "push" -> push main, run `tests/after-publish.cmd`. Then the owner tries it for real with their
+- Next (pushed and live now): the owner tries it for real with their
   Gemini key (start indexing; study guide; Topics; on the laptop leave Inkleaf open and plugged in before 1:30 PM).
 
 ---
