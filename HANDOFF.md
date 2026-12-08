@@ -1,39 +1,56 @@
 # Handoff
 
-**Written:** 2026-12-08 night, by Claude Code. **State:** **vB23 LIVE** (pushed a3be0ba on the owner's "push";
-after-publish ALL GOOD incl. Cloudflare build). Last code change before the push (Topics sort numbers in order) had
-the code check 43/43 + the app loaded in a hidden Chrome; the full check 328/328 ran just before it.
-- Owner asked Claude to review agy's vB23, then "yes fix 1 to 4". Commit a3699f4 (local):
-  1. Cap: indexing may use **30%** of the day's Gemini limit during the day (`DAY_CAP`), up to **95%** only in the
-     last 3.5 h before Google's reset (`BOOST_CAP`, switch "Use what is left ..."). Was 80% at any hour (used the day
-     up at once; owner's idea was the leftover before the reset, 1:30 PM IST in winter).
-  2. One device at a time: turn file `ai_lock.json` in the Drive app folder `{dev, on, at, day, calls}`; written about
-     once a minute while indexing (`claimTurn`), fresh = 3 min; another device waits ("Your other device is
-     indexing now"), and a device taking over adopts the day's call count. No Drive (not signed in) = works alone.
-     Test switches `_setDeepDev`, `_setLockWait`, `_claimTurn`, `_releaseTurn`.
-  3. A page whose PDF/picture is not on this device: skipped (status `skipped`), tried again next run; was saved as
-     an empty record for good. An unreadable OCR answer is no longer cached as `[]`.
-  4. Cap/rate limit in the middle of a page: waits (guards) and redoes the same page; was: the run ended. Rate limit
-     waits 10 min, then the model cascade starts from the top again (`resetSessionActiveModel`).
-- Checks: `--quick` 101/101 (one earlier run hit the known Miniflare "fetch failed" flake; rerun passed). New
-  browser checks (writing: wait at cap + missing file; devices: turn file) **NOT RUN YET**: they need the owner's
-  Chrome tab (`tests/check.cmd`, ask first).
-- Not fixed (owner chose 1-4 only): Studio re-reads the whole library after every page (may be slow on iPad); the
-  "0 Cloudflare calls" badge (Drive pass comes from Cloudflare about once an hour); Translate / one-word Meaning were
-  already free, so the index mostly spends Gemini calls (gain: offline, speed, search).
-- Then the owner asked Claude's opinion; Claude suggested 4 additions, owner: "build all". Commit 87ab9ea (local):
-  study guide of a notebook (js/studyguide.js; library notebook menu + editor More > Study & history: summary,
-  topics, key words with Hindi, "N of M pages not indexed" + "Index this notebook first", Open page, Copy as text,
-  Print / Save as PDF through #print-root), **Topics** (library sidebar once `inkleaf.deepSeen`; topics + key words
-  of all notebooks, `groupTopics`), **starts by itself** in the last 3.5 h before the reset while on screen and
-  charging (`autoStartBlock`, `initDeepAuto` in app.js, once a PT day, ends with its window; iPad gives no battery
-  state = never by itself there; checks set `window.__noDeepAuto` in tests/lib.mjs INJECT), Studio counts a done
-  page in place (was a full library re-read per page).
-- **FULL CHECK 328/328 "ready to publish"** (owner's Chrome tab, 2026-12-08 night). The "server tests -> fetch
-  failed" flake: 2 of ~15 runs, never when run alone (11 clean runs); check.mjs now prints the cause and line if
-  it comes back. Pictures of the 3 windows taken in a hidden Chrome with made-up notes (scratch pics.mjs pattern).
-- Next (pushed and live now): the owner tries it for real with their
-  Gemini key (start indexing; study guide; Topics; on the laptop leave Inkleaf open and plugged in before 1:30 PM).
+**Written:** 2026-12-08 23:44 IST, by Claude Code. **State:** **vB23 LIVE** (a3be0ba, pushed on the owner's "push";
+`after-publish` ALL GOOD incl. Cloudflare build; FULL CHECK 328/328 just before the last small change, which had the
+code check 43/43 and the app loaded in a hidden Chrome). Working tree clean; handoff commits after a3be0ba are local only.
+
+**Owner's words:** "inkleaf handoff" (review agy's local vB23 Deep AI Indexing) -> "yes fix 1 to 4" -> "what is your
+opinion for this feature? do you want to add anything?" -> "build all" -> "show me screenshots of study guide and
+topics" -> "push" -> "save handoff".
+
+**Done (all live in vB23):**
+- Review fixes of agy's Deep AI Indexing (a3699f4):
+  1. Cap: **30%** of the day's Gemini limit during the day (`DAY_CAP`), up to **95%** only in the last 3.5 h before
+     Google's reset (`BOOST_CAP`; reset = 00:00 Pacific = 1:30 PM IST in winter). agy had 80% at any hour.
+  2. One device at a time: turn file `ai_lock.json` in the Drive app folder `{dev, on, at, day, calls}`, written about
+     once a minute while indexing (`claimTurn`), fresh = 3 min; another device waits, and the one taking over adopts
+     the day's call count. Not signed in / no Drive = works alone. Test switches `_setDeepDev`, `_setLockWait`,
+     `_claimTurn`, `_releaseTurn`.
+  3. A page whose PDF/picture is not on this device is skipped (status `skipped`) and tried again next run (agy saved
+     it as empty for good). An unreadable OCR answer is not cached.
+  4. Cap / rate limit in the middle of a page: waits, then redoes the same page (pictures already read are kept). Rate
+     limit waits 10 min, then the model cascade starts from the top (`resetSessionActiveModel`).
+- Owner's "build all" (87ab9ea, a3be0ba):
+  - **Study guide** (js/studyguide.js; library notebook menu + editor More > Study & history): per indexed page the
+    summary, topics, key words with Hindi + meaning; "N of M pages are not indexed yet" + "Index this notebook first";
+    Open page; Copy as text; Print / Save as PDF through `#print-root`.
+  - **Topics** (library sidebar, shown once `inkleaf.deepSeen` = this device has Study Packs): topics and key words of
+    all notebooks grouped (`groupTopics`, numbers in order), narrowed by typing, each with its pages; tap opens the page.
+  - **Starts by itself** in the last 3.5 h before the reset while Inkleaf is on screen and the device is charging,
+    once a PT day; such a run ends with its window (`autoStartBlock`, `initDeepAuto` in app.js; Studio switch). iPad
+    browsers give no battery state = never by itself there. Checks set `window.__noDeepAuto` (tests/lib.mjs INJECT).
+  - Studio counts a finished page in place (was a whole-library re-read after every page).
+- Checks added: 30/95 caps, auto-start cases, topic grouping, wait at cap + missing file (writing), study guide +
+  Topics (library), turn file (devices). check.mjs: a broken step now prints the cause and the line.
+
+**Half-done / not seen for real:**
+- Nothing tried with a real Gemini key or on the iPad/phone yet. Auto start not seen for real.
+- "server tests -> fetch failed" flake: 2 of ~15 runs, only with the code part before it / laptop busy; never in 11
+  runs alone. Next time it happens, read the cause the check now prints.
+- Not changed (mentioned to the owner): the "0 Cloudflare calls" badge (the Drive pass still comes from Cloudflare
+  about once an hour, as for normal Drive sync); Translate / one-word Meaning were already free, so indexing mostly
+  spends Gemini calls (the gain is offline answers, speed, search, study guide, Topics).
+
+**Next step:** owner reloads Inkleaf on each device (Reload toast for vB23), presses Start indexing in Settings >
+Deep AI Indexing (own Gemini key), then tries Study guide and Topics. On the laptop: leave Inkleaf open and plugged
+in before 1:30 PM to see the auto start.
+
+**What is live:** vB23 (a3be0ba) on GitHub Pages and the Cloudflare Worker `inkleaf-sync`.
+
+**What the owner must do:** reload and try the features above; say what looks wrong.
+
+**Screenshots for the owner** (this session): a scratch script started its own static server + headless Chrome (CDP
+via tests/node_modules/ws) with made-up notes, saved PNGs, and an index.html page opened as a tab in the owner's Chrome.
 
 ---
 
