@@ -5,7 +5,7 @@ import { db } from './db.js';
 import { bus, editedAt } from './util.js';
 import { countedFetch } from './meters.js';
 import {
-  MODEL_CASCADE, getActiveHwModel, stepDownModel, getHwUsage, reportDirectAi, pageIndex
+  MODEL_CASCADE, getActiveHwModel, stepDownModel, getHwUsage, recordHwCall, pageIndex
 } from './hwsearch.js';
 import { renderPdfPage } from './pdfrender.js';
 import * as R from './render.js';
@@ -578,8 +578,12 @@ async function callGeminiDirect(payload) {
       const raw = (j?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '').trim();
       if (raw) {
         selfReporting = true;
-        try { reportDirectAi(); } finally { selfReporting = false; }
-        recordDeepCall();
+        try {
+          recordHwCall(0);
+          recordDeepCall();
+        } finally {
+          selfReporting = false;
+        }
         return raw;
       }
       currentModel = stepDownModel(currentModel);
