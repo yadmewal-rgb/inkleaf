@@ -1,0 +1,1142 @@
+// Deep AI Indexing engine (vB23): builds per-page Study Packs (summary, topics, key terms + translations)
+// and missing photo/scan/image-PDF OCR caches using the device's direct Gemini API key ONLY.
+// Zero Cloudflare worker calls (direct Gemini REST API only). Syncs via Google Drive appDataFolder.
+import { db } from './db.js';
+import { bus, editedAt } from './util.js';
+import { countedFetch } from './meters.js';
+import {
+  MODEL_CASCADE, getActiveHwModel, stepDownModel, getHwUsage, reportDirectAi, pageIndex
+} from './hwsearch.js';
+import { renderPdfPage } from './pdfrender.js';
+import * as R from './render.js';
+
+let pdfToolsP = null;
+const loadPdfTools = () => (pdfToolsP ||= import('./pdftools.js'));
+
+export const DEEP_VER = 1;
+
+const PREFS_KEY = 'inkleaf.deepPrefs';
+const PINS_KEY = 'inkleaf.deepPins';
+const USAGE_KEY = 'inkleaf.deepUsage';
+const GEMINI_KEY = 'inkleaf.geminiKey';
+const DEFAULT_LIMIT = 1500;
+
+const LANG_NAMES = {
+  hi: 'Hindi', en: 'English', mr: 'Marathi', bn: 'Bengali', gu: 'Gujarati', pa: 'Punjabi',
+  ta: 'Tamil', te: 'Telugu', kn: 'Kannada', ml: 'Malayalam', or: 'Odia', ur: 'Urdu',
+  ne: 'Nepali', sa: 'Sanskrit', fr: 'French', de: 'German', es: 'Spanish', ar: 'Arabic',
+  ru: 'Russian', ja: 'Japanese', 'zh-CN': 'Chinese'
+};
+const langLabel = code => LANG_NAMES[code] || code || 'Hindi';
+
+// ---------- Pacific-Time (America/Los_Angeles) reset helpers
+const ptDateFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit'
+});
+const ptFullFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false
+});
+
+function ptParts(d) {
+  const m = {};
+  for (const p of ptFullFmt.formatToParts(d)) m[p.type] = p.value;
+  return {
+    y: Number(m.year),
+    m: Number(m.month),
+    d: Number(m.day),
+    h: Number(m.hour) % 24,
+    min: Number(m.minute),
+    s: Number(m.second)
+  };
+}
+
+export function geminiDayKey(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  const m = {};
+  for (const p of ptDateFmt.formatToParts(d)) m[p.type] = p.value;
+  return `${m.year}-${m.month}-${m.day}`;
+}
+
+export function msUntilGeminiReset(now = Date.now()) {
+  const cur = ptParts(new Date(now));
+  const nextUtcDay = new Date(Date.UTC(cur.y, cur.m - 1, cur.d + 1));
+  const ty = nextUtcDay.getUTCFullYear();
+  const tm = nextUtcDay.getUTCMonth() + 1;
+  const td = nextUtcDay.getUTCDate();
+  const targetSerial = Date.UTC(ty, tm - 1, td, 0, 0, 0);
+  // Start with PST (+8h) estimate, then correct using LA wall-clock parts (handles PST/PDT transitions).
+  let guess = targetSerial + 8 * 3600e3;
+  for (let i = 0; i < 3; i++) {
+    const p = ptParts(new Date(guess));
+    const gotSerial = Date.UTC(p.y, p.m - 1, p.d, p.h, p.min, p.s);
+    const diff = targetSerial - gotSerial;
+    if (!diff) break;
+    guess += diff;
+  }
+  return Math.max(0, guess - now);
+}
+
+export function isPreResetBoostWindow(now = Date.now()) {
+  const ms = msUntilGeminiReset(now);
+  return ms >= 5 * 60e3 && ms <= 3.5 * 3600e3;
+}
+
+export function getDeepCapPct(now = Date.now()) {
+  const prefs = getDeepPrefs();
+  return prefs.boost && isPreResetBoostWindow(now) ? 95 : 80;
+}
+
+// ---------- Preferences & document pins
+export function getDeepPrefs() {
+  let raw = {};
+  try { raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch {}
+  return {
+    wakeLock: raw.wakeLock !== false,
+    boost: raw.boost !== false,
+    batteryPause: raw.batteryPause !== false
+  };
+}
+
+export function setDeepPrefs(patch = {}) {
+  const next = { ...getDeepPrefs(), ...patch };
+  const clean = {
+    wakeLock: !!next.wakeLock,
+    boost: !!next.boost,
+    batteryPause: !!next.batteryPause
+  };
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify(clean)); } catch {}
+  if (running) {
+    if (clean.wakeLock) acquireWakeLock();
+    else releaseWakeLock();
+  }
+  emitStatus();
+  return clean;
+}
+
+export function getDeepPins() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(PINS_KEY) || '[]');
+    return Array.isArray(arr) ? arr.filter(x => typeof x === 'string' && x) : [];
+  } catch { return []; }
+}
+
+export function isDocDeepPinned(docId) {
+  if (!docId) return false;
+  return getDeepPins().includes(docId);
+}
+
+export function toggleDocDeepPin(docId) {
+  if (!docId) return false;
+  const set = new Set(getDeepPins());
+  const pinned = !set.has(docId);
+  if (pinned) set.add(docId);
+  else set.delete(docId);
+  try { localStorage.setItem(PINS_KEY, JSON.stringify([...set])); } catch {}
+  bus.emit('deep-pins', { docId, pinned });
+  emitStatus();
+  return pinned;
+}
+
+// ---------- External hooks (guest isolation + zero-Cloudflare Drive sync)
+let guestCheckFn = null;
+export function setDeepGuestCheck(fn) { guestCheckFn = typeof fn === 'function' ? fn : null; }
+
+let driveHooks = { pushDoc: null, pullAll: null };
+export function setDeepDriveSyncHooks(hooks) {
+  driveHooks = {
+    pushDoc: hooks && typeof hooks.pushDoc === 'function' ? hooks.pushDoc : null,
+    pullAll: hooks && typeof hooks.pullAll === 'function' ? hooks.pullAll : null
+  };
+}
+
+// Track open docs from editor events + tabs localStorage
+const openDocs = new Set();
+bus.on('editor-open', id => { if (id) openDocs.add(id); });
+bus.on('editor-close', id => { if (id) openDocs.delete(id); });
+
+function getOpenDocIds() {
+  const s = new Set(openDocs);
+  try {
+    const tabs = JSON.parse(localStorage.getItem('inkleaf.tabs') || '[]');
+    if (Array.isArray(tabs)) for (const id of tabs) if (typeof id === 'string' && id) s.add(id);
+  } catch {}
+  return s;
+}
+
+// ---------- Usage & quota tracking (PT day)
+let selfReporting = false;
+function readDeepUsage(now = Date.now()) {
+  const day = geminiDayKey(now);
+  const hw = getHwUsage();
+  const hwCalls = Number(hw.calls) || 0;
+  const hwDate = hw.date || '';
+  let u = null;
+  try { u = JSON.parse(localStorage.getItem(USAGE_KEY) || '{}'); } catch {}
+  let changed = false;
+  if (!u || u.day !== day) {
+    u = { day, calls: 0, pages: 0, lastHwCalls: hwCalls, lastHwDate: hwDate };
+    changed = true;
+  } else if (!selfReporting) {
+    if (u.lastHwDate === hwDate) {
+      if (hwCalls > (u.lastHwCalls || 0)) {
+        u.calls = (Number(u.calls) || 0) + (hwCalls - (u.lastHwCalls || 0));
+        u.lastHwCalls = hwCalls;
+        changed = true;
+      } else if (hwCalls < (u.lastHwCalls || 0)) {
+        u.lastHwCalls = hwCalls;
+        changed = true;
+      }
+    } else {
+      if (hwCalls > 0) u.calls = (Number(u.calls) || 0) + hwCalls;
+      u.lastHwCalls = hwCalls;
+      u.lastHwDate = hwDate;
+      changed = true;
+    }
+  }
+  if (changed) {
+    try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch {}
+  }
+  return { day, calls: Number(u.calls) || 0, pages: Number(u.pages) || 0, lastHwCalls: u.lastHwCalls, lastHwDate: u.lastHwDate };
+}
+
+function recordDeepCall() {
+  const u = readDeepUsage();
+  u.calls += 1;
+  const hw = getHwUsage();
+  u.lastHwCalls = Number(hw.calls) || 0;
+  u.lastHwDate = hw.date || '';
+  try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch {}
+  return u;
+}
+
+function recordDeepPage() {
+  const u = readDeepUsage();
+  u.pages += 1;
+  try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch {}
+  return u;
+}
+
+function quotaInfo(now = Date.now()) {
+  const du = readDeepUsage(now);
+  const hw = getHwUsage();
+  const limit = Math.max(10, Number(hw.limit) || DEFAULT_LIMIT);
+  const usedCalls = du.calls;
+  const capPct = getDeepCapPct(now);
+  const maxAllowed = Math.floor(limit * (capPct / 100));
+  const usedPct = Math.min(100, (usedCalls / limit) * 100);
+  return {
+    day: du.day,
+    usedCalls,
+    limit,
+    usedPct,
+    capPct,
+    maxAllowed,
+    canCall: usedCalls < maxAllowed
+  };
+}
+
+// ---------- Normalization & offline lookup
+function normTerm(s) {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+const deepMem = new Map();
+const deepKey = pageId => 'deep:' + pageId;
+
+function hasDeepContent(rec) {
+  if (!rec || rec.v !== DEEP_VER) return false;
+  return Boolean(
+    (rec.summary && String(rec.summary).trim()) ||
+    (Array.isArray(rec.topics) && rec.topics.length) ||
+    (Array.isArray(rec.terms) && rec.terms.length)
+  );
+}
+
+export async function getDeepPage(pageId) {
+  if (!pageId) return null;
+  if (deepMem.has(pageId)) {
+    const c = deepMem.get(pageId);
+    return hasDeepContent(c) ? c : null;
+  }
+  try {
+    const rec = await db.getMeta(deepKey(pageId));
+    if (rec && rec.v === DEEP_VER) {
+      deepMem.set(pageId, rec);
+      return hasDeepContent(rec) ? rec : null;
+    }
+  } catch {}
+  return null;
+}
+
+function termsMatch(tNorm, nq) {
+  if (!tNorm || !nq) return false;
+  if (tNorm === nq) return true;
+  if (!nq.includes(' ') && !tNorm.includes(' ') && nq.length >= 4 && tNorm.length >= 4) {
+    if (tNorm === nq + 's' || tNorm + 's' === nq) return true;
+    if (tNorm === nq + 'es' || tNorm + 'es' === nq) return true;
+    if (nq.endsWith('ies') && tNorm === nq.slice(0, -3) + 'y') return true;
+    if (tNorm.endsWith('ies') && nq === tNorm.slice(0, -3) + 'y') return true;
+  }
+  return false;
+}
+
+export async function lookupDeepTerm(pageId, query, targetLang) {
+  const nq = normTerm(query);
+  if (!pageId || !nq) return null;
+  const rec = await getDeepPage(pageId);
+  if (!rec || !Array.isArray(rec.terms) || !rec.terms.length) return null;
+  let match = null;
+  for (const t of rec.terms) {
+    if (!t) continue;
+    const tn = t.norm || normTerm(t.term);
+    if (tn === nq) { match = t; break; }
+  }
+  if (!match) {
+    for (const t of rec.terms) {
+      if (!t) continue;
+      const tn = t.norm || normTerm(t.term);
+      if (termsMatch(tn, nq)) { match = t; break; }
+    }
+  }
+  if (!match) return null;
+  const trMap = match.tr && typeof match.tr === 'object' ? match.tr : {};
+  const translation = targetLang
+    ? String(trMap[targetLang] || '').trim()
+    : String(trMap[rec.lang] || Object.values(trMap)[0] || '').trim();
+  return {
+    term: String(match.term || query).trim(),
+    meaning: String(match.meaning || '').trim(),
+    translation,
+    summary: String(rec.summary || '').trim(),
+    topics: Array.isArray(rec.topics) ? rec.topics : []
+  };
+}
+
+// ---------- Page text & eligibility helpers
+function hasImagesOrPdf(pg) {
+  if (!pg) return false;
+  if (pg.bg && pg.bg.a) return true;
+  if (pg.pdf && !pg.tpl && pg.pdf.a) return true;
+  for (const it of pg.items || []) {
+    if (it.t === 'im' && it.a) return true;
+    if (it.t === 'nt' && Array.isArray(it.ph) && it.ph.length) return true;
+  }
+  return false;
+}
+
+function directItemChars(pg) {
+  let len = 0;
+  for (const it of pg.items || []) {
+    if (it.t === 'tx' && it.s) len += it.s.trim().length;
+    else if (it.t === 'nt') {
+      const s = R.noteText(it);
+      if (s) len += s.trim().length;
+    } else if (it.t === 'tb' && Array.isArray(it.cells)) {
+      for (const row of it.cells) {
+        if (!Array.isArray(row)) continue;
+        for (const cell of row) {
+          const s = typeof cell === 'string' ? cell : (cell && cell.t) || '';
+          if (s) len += s.trim().length;
+        }
+      }
+    }
+  }
+  return len;
+}
+
+function pageOcrTargets(pg) {
+  const out = [];
+  for (const it of pg.items || []) {
+    if (it.t === 'im' && it.a) {
+      out.push({
+        kind: 'im',
+        key: 'ocr_im:' + it.a + ':' + (it.r || 0) + ':' + (it.cr ? it.cr.join(',') : '0'),
+        it
+      });
+    }
+  }
+  if (pg.bg && pg.bg.a) {
+    out.push({ kind: 'bg', key: 'ocr_bg:' + pg.bg.a, bgAsset: pg.bg.a });
+  } else if (pg.pdf && !pg.tpl && pg.pdf.a) {
+    out.push({ kind: 'pdf', key: 'ocr_pdf:' + pg.pdf.a + ':' + pg.pdf.i, pdf: pg.pdf });
+  }
+  return out;
+}
+
+async function isPageNearlyEmptySyncCheck(pg) {
+  if (hasImagesOrPdf(pg)) return false;
+  let chars = directItemChars(pg);
+  if (chars >= 20) return false;
+  const hw = pg.hw || (await pageIndex(pg.id, pg).catch(() => null));
+  if (hw && Array.isArray(hw.r)) {
+    for (const r of hw.r) if (r && r.t) chars += r.t.trim().length;
+  }
+  return chars < 20;
+}
+
+function isDeepUpToDate(rec, pg) {
+  return !!(rec && rec.v === DEEP_VER && rec.pm === (pg.modified || 0));
+}
+
+function docPriority(doc, pinnedSet, openSet) {
+  if (pinnedSet.has(doc.id)) return { tier: 1, tierLabel: 'Pinned' };
+  const localOpened = (() => { try { return Number(localStorage.getItem('inkleaf.opened.' + doc.id) || 0); } catch { return 0; } })();
+  const opened = Math.max(localOpened, Number(doc.lastOpened) || 0);
+  if (openSet.has(doc.id) || doc.fav || opened > 0) return { tier: 2, tierLabel: openSet.has(doc.id) ? 'Open' : doc.fav ? 'Favourite' : 'Recent' };
+  return { tier: 3, tierLabel: 'Library' };
+}
+
+function orderedDocPages(doc, allDocPages) {
+  const live = (allDocPages || []).filter(p => !p.deleted && !p.trashed);
+  const byId = new Map(live.map(p => [p.id, p]));
+  const out = [];
+  for (const pid of doc.pages || []) {
+    const p = byId.get(pid);
+    if (p) { out.push(p); byId.delete(pid); }
+  }
+  for (const p of byId.values()) out.push(p);
+  return out;
+}
+
+async function eligibleDocsAndPages() {
+  const [docs, pages] = await Promise.all([db.all('docs'), db.all('pages')]);
+  const pagesByDoc = new Map();
+  for (const p of pages) {
+    if (!p || p.deleted || p.trashed || !p.docId) continue;
+    if (!pagesByDoc.has(p.docId)) pagesByDoc.set(p.docId, []);
+    pagesByDoc.get(p.docId).push(p);
+  }
+  const pinnedSet = new Set(getDeepPins());
+  const openSet = getOpenDocIds();
+  const eligibleDocs = docs.filter(d =>
+    d && !d.deleted && !d.trashed && !d.sys &&
+    d.id !== 'sys-elements' && d.id !== 'sys-templates' &&
+    !(guestCheckFn && guestCheckFn(d))
+  );
+  eligibleDocs.sort((a, b) => {
+    const pa = docPriority(a, pinnedSet, openSet);
+    const pb = docPriority(b, pinnedSet, openSet);
+    if (pa.tier !== pb.tier) return pa.tier - pb.tier;
+    const ta = Math.max(
+      (() => { try { return Number(localStorage.getItem('inkleaf.opened.' + a.id) || 0); } catch { return 0; } })(),
+      Number(a.lastOpened) || 0, editedAt(a), Number(a.modified) || 0, Number(a.created) || 0
+    );
+    const tb = Math.max(
+      (() => { try { return Number(localStorage.getItem('inkleaf.opened.' + b.id) || 0); } catch { return 0; } })(),
+      Number(b.lastOpened) || 0, editedAt(b), Number(b.modified) || 0, Number(b.created) || 0
+    );
+    return tb - ta;
+  });
+  return { eligibleDocs, pagesByDoc, pinnedSet, openSet };
+}
+
+export async function buildDeepQueue() {
+  const { eligibleDocs, pagesByDoc, pinnedSet, openSet } = await eligibleDocsAndPages();
+  const queue = [];
+  for (const doc of eligibleDocs) {
+    const pri = docPriority(doc, pinnedSet, openSet);
+    const pgs = orderedDocPages(doc, pagesByDoc.get(doc.id));
+    for (let i = 0; i < pgs.length; i++) {
+      const pg = pgs[i];
+      const existing = deepMem.has(pg.id) ? deepMem.get(pg.id) : await db.getMeta(deepKey(pg.id)).catch(() => null);
+      if (existing && existing.v === DEEP_VER) deepMem.set(pg.id, existing);
+      if (isDeepUpToDate(existing, pg)) continue;
+      if (await isPageNearlyEmptySyncCheck(pg)) continue;
+      queue.push({
+        pageId: pg.id,
+        docId: doc.id,
+        docTitle: doc.title || 'Untitled',
+        pageIndex: i,
+        totalPages: pgs.length,
+        tier: pri.tier,
+        tierLabel: pri.tierLabel,
+        pinned: pri.tier === 1
+      });
+    }
+  }
+  return queue;
+}
+
+export async function getDeepQueueOverview() {
+  const { eligibleDocs, pagesByDoc, pinnedSet, openSet } = await eligibleDocsAndPages();
+  const docsOut = [];
+  let totalIndexable = 0, totalIndexed = 0, totalPending = 0;
+  for (const doc of eligibleDocs) {
+    const pri = docPriority(doc, pinnedSet, openSet);
+    const pgs = orderedDocPages(doc, pagesByDoc.get(doc.id));
+    let indexable = 0, indexed = 0, pending = 0;
+    for (const pg of pgs) {
+      const existing = deepMem.has(pg.id) ? deepMem.get(pg.id) : await db.getMeta(deepKey(pg.id)).catch(() => null);
+      if (existing && existing.v === DEEP_VER) deepMem.set(pg.id, existing);
+      if (isDeepUpToDate(existing, pg)) {
+        if (hasDeepContent(existing)) { indexable++; indexed++; }
+        continue;
+      }
+      if (await isPageNearlyEmptySyncCheck(pg)) continue;
+      indexable++;
+      pending++;
+    }
+    totalIndexable += indexable;
+    totalIndexed += indexed;
+    totalPending += pending;
+    if (indexable > 0 || pri.tier === 1) {
+      docsOut.push({
+        docId: doc.id,
+        title: doc.title || 'Untitled',
+        tier: pri.tier,
+        tierLabel: pri.tierLabel,
+        pinned: pri.tier === 1,
+        indexable,
+        indexed,
+        pending
+      });
+    }
+  }
+  return { docs: docsOut, totalIndexable, totalIndexed, totalPending };
+}
+
+// ---------- Direct Gemini calls (direct API key only, zero Cloudflare worker endpoints)
+function parseJsonBlock(raw) {
+  const clean = String(raw || '')
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/, '')
+    .replace(/```$/g, '')
+    .trim();
+  return JSON.parse(clean);
+}
+
+function parseOcrLines(raw) {
+  try {
+    const arr = parseJsonBlock(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr.map(it => {
+      const t = String((it && it.t) || '').trim();
+      const b = Array.isArray(it && it.b) && it.b.length === 4 ? it.b.map(Number) : null;
+      if (!t || !b || b.some(v => !Number.isFinite(v))) return null;
+      const y0 = Math.max(0, Math.min(1000, b[0])), x0 = Math.max(0, Math.min(1000, b[1]));
+      const y1 = Math.max(0, Math.min(1000, b[2])), x1 = Math.max(0, Math.min(1000, b[3]));
+      return x1 > x0 && y1 > y0 ? { t, b: [y0, x0, y1, x1] } : null;
+    }).filter(Boolean);
+  } catch { return []; }
+}
+
+async function callGeminiDirect(payload) {
+  const key = (() => { try { return (localStorage.getItem(GEMINI_KEY) || '').trim(); } catch { return ''; } })();
+  if (!key) {
+    const e = new Error('Add your Gemini API key in Settings to use Deep Indexing.');
+    e.code = 'no-gemini-key';
+    throw e;
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const e = new Error('Offline. Deep Indexing paused.');
+    e.code = 'offline';
+    throw e;
+  }
+  const q = quotaInfo();
+  if (!q.canCall) {
+    const e = new Error(`Daily cap (${q.capPct}%) reached. Paused until PT reset or boost window.`);
+    e.code = 'cap';
+    throw e;
+  }
+
+  let currentModel = getActiveHwModel();
+  const tried = new Set();
+  while (currentModel && !tried.has(currentModel)) {
+    tried.add(currentModel);
+    if (stopped) throw Object.assign(new Error('stopped'), { code: 'stopped' });
+    let res;
+    try {
+      res = await countedFetch(fetch, `https://generativelanguage.googleapis.com/v1beta/models/${currentModel}:generateContent?key=${encodeURIComponent(key)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    } catch (netErr) {
+      const e = new Error('Network error reaching Gemini.');
+      e.code = 'network';
+      e.cause = netErr;
+      throw e;
+    }
+
+    if (res.ok) {
+      const j = await res.json().catch(() => null);
+      const raw = (j?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '').trim();
+      if (raw) {
+        selfReporting = true;
+        try { reportDirectAi(); } finally { selfReporting = false; }
+        recordDeepCall();
+        return raw;
+      }
+      currentModel = stepDownModel(currentModel);
+      continue;
+    }
+
+    if (res.status === 404 || res.status === 429 || res.status === 503) {
+      currentModel = stepDownModel(currentModel);
+      continue;
+    }
+
+    const errText = await res.text().catch(() => '');
+    const e = new Error(`Gemini API rejected request (${res.status}). ${errText.slice(0, 120)}`.trim());
+    e.code = res.status === 400 || res.status === 401 || res.status === 403 ? 'bad-gemini-key' : 'gemini-error';
+    e.status = res.status;
+    throw e;
+  }
+
+  const e = new Error('All Gemini models hit rate limits or quota.');
+  e.code = 'rate-limit';
+  throw e;
+}
+
+// ---------- Rendering targets (max 1400px, zero temp canvases, page.cleanup())
+async function renderTargetForOcr(pg, target) {
+  const maxSide = 1400;
+  if (target.it || target.bgAsset) {
+    const assetId = target.it ? target.it.a : target.bgAsset;
+    const img = await R.loadImage(assetId).catch(() => null);
+    if (!img) return null;
+    const it = target.it || { w: pg.w, h: pg.h, r: 0, cr: null };
+    const cr = it.cr || [0, 0, 1, 1], nw = img.naturalWidth, nh = img.naturalHeight, r = it.r || 0;
+    const s = Math.min(maxSide / Math.max(it.w, it.h), 4);
+    const cw = Math.max(16, Math.round(it.w * s)), ch = Math.max(16, Math.round(it.h * s));
+    const dw = r % 2 ? ch : cw, dh = r % 2 ? cw : ch;
+    const c = document.createElement('canvas');
+    c.width = cw; c.height = ch;
+    try {
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.translate(cw / 2, ch / 2);
+      if (r) ctx.rotate(r * Math.PI / 2);
+      ctx.drawImage(img, cr[0] * nw, cr[1] * nh, cr[2] * nw, cr[3] * nh, -dw / 2, -dh / 2, dw, dh);
+      return c.toDataURL('image/jpeg', 0.86).split(',')[1] || '';
+    } finally {
+      c.width = c.height = 0;
+    }
+  }
+  if (target.pdf) {
+    const rs = Math.min(2.5, maxSide / Math.max(pg.w, pg.h));
+    const c = await renderPdfPage(target.pdf.a, target.pdf.i, rs, () => stopped, null, true).catch(() => null);
+    if (!c) return null;
+    const out = document.createElement('canvas');
+    try {
+      out.width = c.width; out.height = c.height;
+      const g = out.getContext('2d');
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, out.width, out.height);
+      g.drawImage(c, 0, 0);
+      return out.toDataURL('image/jpeg', 0.86).split(',')[1] || '';
+    } finally {
+      c.width = c.height = 0;
+      out.width = out.height = 0;
+    }
+  }
+  return null;
+}
+
+async function ensureOcrLines(pg, target) {
+  const existing = await db.getMeta(target.key).catch(() => null);
+  if (Array.isArray(existing)) return existing;
+  const b64 = await renderTargetForOcr(pg, target);
+  if (!b64) return null;
+  const prompt = 'Read all printed or handwritten text lines in this image in reading order. Return ONLY a valid JSON array of objects, each with "t" (exact text on that line) and "b" ([ymin, xmin, ymax, xmax] bounding box normalized from 0 to 1000). Return [] if there is no readable text.';
+  const raw = await callGeminiDirect({
+    contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: b64 } }] }],
+    generationConfig: { temperature: 0, responseMimeType: 'application/json' }
+  });
+  const lines = parseOcrLines(raw);
+  await db.setMeta(target.key, lines).catch(() => {});
+  return lines;
+}
+
+async function gatherPageText(pg) {
+  const parts = [];
+  for (const it of pg.items || []) {
+    if (it.t === 'tx' && it.s && it.s.trim()) parts.push(it.s.trim());
+    else if (it.t === 'nt') {
+      const s = R.noteText(it);
+      if (s && s.trim()) parts.push(s.trim());
+    } else if (it.t === 'tb' && Array.isArray(it.cells)) {
+      const rowTexts = [];
+      for (const row of it.cells) {
+        if (!Array.isArray(row)) continue;
+        const cells = row.map(c => (typeof c === 'string' ? c : (c && c.t) || '').trim()).filter(Boolean);
+        if (cells.length) rowTexts.push(cells.join(' | '));
+      }
+      if (rowTexts.length) parts.push(rowTexts.join('\n'));
+    }
+  }
+
+  const hw = pg.hw || (await pageIndex(pg.id, pg).catch(() => null));
+  if (hw && Array.isArray(hw.r)) {
+    const hwLines = hw.r.map(r => r && r.t ? r.t.trim() : '').filter(Boolean);
+    if (hwLines.length) parts.push(hwLines.join('\n'));
+  }
+
+  let pdfHasText = false;
+  if (pg.pdf && !pg.tpl && pg.pdf.a) {
+    try {
+      const { pageText } = await loadPdfTools();
+      const pt = await pageText(pg.pdf.a, pg.pdf.i);
+      const textStr = (pt && Array.isArray(pt.parts) ? pt.parts.map(p => p.t).join(' ') : (pt && pt.s) || '').replace(/\s+/g, ' ').trim();
+      if (textStr.length >= 25) {
+        parts.push(textStr);
+        pdfHasText = true;
+      }
+    } catch { /* PDF asset might not be local or page might be image-only */ }
+  }
+
+  for (const tg of pageOcrTargets(pg)) {
+    if (tg.kind === 'pdf' && pdfHasText) continue;
+    const lines = await ensureOcrLines(pg, tg);
+    if (Array.isArray(lines) && lines.length) {
+      const joined = lines.map(l => l.t).join('\n').trim();
+      if (joined) parts.push(joined);
+    }
+  }
+
+  return parts.join('\n\n').trim();
+}
+
+async function generateStudyPack(pg, docTitle, pageNum, text, targetLang) {
+  const tName = langLabel(targetLang);
+  const prompt = `You are building an offline study index for a student's notebook page.
+Notebook: "${String(docTitle || 'Notebook').slice(0, 80)}" (Page ${pageNum})
+Target translation language: ${tName} (ISO code: "${targetLang}")
+
+Analyze the page content below and return ONLY a single valid JSON object with these exact keys:
+{
+  "summary": "2 to 4 concise sentences summarizing the main ideas on this page in plain English.",
+  "topics": ["short topic 1", "short topic 2"],
+  "terms": [
+    {
+      "term": "exact key term, concept, or difficult word from the page",
+      "meaning": "simple, student-friendly explanation in English (at most 35 words)",
+      "tr": { "${targetLang}": "natural translation in ${tName}" }
+    }
+  ]
+}
+Rules:
+- Include 2 to 6 concise topics.
+- Include 4 to 18 important terms/phrases/words actually present or central to the page.
+- Return ONLY JSON (no markdown fences or commentary).
+
+Page content:
+${text.slice(0, 14000)}`;
+
+  const raw = await callGeminiDirect({
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
+  });
+  const parsed = parseJsonBlock(raw);
+  if (!parsed || typeof parsed !== 'object') throw new Error('Invalid Study Pack JSON');
+
+  const summary = String(parsed.summary || '').trim();
+  const topics = Array.isArray(parsed.topics)
+    ? parsed.topics.map(t => String(t || '').trim()).filter(Boolean).slice(0, 8)
+    : [];
+  const terms = [];
+  const seenNorm = new Set();
+  if (Array.isArray(parsed.terms)) {
+    for (const item of parsed.terms) {
+      if (!item || typeof item !== 'object') continue;
+      const term = String(item.term || '').trim();
+      const norm = normTerm(term);
+      if (!term || !norm || seenNorm.has(norm)) continue;
+      seenNorm.add(norm);
+      const meaning = String(item.meaning || '').trim();
+      const tr = {};
+      if (item.tr && typeof item.tr === 'object') {
+        for (const [k, v] of Object.entries(item.tr)) {
+          const val = String(v || '').trim();
+          if (k && val) tr[k] = val;
+        }
+      }
+      terms.push({ term, norm, meaning, tr });
+      if (terms.length >= 24) break;
+    }
+  }
+  return {
+    v: DEEP_VER,
+    pm: pg.modified || 0,
+    lang: targetLang,
+    updatedAt: Date.now(),
+    summary,
+    topics,
+    terms
+  };
+}
+
+// ---------- Wake Lock & Battery safety
+let wakeLock = null;
+async function acquireWakeLock() {
+  if (wakeLock || !running || !getDeepPrefs().wakeLock) return;
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+  if (typeof navigator === 'undefined' || !navigator.wakeLock || !navigator.wakeLock.request) return;
+  try {
+    const wl = await navigator.wakeLock.request('screen');
+    if (!running || !getDeepPrefs().wakeLock) { wl.release().catch(() => {}); return; }
+    wakeLock = wl;
+    wl.addEventListener('release', () => { if (wakeLock === wl) wakeLock = null; emitStatus(); });
+    emitStatus();
+  } catch { /* unsupported or blocked */ }
+}
+
+async function releaseWakeLock() {
+  if (!wakeLock) return;
+  const wl = wakeLock;
+  wakeLock = null;
+  try { await wl.release(); } catch {}
+  emitStatus();
+}
+
+async function isLowBatteryPaused() {
+  if (!getDeepPrefs().batteryPause) return false;
+  if (typeof navigator === 'undefined' || typeof navigator.getBattery !== 'function') return false;
+  try {
+    const bat = await navigator.getBattery();
+    return Boolean(bat && !bat.charging && typeof bat.level === 'number' && bat.level < 0.20);
+  } catch { return false; }
+}
+
+// ---------- Background runner & status
+let running = false;
+let stopped = true;
+let state = 'idle'; // 'idle' | 'working' | 'paused' | 'error'
+let pauseReason = '';
+let statusErr = '';
+let sessionDone = 0;
+let queueLeft = 0;
+let queueTotal = 0;
+let currentDocId = '';
+let currentDocTitle = '';
+let currentPageNum = 0;
+
+const pushTimers = new Map();
+function scheduleDrivePush(docId) {
+  if (!docId || !driveHooks.pushDoc) return;
+  clearTimeout(pushTimers.get(docId));
+  pushTimers.set(docId, setTimeout(() => {
+    pushTimers.delete(docId);
+    if (driveHooks.pushDoc) driveHooks.pushDoc(docId).catch(() => {});
+  }, 3500));
+}
+
+function flushDrivePushes() {
+  if (!driveHooks.pushDoc) { pushTimers.clear(); return; }
+  for (const [docId, tid] of pushTimers) {
+    clearTimeout(tid);
+    pushTimers.delete(docId);
+    driveHooks.pushDoc(docId).catch(() => {});
+  }
+}
+
+function emitStatus() {
+  bus.emit('deep-status', getDeepStatus());
+}
+
+export function getDeepStatus() {
+  const now = Date.now();
+  const q = quotaInfo(now);
+  return {
+    state,
+    running,
+    done: sessionDone,
+    left: queueLeft,
+    total: queueTotal,
+    currentDocId,
+    currentDocTitle,
+    currentPageNum,
+    err: statusErr,
+    pauseReason,
+    usedCalls: q.usedCalls,
+    limit: q.limit,
+    usedPct: q.usedPct,
+    capPct: q.capPct,
+    day: q.day,
+    msUntilReset: msUntilGeminiReset(now),
+    boostWindow: isPreResetBoostWindow(now),
+    wakeLockActive: !!wakeLock,
+    prefs: getDeepPrefs()
+  };
+}
+
+let sleepCancel = null;
+function interruptibleWait(ms) {
+  return new Promise(res => {
+    const t = setTimeout(() => { sleepCancel = null; res(); }, ms);
+    sleepCancel = () => { clearTimeout(t); sleepCancel = null; res(); };
+  });
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && running) {
+      acquireWakeLock();
+      if (sleepCancel) sleepCancel();
+    }
+  });
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    if (running && sleepCancel) sleepCancel();
+  });
+}
+
+export async function startDeepIndexing() {
+  if (running) return getDeepStatus();
+  const key = (() => { try { return (localStorage.getItem(GEMINI_KEY) || '').trim(); } catch { return ''; } })();
+  if (!key) {
+    state = 'error';
+    statusErr = 'Add your Gemini API key in Settings (Handwriting search) first.';
+    pauseReason = 'no-key';
+    emitStatus();
+    return getDeepStatus();
+  }
+
+  running = true;
+  stopped = false;
+  state = 'working';
+  statusErr = '';
+  pauseReason = '';
+  sessionDone = 0;
+  await acquireWakeLock();
+  emitStatus();
+
+  (async () => {
+    try {
+      const initialQueue = await buildDeepQueue();
+      queueTotal = initialQueue.length;
+      queueLeft = initialQueue.length;
+      if (!initialQueue.length) {
+        state = 'idle';
+        emitStatus();
+        return;
+      }
+
+      const prefsDoc = await db.getMeta('prefs').catch(() => null);
+      const targetLang = (prefsDoc && prefsDoc.tlang) || 'hi';
+
+      for (let idx = 0; idx < initialQueue.length; idx++) {
+        if (stopped) break;
+
+        // Pause guards before touching a page
+        while (!stopped) {
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            state = 'paused'; pauseReason = 'offline'; statusErr = 'Offline. Waiting to resume…';
+            emitStatus();
+            await interruptibleWait(10000);
+            continue;
+          }
+          if (await isLowBatteryPaused()) {
+            state = 'paused'; pauseReason = 'battery'; statusErr = 'Paused: battery below 20% and unplugged.';
+            emitStatus();
+            await interruptibleWait(20000);
+            continue;
+          }
+          const q = quotaInfo();
+          if (!q.canCall) {
+            state = 'paused'; pauseReason = 'cap';
+            statusErr = `Daily cap (${q.capPct}%) reached. Resumes after PT reset or boost window.`;
+            emitStatus();
+            await interruptibleWait(30000);
+            continue;
+          }
+          break;
+        }
+        if (stopped) break;
+
+        const item = initialQueue[idx];
+        queueLeft = initialQueue.length - idx;
+        currentDocId = item.docId;
+        currentDocTitle = item.docTitle;
+        currentPageNum = item.pageIndex + 1;
+        state = 'working';
+        pauseReason = '';
+        statusErr = '';
+        emitStatus();
+
+        const pg = await db.get('pages', item.pageId);
+        if (!pg || pg.deleted || pg.trashed) continue;
+        const existing = await db.getMeta(deepKey(pg.id)).catch(() => null);
+        if (isDeepUpToDate(existing, pg)) continue;
+
+        try {
+          const text = await gatherPageText(pg);
+          if (stopped) break;
+
+          if (!text || text.length < 20) {
+            const emptyRec = {
+              v: DEEP_VER,
+              pm: pg.modified || 0,
+              lang: targetLang,
+              updatedAt: Date.now(),
+              summary: '',
+              topics: [],
+              terms: []
+            };
+            await db.setMeta(deepKey(pg.id), emptyRec);
+            deepMem.set(pg.id, emptyRec);
+          } else {
+            const rec = await generateStudyPack(pg, item.docTitle, item.pageIndex + 1, text, targetLang);
+            if (stopped) break;
+            await db.setMeta(deepKey(pg.id), rec);
+            deepMem.set(pg.id, rec);
+            recordDeepPage();
+            scheduleDrivePush(pg.docId);
+            bus.emit('deep-page', { id: pg.id, docId: pg.docId });
+          }
+          sessionDone++;
+        } catch (err) {
+          if (stopped || (err && err.code === 'stopped')) break;
+          if (err && (err.code === 'no-gemini-key' || err.code === 'bad-gemini-key')) {
+            state = 'error';
+            pauseReason = err.code;
+            statusErr = err.message;
+            break;
+          }
+          if (err && (err.code === 'cap' || err.code === 'rate-limit')) {
+            state = 'paused';
+            pauseReason = err.code;
+            statusErr = err.message;
+            break;
+          }
+          statusErr = (err && err.message) || 'Page indexing error';
+        }
+
+        queueLeft = Math.max(0, initialQueue.length - idx - 1);
+        emitStatus();
+        await interruptibleWait(60);
+      }
+    } finally {
+      running = false;
+      currentDocId = '';
+      currentDocTitle = '';
+      currentPageNum = 0;
+      if (stopped || state === 'working') {
+        state = 'idle';
+        if (stopped) { pauseReason = ''; statusErr = ''; }
+      }
+      await releaseWakeLock();
+      flushDrivePushes();
+      emitStatus();
+    }
+  })();
+
+  return getDeepStatus();
+}
+
+export async function stopDeepIndexing() {
+  stopped = true;
+  if (sleepCancel) sleepCancel();
+  if (!running) {
+    state = 'idle';
+    pauseReason = '';
+    statusErr = '';
+    await releaseWakeLock();
+    emitStatus();
+  }
+  return getDeepStatus();
+}
+
+// ---------- Zero-Cloudflare Google Drive bundle helpers
+export async function getDeepDocBundleData(docId) {
+  if (!docId) return null;
+  const doc = await db.get('docs', docId);
+  if (!doc || doc.deleted || doc.trashed || doc.sys || doc.id === 'sys-elements' || doc.id === 'sys-templates') return null;
+  if (guestCheckFn && guestCheckFn(doc)) return null;
+
+  const pages = (await db.byDoc(docId)).filter(p => !p.deleted && !p.trashed);
+  const deepPages = {};
+  const ocrMap = {};
+  let maxM = 0;
+
+  for (const pg of pages) {
+    const rec = await db.getMeta(deepKey(pg.id)).catch(() => null);
+    if (rec && rec.v === DEEP_VER) {
+      deepPages[pg.id] = rec;
+      if ((rec.updatedAt || 0) > maxM) maxM = rec.updatedAt || 0;
+    }
+    for (const tg of pageOcrTargets(pg)) {
+      if (tg.key in ocrMap) continue;
+      const lines = await db.getMeta(tg.key).catch(() => null);
+      if (Array.isArray(lines)) {
+        ocrMap[tg.key] = lines;
+        if (!maxM) maxM = pg.modified || Date.now();
+      }
+    }
+  }
+
+  if (!Object.keys(deepPages).length && !Object.keys(ocrMap).length) return null;
+  return {
+    v: DEEP_VER,
+    docId,
+    m: maxM || Date.now(),
+    pages: deepPages,
+    ocr: ocrMap
+  };
+}
+
+export async function applyDeepDocBundleData(bundle) {
+  if (!bundle || !bundle.docId) return false;
+  let changed = false;
+
+  if (bundle.pages && typeof bundle.pages === 'object') {
+    for (const [pageId, rec] of Object.entries(bundle.pages)) {
+      if (!rec || rec.v !== DEEP_VER) continue;
+      const cur = await db.getMeta(deepKey(pageId)).catch(() => null);
+      const curEmpty = !hasDeepContent(cur);
+      const inHas = hasDeepContent(rec);
+      const newer = !cur || (rec.updatedAt || 0) > (cur.updatedAt || 0) || (rec.pm || 0) > (cur.pm || 0) || (curEmpty && inHas);
+      if (newer) {
+        await db.setMeta(deepKey(pageId), rec);
+        deepMem.set(pageId, rec);
+        changed = true;
+      }
+    }
+  }
+
+  if (bundle.ocr && typeof bundle.ocr === 'object') {
+    for (const [key, lines] of Object.entries(bundle.ocr)) {
+      if (!/^(ocr_bg:|ocr_pdf:|ocr_im:)/.test(key) || !Array.isArray(lines)) continue;
+      const cur = await db.getMeta(key).catch(() => null);
+      if (!Array.isArray(cur) || (!cur.length && lines.length)) {
+        await db.setMeta(key, lines);
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) bus.emit('deep-synced', { docId: bundle.docId });
+  return changed;
+}
+
+export async function syncDeepDriveAll() {
+  let pulled = false, pushed = 0;
+  if (driveHooks.pullAll) pulled = Boolean(await driveHooks.pullAll());
+  if (driveHooks.pushDoc) {
+    const docs = await db.all('docs');
+    for (const d of docs) {
+      if (!d || d.deleted || d.trashed || d.sys || (guestCheckFn && guestCheckFn(d))) continue;
+      const ok = await driveHooks.pushDoc(d.id).catch(() => false);
+      if (ok) pushed++;
+    }
+  }
+  return { pulled, pushed };
+}

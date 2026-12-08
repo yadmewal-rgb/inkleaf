@@ -15,10 +15,14 @@ import { modal, toast, confirmBox, busy, chipGroup } from './ui.js';
 import { I } from './icons.js';
 import { countedFetch, countSocket, driveTrack, trackDownload, dataNow, speedNow, memoryNow, driveNow, resetData, badgeOn, setBadgeOn, fmtBytes, fmtSpeed, fmtAgo, fmtLeft } from './meters.js';
 import { hwOn, setHwOn, status as hwStatus, setCloudOcr, setDirectOcrReport, setGuestCheck, getHwUsage, setHwLimit, setHwModel, getHwModelConfig, getActiveHwModel, formatModelName, updateHwUsageFromServer } from './hwsearch.js';
+import {
+  getDeepPrefs, setDeepPrefs, toggleDocDeepPin, getDeepStatus, startDeepIndexing, stopDeepIndexing,
+  getDeepQueueOverview, getDeepDocBundleData, applyDeepDocBundleData, setDeepDriveSyncHooks, setDeepGuestCheck, syncDeepDriveAll
+} from './deepindex.js';
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB22';
+export const APP_VER = 'vB23';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -1153,6 +1157,7 @@ function driveLook() {
     try {
       await readSharedSpeed();
       if (!viaDrive() && await drivePull()) bus.emit('synced');
+      if (driveOn !== false) await pullAllDeepFromDrive().catch(() => {});
       if (!viaDrive() && !bridge) await cleanDriveRecords();
     } catch (e) { console.warn('Looking at Google Drive failed', e); }
   });
@@ -1332,6 +1337,82 @@ setDirectOcrReport(() => {
   if (session && !off && navigator.onLine) call('/usage-ocr', { method: 'POST' }).catch(() => {});
 });
 setGuestCheck(isGuestDoc);
+setDeepGuestCheck(isGuestDoc);
+
+async function findDeepDriveFile(docId) {
+  const q = encodeURIComponent(`name = 'ai_${docId}.json' and trashed = false`);
+  const j = await (await drive(`/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,modifiedTime,appProperties)`)).json();
+  return (j.files || [])[0] || null;
+}
+
+async function readDeepDriveFile(f) {
+  const bytes = new Uint8Array(await (await drive(`/drive/v3/files/${f.id}?alt=media`)).arrayBuffer());
+  const isGz = (f.appProperties || {}).gz === '1' || (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b);
+  return decode(bytes, isGz);
+}
+
+async function pushDeepDocToDrive(docId) {
+  if (!navigator.onLine || !session || off) return false;
+  if (!(await driveToken().catch(() => null))) return false;
+  let bundle = await getDeepDocBundleData(docId);
+  if (!bundle) return false;
+  const cur = await findDeepDriveFile(docId);
+  if (cur) {
+    const remoteM = Number((cur.appProperties || {}).m || 0);
+    if (remoteM > Number(bundle.m || 0)) {
+      const remoteBundle = await readDeepDriveFile(cur).catch(() => null);
+      if (remoteBundle && await applyDeepDocBundleData(remoteBundle)) {
+        bundle = (await getDeepDocBundleData(docId)) || bundle;
+      }
+    } else if (remoteM === Number(bundle.m || 0)) {
+      return false;
+    }
+  }
+  const { bytes, gz } = await encode(bundle);
+  const props = { ink: 'ai', docId: String(docId), m: String(bundle.m || Date.now()), gz: gz ? '1' : '0' };
+  const meta = cur
+    ? { appProperties: props }
+    : { name: `ai_${docId}.json`, parents: ['appDataFolder'], mimeType: gz ? 'application/octet-stream' : 'application/json', appProperties: props };
+  const saved = await driveRecWrite(cur && cur.id, meta, bytes);
+  const aiSeen = (await db.getMeta('aiDriveState').catch(() => null)) || {};
+  aiSeen[docId] = { f: saved.id, t: saved.modifiedTime || '', m: Number(props.m) };
+  await db.setMeta('aiDriveState', aiSeen).catch(() => {});
+  return true;
+}
+
+async function pullAllDeepFromDrive() {
+  if (!navigator.onLine || !session || off) return false;
+  if (!(await driveToken().catch(() => null))) return false;
+  const q = encodeURIComponent(`appProperties has { key='ink' and value='ai' } and trashed = false`);
+  const files = [];
+  let token = '';
+  do {
+    const j = await (await drive(`/drive/v3/files?spaces=appDataFolder&pageSize=200&q=${q}&fields=nextPageToken,files(id,name,modifiedTime,appProperties)${token ? '&pageToken=' + encodeURIComponent(token) : ''}`)).json();
+    files.push(...(j.files || []));
+    token = j.nextPageToken || '';
+  } while (token);
+  if (!files.length) return false;
+  const aiSeen = (await db.getMeta('aiDriveState').catch(() => null)) || {};
+  let anyChanged = false, seenChanged = false;
+  for (const f of files) {
+    const p = f.appProperties || {};
+    const docId = p.docId || (/^ai_(.+)\.json$/.exec(f.name || '') || [])[1];
+    if (!docId) continue;
+    if (aiSeen[docId] && aiSeen[docId].t && aiSeen[docId].t === f.modifiedTime) continue;
+    try {
+      const bundle = await readDeepDriveFile(f);
+      if (bundle && await applyDeepDocBundleData(bundle)) anyChanged = true;
+      aiSeen[docId] = { f: f.id, t: f.modifiedTime || '', m: Number(p.m || 0) };
+      seenChanged = true;
+    } catch (e) {
+      if (netErr(e)) break;
+    }
+  }
+  if (seenChanged) await db.setMeta('aiDriveState', aiSeen).catch(() => {});
+  return anyChanged;
+}
+
+setDeepDriveSyncHooks({ pushDoc: pushDeepDocToDrive, pullAll: pullAllDeepFromDrive });
 
 // ---------------------------------------------------------------- blobs on the service
 const canZip = typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
@@ -3588,6 +3669,176 @@ function renderUserUsagePills(users, getVal, fmtVal) {
   );
 }
 
+export async function openDeepIndexStudio() {
+  const studio = h('div', { class: 'di-studio' });
+  const heroBox = h('div', { class: 'di-hero' });
+  const meterCard = h('div', { class: 'di-card' });
+  const switchCard = h('div', { class: 'di-card' });
+  const queueCard = h('div', { class: 'di-card' });
+  studio.append(heroBox, meterCard, switchCard, queueCard);
+
+  let overview = { docs: [], totalIndexable: 0, totalIndexed: 0, totalPending: 0 };
+  let syncingDrive = false;
+  let closed = false;
+
+  const fmtCountdown = ms => {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    const p2 = n => String(n).padStart(2, '0');
+    return hrs > 0 ? `${hrs}h ${p2(mins)}m ${p2(secs)}s` : `${mins}m ${p2(secs)}s`;
+  };
+
+  const drawStatus = () => {
+    if (closed) return;
+    const st = getDeepStatus();
+    const prefs = getDeepPrefs();
+    const hasKey = !!(localStorage.getItem('inkleaf.geminiKey') || '').trim();
+    const statusText = !hasKey
+      ? 'Add your Gemini API key in Settings (Handwriting search) first.'
+      : st.state === 'working'
+        ? `Indexing "${st.currentDocTitle}" · Page ${st.currentPageNum} (${st.done} done, ${st.left} left)`
+        : st.state === 'paused' || st.state === 'error'
+          ? (st.err || 'Paused')
+          : overview.totalPending > 0
+            ? `Ready · ${overview.totalPending} page${overview.totalPending === 1 ? '' : 's'} queued`
+            : 'All eligible pages indexed';
+
+    heroBox.replaceChildren(
+      h('div', null,
+        h('div', { class: 'row', style: 'align-items: center; gap: 8px; flex-wrap: wrap;' },
+          h('b', { style: 'font-size: 14px;' }, 'Deep AI Indexing'),
+          h('span', { class: 'di-badge' }, '0 Cloudflare calls'),
+          !hasKey ? h('span', { class: 'di-badge muted' }, 'Needs Gemini key') : null
+        ),
+        h('div', { class: 'di-sub', style: 'margin-top: 4px;' }, statusText)
+      ),
+      h('div', { class: 'row', style: 'gap: 8px; flex-shrink: 0; flex-wrap: wrap;' },
+        h('button', {
+          class: 'btn sm', type: 'button', disabled: syncingDrive || !session || off,
+          onclick: async () => {
+            syncingDrive = true;
+            drawStatus();
+            try {
+              const res = await syncDeepDriveAll();
+              toast(`Drive sync done${res.pushed ? ` · ${res.pushed} uploaded` : ''}${res.pulled ? ' · updated from Drive' : ''}`);
+              await refreshQueue();
+            } catch (e) {
+              toast('Drive sync failed: ' + (e && e.message ? e.message : 'error'));
+            } finally {
+              syncingDrive = false;
+              drawStatus();
+            }
+          }
+        }, syncingDrive ? 'Syncing Drive…' : 'Sync Drive'),
+        h('button', {
+          class: 'btn sm ' + (st.running ? 'danger' : 'primary'), type: 'button',
+          onclick: async () => {
+            if (st.running) await stopDeepIndexing();
+            else await startDeepIndexing();
+            drawStatus();
+          }
+        }, st.running ? 'Stop' : 'Start')
+      )
+    );
+
+    const pct = Math.min(100, Math.round(st.usedPct || 0));
+    const fillCls = 'di-fill' + (st.usedPct >= st.capPct ? ' warn' : st.usedPct >= 60 ? ' mid' : '');
+    meterCard.replaceChildren(
+      h('div', { class: 'row', style: 'align-items: center; justify-content: space-between; gap: 8px;' },
+        h('b', { style: 'font-size: 13px;' }, `Gemini Daily Quota (${st.day} PT)`),
+        h('span', { class: 'di-sub' }, `${st.usedCalls.toLocaleString()} / ${st.limit.toLocaleString()} (${pct}%)`)
+      ),
+      h('div', { class: 'di-meter' },
+        h('div', { class: 'di-bar' },
+          h('div', { class: fillCls, style: { width: Math.max(st.usedPct || 0, 1) + '%' } })
+        )
+      ),
+      h('div', { class: 'di-pills' },
+        h('span', { class: 'di-pill' + (st.boostWindow ? ' on' : '') }, `PT reset in ${fmtCountdown(st.msUntilReset)}`),
+        h('span', { class: 'di-pill' + (st.boostWindow && prefs.boost ? ' on' : '') },
+          `Cap: ${st.capPct}%${st.boostWindow && prefs.boost ? ' (Pre-Reset Boost)' : ''}`),
+        h('span', { class: 'di-pill' }, `Model: ${formatModelName(getActiveHwModel())}`),
+        h('span', { class: 'di-pill' + (st.wakeLockActive ? ' on' : '') }, `Wake Lock: ${st.wakeLockActive ? 'Active' : prefs.wakeLock ? 'Armed' : 'Off'}`)
+      ),
+      h('div', { class: 'di-sub' },
+        `Uses your direct Gemini key only (0 Cloudflare calls) and stops at ${st.capPct}% of your daily limit so live lookups stay fast. Resets at 00:00 Pacific Time.`)
+    );
+
+    const switchRow = (labelText, checked, onChange) => h('label', null,
+      h('span', { style: 'font-size: 13px;' }, labelText),
+      h('input', { type: 'checkbox', checked, onchange: e => onChange(e.target.checked) })
+    );
+    switchCard.replaceChildren(
+      h('b', { style: 'font-size: 13px;' }, 'Power & Quota Controls'),
+      h('div', { class: 'di-switches' },
+        switchRow('Keep screen awake while indexing (Wake Lock)', prefs.wakeLock, v => { setDeepPrefs({ wakeLock: v }); drawStatus(); }),
+        switchRow('Pre-Reset Boost (95% cap 5m–3.5h before 00:00 PT)', prefs.boost, v => { setDeepPrefs({ boost: v }); drawStatus(); }),
+        switchRow('Pause on low battery (<20% unplugged)', prefs.batteryPause, v => { setDeepPrefs({ batteryPause: v }); drawStatus(); })
+      ),
+      h('div', { class: 'di-sub' }, 'Generated Study Packs (summaries, topics, term meanings & translations) work offline and sync via compressed Drive bundles.')
+    );
+  };
+
+  const drawQueue = () => {
+    if (closed) return;
+    queueCard.replaceChildren(
+      h('div', { class: 'row', style: 'align-items: center; justify-content: space-between; gap: 8px;' },
+        h('b', { style: 'font-size: 13px;' }, 'Priority Queue'),
+        h('span', { class: 'di-sub' }, `${overview.totalIndexed} / ${overview.totalIndexable} indexed · ${overview.totalPending} pending`)
+      ),
+      overview.docs.length
+        ? h('div', { class: 'di-queue' }, overview.docs.map(doc =>
+          h('div', { class: 'di-qrow' },
+            h('div', null,
+              h('div', { style: 'font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' }, doc.title),
+              h('div', { class: 'di-sub' }, `${doc.tierLabel} · ${doc.indexed}/${doc.indexable} indexed${doc.pending ? ` · ${doc.pending} pending` : ' · Complete'}`)
+            ),
+            h('button', {
+              class: 'btn sm' + (doc.pinned ? ' primary' : ''), type: 'button',
+              onclick: async () => { toggleDocDeepPin(doc.docId); await refreshQueue(); }
+            }, doc.pinned ? 'Unpin' : 'Pin first')
+          )
+        ))
+        : h('div', { class: 'di-sub' }, 'No notebooks with indexable pages yet.')
+    );
+  };
+
+  const refreshQueue = async () => {
+    overview = await getDeepQueueOverview().catch(() => ({ docs: [], totalIndexable: 0, totalIndexed: 0, totalPending: 0 }));
+    drawQueue();
+    drawStatus();
+  };
+
+  drawStatus();
+  drawQueue();
+  refreshQueue();
+
+  const offSt = bus.on('deep-status', () => drawStatus());
+  const offPg = bus.on('deep-page', () => refreshQueue());
+  const offSync = bus.on('deep-synced', () => refreshQueue());
+  const offPins = bus.on('deep-pins', () => refreshQueue());
+  const tickT = setInterval(() => {
+    if (closed || !studio.isConnected) { clearInterval(tickT); return; }
+    drawStatus();
+  }, 1000);
+
+  modal({
+    title: 'Deep AI Indexing Studio',
+    wide: true,
+    body: studio,
+    onClose: () => {
+      closed = true;
+      clearInterval(tickT);
+      offSt();
+      offPg();
+      offSync();
+      offPins();
+    }
+  });
+}
+
 export async function openSettings() {
   const cfg = (await db.getMeta('sync')) || {};
   const last = await db.getMeta('lastSync');
@@ -4084,6 +4335,54 @@ export async function openSettings() {
   const offHwStatus = bus.on('hw-status', () => drawHw());
   const offModelChanged = bus.on('hw-model-changed', () => drawHw());
 
+  // Deep AI Indexing card inside Settings (zero-Cloudflare offline Study Packs + Drive bundle sync)
+  const deepCard = h('div', { class: 'di-card' });
+  let deepSecRef = null;
+  const fmtDeepCountdown = ms => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    return hrs ? `${hrs}h ${mins}m` : `${mins}m`;
+  };
+  const drawDeepCard = () => {
+    const st = getDeepStatus();
+    const hasKey = !!(localStorage.getItem('inkleaf.geminiKey') || '').trim();
+    const pct = Math.min(100, Math.round(st.usedPct || 0));
+    const fillCls = 'di-fill' + (st.usedPct >= st.capPct ? ' warn' : st.usedPct >= 60 ? ' mid' : '');
+    const statusLine = !hasKey
+      ? 'Add your Gemini API key above (Handwriting search) to build offline Study Packs.'
+      : st.state === 'working'
+        ? `Indexing "${st.currentDocTitle}" (p. ${st.currentPageNum}) · ${st.done} done, ${st.left} left`
+        : st.state === 'paused' || st.state === 'error'
+          ? (st.err || 'Paused.')
+          : `Ready · ${st.usedCalls}/${st.limit} calls (${st.capPct}% cap) · PT reset in ${fmtDeepCountdown(st.msUntilReset)}`;
+    if (deepSecRef) {
+      deepSecRef.setNote(st.state === 'working' ? 'indexing…' : st.state === 'paused' ? 'paused' : hasKey ? `${pct}% used` : 'needs key');
+    }
+    deepCard.replaceChildren(
+      h('div', { class: 'row', style: 'align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;' },
+        h('b', { style: 'font-size: 13px;' }, 'Offline Study Packs & Pre-OCR'),
+        h('span', { class: 'di-badge' }, '0 Cloudflare calls')
+      ),
+      h('div', { class: 'di-sub' }, statusLine),
+      h('div', { class: 'di-meter' },
+        h('div', { class: 'di-bar' }, h('div', { class: fillCls, style: { width: Math.max(pct, 1) + '%' } }))
+      ),
+      h('div', { class: 'row', style: 'gap: 8px; flex-wrap: wrap; margin-top: 4px;' },
+        h('button', {
+          class: 'btn sm primary', type: 'button',
+          onclick: () => openDeepIndexStudio()
+        }, 'Open Deep Indexing Studio'),
+        h('button', {
+          class: 'btn sm' + (st.running ? ' danger' : ''), type: 'button',
+          onclick: () => { if (st.running) stopDeepIndexing(); else startDeepIndexing(); }
+        }, st.running ? 'Stop' : 'Start indexing')
+      )
+    );
+  };
+  const offDeepStatus = bus.on('deep-status', () => drawDeepCard());
+  const offDeepPins = bus.on('deep-pins', () => drawDeepCard());
+
   const syncSec = sec('sync', 'Live sync', true,
     h('p', { class: 'modal-text' },
       'Notes are always kept on this device, so they open instantly and work offline. With sync on, every change is also ',
@@ -4120,10 +4419,13 @@ export async function openSettings() {
     );
   };
   drawLook();
+  const deepSec = sec('deep', 'Deep AI Indexing', true, deepCard);
+  deepSecRef = deepSec;
+  drawDeepCard();
   const m = modal({
     title: 'Settings (' + APP_VER + ')',
     wide: true,
-    onClose: () => { offUsage(); offHwStatus(); offModelChanged(); offCfUsage(); offAnn(); offMeters(); offRoute(); clearInterval(deviceT); },
+    onClose: () => { offUsage(); offHwStatus(); offModelChanged(); offDeepStatus(); offDeepPins(); offCfUsage(); offAnn(); offMeters(); offRoute(); clearInterval(deviceT); },
     body: h('div', null,
       h('div', {
         class: 'row',
@@ -4157,6 +4459,7 @@ export async function openSettings() {
       h('p', { class: 'modal-text' },
         'Search your handwritten notes as you type. Uses fast Cloud AI (Gemini Flash) with 1 call per page when online, and syncs search index across devices.'),
       hwBox),
+      deepSec,
       sec('device', 'This device: data, speed, memory', false,
       deviceBox),
       sec('backup', 'Backup file', false,
