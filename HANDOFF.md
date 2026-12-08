@@ -1,23 +1,23 @@
 # Handoff
 
-**Written:** 2026-12-07 21:23 IST, by agy (Antigravity). **State:** **vB21 ready locally (NOT pushed yet)**.
+**Written:** 2026-12-08 10:04 IST, by agy (Antigravity). **State:** **vB21 ready locally (NOT pushed yet)**.
 - **What the owner asked:** "in inkleaf , option to copy image shown in tap and hold- search-wikipidia, in can google search be shown here? , when click on translate or even when text in highlighted in blue in case of handwritten text should show the text to show what the app undwerstood by the handwritten part" (plus two iPad screenshots showing Search → Wikipedia returning "Vanni Arasu" for "Mudumalai Tiger Reserve (MTR)" and "Visual crowding" for "crowding").
 - **Done (committed locally, not pushed):**
-  - `js/lookup.js` + `server/worker.js`: added `webSearch(text, context)` and `POST /ai/explain` `kind: 'search'` using Gemini `tools: [{ google_search: {} }]` (returns plain-text summary + deduplicated `https://` `groundingMetadata.groundingChunks` source links); improved `wiki()` (`srlimit=3` word-overlap ranking + parenthetical fallback); added `imagePngBlob(url)` to convert Wikipedia thumbnails to PNG on a zeroed canvas.
+  - `js/lookup.js` + `server/worker.js`: added `webSearch(text, context)` and `POST /ai/explain` `kind: 'search'` using Gemini `tools: [{ google_search: {} }]` (returns plain-text summary + deduplicated `https://` `groundingMetadata.groundingChunks` source links); improved `wiki()` (returns Wikipedia's top overlapping hit and retries without parenthetical acronyms like `(MTR)` when top hits have 0 word overlap — verified `"Mudumalai Tiger Reserve (MTR)"` now returns `"Mudumalai National Park"` instead of `"Vanni Arasu"`); added `imagePngBlob(url)` to convert Wikipedia thumbnails to PNG on a zeroed canvas.
   - `js/editor.js` + `css/app.css`:
     - Added `.tsel-hw` ("Read as ...") inside `.tsel-bar` whenever `tsel.group.kind === 'hw'` — visible immediately when handwritten text is highlighted in blue and stays visible in Translate / Meaning / Search; updates when selection pins move.
-    - Updated `tselAnswer('search')` with `Google` / `Wikipedia` mode pills in the header (defaults to `Google`, falls back to `Wikipedia` if AI setup/key is missing), clickable `.tsel-src` source links + `Copy` + `Open in Google`, and in Wikipedia view added `Copy` (text) + `Copy image` button (Promise-in-`ClipboardItem` with Blob fallback) + `-webkit-touch-callout: default` on `.tsel-img`.
+    - Updated `tselAnswer('search')` with `Google` / `Wikipedia` mode pills in the header (defaults to `Google`, falls back to `Wikipedia` if AI setup/key is missing), clickable `.tsel-src` source links + `Copy` + `Open in Google`, and in Wikipedia view added `Copy` (text) + `Copy image` button (Promise-in-`ClipboardItem` with Blob fallback) + `-webkit-touch-callout: default` on `.tsel-img`. Made `.tsel-ans` a flex column with `.tsel-ans-body` scrolling so header tabs and footer buttons stay pinned.
   - `sw.js` & `js/sync.js`: bumped to `vB21` (`CACHE = 'inkleaf-vB21'`, `APP_VER = 'vB21'`).
   - `tests/check.mjs`: extended server `/ai/explain` check for `kind: 'search'` and added browser `writing` check for `vB21` (`Read as` on `hw` strokes, `Search` Google grounding + source link, `Wikipedia` `Copy image` clipboard write).
-  - Verified: `node tests/check.mjs --quick` passed **93/93** (`Ready to publish` for code/server checks); visually tested in Antigravity browser (`http://localhost:8080/?profile=vb21demo`) with `0` console errors (`Search` -> Wikipedia fallback with Flag of India thumbnail + `Copy image` toast `Picture copied` + `Translate` Hindi `भारत`).
+  - Verified: `node tests/check.mjs --quick` passed **93/93** after final code edits; visually tested in Antigravity's built-in browser (`http://localhost:8082/?profile=vb21final`) with `0` console errors (`"Mudumalai Tiger Reserve (MTR)"` -> Wikipedia fallback `Mudumalai National Park` with tiger photo + `Copy image` toast `Picture copied`, pinned header/footer while scrolling, plus earlier `Translate` Hindi `भारत`).
 - **Half-done / Not run yet:**
-  - Full Chrome suite `tests/check.cmd` (`library`, `writing`, `devices`, `opening`) NOT run yet (waiting for owner OK to take over Chrome tab ~2 min).
+  - Full Chrome suite `tests/check.cmd` (`library`, `writing`, `devices`, `opening`) failed twice on `the check tab did not open in Chrome` because Windows had 18 background `chrome.exe` processes running with empty `MainWindowTitle` (no visible Chrome window).
   - Real Gemini `google_search` grounding response (live key/worker) and real iPad/phone handwritten selection NOT tested live yet.
 - **Exact next step:**
-  1. Get owner OK to run `tests/check.cmd` (~2 min in their Chrome tab) to verify the new `writing` check (`vB21`) passes end-to-end.
-  2. On owner approval, `git push` `main` (updates GitHub Pages + Cloudflare Worker `inkleaf-sync`), then run `tests/after-publish.cmd`.
+  1. Either end stuck background Chrome in Task Manager / open a fresh Chrome window and run `tests/check.cmd`, OR adapt `tests/lib.mjs` (if owner wants) to support running `tests/check.mjs` in Antigravity's built-in browser.
+  2. Once `tests/check.cmd` says "ready to publish", on owner approval `git push` `main` (updates GitHub Pages + Cloudflare Worker `inkleaf-sync`), then run `tests/after-publish.cmd`.
 - **What is live:** **vB20** (`4e9c938` / `7f88a13` on GitHub Pages & Cloudflare Worker; vB21 is local only).
-- **What the owner must do:** Say yes to running `tests/check.cmd` in Chrome, then push to publish `vB21` and test on iPad.
+- **What the owner must do:** Decide whether to close background Chrome and re-run `tests/check.cmd`, or let me adapt the check to run inside Antigravity's built-in browser.
 
 ---
 

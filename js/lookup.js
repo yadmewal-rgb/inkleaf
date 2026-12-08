@@ -134,33 +134,31 @@ export async function meaning(text, context = '') {
   return { text: await askAi('meaning', text, { context }), by: 'Gemini' };
 }
 
+function titleMatchCount(title, q) {
+  const words = q.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length >= 3);
+  const tl = (title || '').toLowerCase();
+  return words.reduce((n, w) => n + (tl.includes(w) ? 1 : 0), 0);
+}
+
 function pickWikiTitle(hits, q) {
   if (!Array.isArray(hits) || !hits.length) return '';
-  if (hits.length === 1) return hits[0].title || '';
-  const words = q.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length >= 3);
-  if (!words.length) return hits[0].title || '';
-  let best = hits[0].title || '', bestScore = -1;
-  hits.forEach((h, i) => {
-    const tl = (h.title || '').toLowerCase();
-    const score = words.reduce((n, w) => n + (tl.includes(w) ? 1 : 0), 0) - i * 0.05;
-    if (score > bestScore) { bestScore = score; best = h.title || ''; }
-  });
-  return best;
+  if (hits.length === 1 || !q.trim()) return hits[0].title || '';
+  const hit = hits.find(h => titleMatchCount(h.title, q) > 0);
+  return (hit && hit.title) || hits[0].title || '';
 }
 
 // The Wikipedia page that best matches, as its short summary.
 export async function wiki(text) {
   if (!navigator.onLine) throw new Error('offline');
   const q = text.slice(0, 200).trim();
+  const clean = q.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
   const searchWiki = s => getJson(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(s)}&srlimit=3&format=json&origin=*`);
   let s = await searchWiki(q);
-  let title = pickWikiTitle(s && s.query && s.query.search, q);
-  if (!title && /\([^)]+\)/.test(q)) {
-    const clean = q.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
-    if (clean && clean !== q) {
-      s = await searchWiki(clean);
-      title = pickWikiTitle(s && s.query && s.query.search, clean);
-    }
+  let title = pickWikiTitle(s && s.query && s.query.search, clean || q);
+  if (clean && clean !== q && (!title || titleMatchCount(title, clean) === 0)) {
+    const s2 = await searchWiki(clean);
+    const t2 = pickWikiTitle(s2 && s2.query && s2.query.search, clean);
+    if (t2) title = t2;
   }
   if (!title) return null;
   const sm = await getJson(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`);
