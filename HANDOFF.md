@@ -1,6 +1,45 @@
 # Handoff
 
-**Written:** 2026-12-08 16:33 IST, by agy (Antigravity). **State:** **vB22 LIVE** (pushed `72f7d4a` on the owner's "push"; `after-publish` ALL GOOD incl. GitHub Pages + Cloudflare Worker build; FULL CHECK 309/309).
+**Written:** 2026-12-08 22:46 IST, by agy (Antigravity). **State:** **vB23 BUILT LOCALLY (NOT PUSHED — `HEAD` at `b1bfd81`, 9 commits ahead of live `vB22` at `72f7d4a`)**.
+- **What the owner asked:** "is it possible to indexing any pdf or notebooks deeply with AI with remaining free AI usage limit after midnight before the limit resets so that features like translate , meaning and other can work fast and better and daily limit wont exhaust ? . tell me if it can be done and what are options abailable to us ?" + `/plan /grill-me /swarm` -> chose: **Inside Inkleaf (PWA) with Deep Indexing mode + Wake Lock**, **Full Study Index (OCR + Page Glossary meanings & translations + Summary)**, **Smart Reserve (80%) + Pre-Reset Boost (95% 5m–3.5h before 00:00 PT / 1:30 PM IST) using direct Gemini key + Google Drive sync (0 Cloudflare limits)**, **Smart Priority + Manual Pinning**, and **"work every thing but do not publish, first i check with claude then i will decide"** + **"save handoff"**.
+- **Done (committed locally on `main`, NOT pushed):**
+  - **Core Deep Indexing Engine & Quota Scheduler (`js/deepindex.js`, commits `c5e02e3`, `36527a5`):**
+    - `DEEP_VER = 1`; Pacific-Time reset clock (`geminiDayKey`, `msUntilGeminiReset` for `00:00 America/Los_Angeles` = `1:30 PM IST` winter / `12:30 PM IST` summer, DST-aware); `isPreResetBoostWindow` (`5m..3.5h` before `00:00 PT`); `getDeepCapPct` (`80%` normal reserve, `95%` in boost window when enabled).
+    - Direct Gemini API key ONLY (`inkleaf.geminiKey`, `MODEL_CASCADE` + `countedFetch` + `recordHwCall(0)` — **0 Cloudflare calls**, never hits `/ocr`, `/ai/explain`, or `/usage-ocr`, 1:1 call counting without double-counting).
+    - Wake Lock (`navigator.wakeLock.request('screen')`) + optional Battery pause (`< 20%` unplugged) + priority queue `buildDeepQueue()` (pinned `inkleaf.deepPins` > open/recent/fav > rest newest-first; skips deleted/trashed/sys/guest/up-to-date/blank pages).
+    - Per-page Study Pack (`generateStudyPack`): renders missing `ocr_bg:` / `ocr_pdf:` / `ocr_im:` targets (max `1400px`, zeroed temp canvases `width=height=0`, `page.cleanup()` via `renderPdfPage`), then 1 Gemini JSON call saving `deep:<pageId>` (`summary`, `topics`, `terms` with `meaning` & `tr[lang]`) into `db.meta`.
+    - Exports `getDeepPage`, `lookupDeepTerm`, `isDocDeepPinned`, `toggleDocDeepPin`, `getDeepDocBundleData`, `applyDeepDocBundleData`, `syncDeepDriveAll`, etc. (no circular import with `lookup.js`).
+  - **Zero-Cloudflare Google Drive Sync & Studio UI (`js/sync.js`, commit `c5e02e3`):**
+    - Bumped `APP_VER = 'vB23'`.
+    - Wired `setDeepGuestCheck(isGuestDoc)` and `setDeepDriveSyncHooks({ pushDoc, pullAll })` to pack/merge gzipped `ai_<docId>.json` in Google Drive `appDataFolder` (`appProperties: { ink: 'ai', docId, m, gz }`) using ONLY `drive()` / `driveToken()` (**0 Cloudflare calls**).
+    - Added **Deep AI Indexing** card in Settings and `openDeepIndexStudio()` modal (Start/Stop, `Sync Drive`, `0 Cloudflare calls` badge, PT reset countdown, active cap/model/Wake Lock pills, toggles for Wake Lock / Pre-Reset Boost / Low-battery pause, and Priority Queue with Pin/Unpin).
+  - **Offline-First Lookup, Ask AI, Library Search/Pinning, CSS & SW (`js/lookup.js`, `js/editor.js`, `js/library.js`, `css/app.css`, `sw.js`, commit `de00c7f`):**
+    - `js/lookup.js`: `translate()` and `meaning()` check `lookupDeepTerm(opts.pageId, text, to)` **before** any network/online check (works offline, returns `by: 'Deep Index (Offline)', cached: true`); exported `getDeepPageContext(pageId)`.
+    - `js/editor.js`: passes `pageId` in `tselAnswer()`, shows `.tsel-cached` badge + `Refresh live` button; `askPageAiDialog(pv)` displays `From Deep Index` summary & topics immediately offline and passes summary as context for follow-ups.
+    - `js/library.js`: `searchPages()` searches `ocr_pdf:`, `ocr_bg:`, and `deep:` (`summary`, `topics`, `terms`); `docMenu()` adds `Deep Index First` / `Remove Deep Index Priority`.
+    - `css/app.css` & `sw.js`: styled `.di-*`, `.tsel-cached`, `.ask-deep*`; added `'js/deepindex.js'` to `SHELL` and bumped `CACHE = 'inkleaf-vB23'`.
+  - **Regression Tests (`tests/check.mjs`, commits `50c992e`, `00ca45d`, `b1bfd81`):**
+    - Added tests for PT DST/rollover math, 80%/95% cap, zero circular imports & CSS parity, Library `ocr_pdf:`/`deep:` search + pinning, `startDeepIndexing()` OCR+Study Pack 0-CF 1:1 count + offline `translate`/`meaning`/editor `.tsel-cached`/Ask AI `.ask-deep`, Studio UI modal, and Drive `ai_<docId>.json` sync across devices with 0 Cloudflare calls.
+- **Verification & What Still Needs Checking (before any push):**
+  - `node tests/check.mjs --only=code`: **40/40 passed** (`--only=server`: **61/61 passed**; note `--quick` / `--wait` intermittently hit a Miniflare `fetch failed` in `server tests` when combined, while `--only=server` passed 61/61).
+  - Preview UI verified at `http://localhost:8089/?profile=preview` (`1200x800`): **0 console errors**, Settings > Deep AI Indexing + **Deep AI Indexing Studio** rendered cleanly.
+  - Full run (`node tests/check.mjs --wait` in Antigravity browser at `b1bfd81`): **297 passed, 4 failed** — ALL `code` (40/40), `library` (incl. Deep search & pinning), `writing` (incl. Deep Index OCR/Study Pack, offline lookup/Ask AI), `Settings` (incl. Studio modal), `Deep Index ai_<docId>.json syncs via Drive`, `friend's writing while owner on Drive`, and `opening` (7/7) **PASSED**; the 4 failures in that slow loaded run (`two devices` took 447s vs ~160s normal) were:
+    1. `server tests -> fetch failed` (intermittent Miniflare glitch; `--only=server` passed 61/61).
+    2. `no uploads while both have the same notebook open` (1 `d One lastOpened` upload leaked past `settle()` under load).
+    3. `"Google Drive only": writing from just before the switch goes to Drive too` (`seeded: false` at 8s timeout under heavy CPU load).
+    4. `"Google Drive only": writing reaches the other device within 10 seconds` (took `20.124s` under heavy CPU load).
+- **Half-done / Not tested yet:**
+  - Re-run `tests/check.cmd` in normal Chrome (unloaded PC) to get a clean all-green pass before deciding to push, plus real-device testing on Android (charging + Wi-Fi + Wake Lock + real Gemini key) and iPad (Drive `ai_<docId>.json` sync + offline lookup).
+- **Exact next step:**
+  1. Owner reviews local **vB23** work with Claude Code (`git log --oneline -10` / `git diff 72f7d4a..HEAD`).
+  2. Run `tests/check.cmd` (with owner OK) on an idle PC to verify all 301+ checks pass cleanly.
+  3. Only when owner says `"push"`, push `main` and run `tests/after-publish.cmd`.
+- **What is live:** **vB22** (`72f7d4a` on GitHub Pages & Cloudflare Worker `inkleaf-sync`; **vB23 is local only, NOT pushed**).
+- **What the owner must do:** Review the local vB23 changes with Claude first, then say when to run `tests/check.cmd` or push.
+
+---
+
+**Earlier, 2026-12-08 16:33 IST, by agy (Antigravity).** **State:** **vB22 LIVE** (pushed `72f7d4a` on the owner's "push"; `after-publish` ALL GOOD incl. GitHub Pages + Cloudflare Worker build; FULL CHECK 309/309).
 - **What the owner asked:** "1. Quick fixes for small hidden bugs all , 2.1,2.4, 3. Speed & code health (behind the scenes), does flashcards are usefull? i never used them ." + "improve apps UI, show me options" -> "yes" -> "do not make it wider like this , no need to add full screen option here when it is available in topbar" -> "push".
 - **Done (live at `72f7d4a`):**
   - **Guest notebook isolation (Fix 1.1):**
