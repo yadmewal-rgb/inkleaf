@@ -157,6 +157,55 @@ await tstep('code', 'paper corners', async () => {
   ok(`the paper's corners are found within 3 pixels in ${CASES.length} made-up photos (tilted, light desk, ruled paper, folded corner, finger, shadow...)`, Object.values(off).every(v => v <= 3), off);
 });
 
+await tstep('code', 'deep indexing math', async () => {
+  const deepModUrl = pathToFileURL(path.join(ROOT, 'js', 'deepindex.js')).href;
+  const ptScript = `
+    const ls = new Map();
+    globalThis.location = { search: '' };
+    globalThis.localStorage = { getItem: k => ls.has(k) ? ls.get(k) : null, setItem: (k, v) => ls.set(k, String(v)), removeItem: k => ls.delete(k) };
+    globalThis.addEventListener = () => {};
+    globalThis.window = { addEventListener() {}, removeEventListener() {} };
+    globalThis.document = { addEventListener() {}, createElement: () => ({ getContext: () => ({}) }), visibilityState: 'visible' };
+    const m = await import(${JSON.stringify(deepModUrl)});
+    const pdtBefore = Date.UTC(2026, 6, 15, 6, 59, 0);  // 23:59 PDT Jul 14
+    const pdtAfter  = Date.UTC(2026, 6, 15, 7, 1, 0);   // 00:01 PDT Jul 15
+    const pstBefore = Date.UTC(2026, 0, 15, 7, 59, 0);  // 23:59 PST Jan 14
+    const pstAfter  = Date.UTC(2026, 0, 15, 8, 1, 0);   // 00:01 PST Jan 15
+    const dstSpring = Date.UTC(2026, 2, 8, 8, 0, 0);    // 2026-03-08 00:00 PST -> 23h until 2026-03-09 00:00 PDT
+    const dstFall   = Date.UTC(2026, 10, 1, 7, 0, 0);   // 2026-11-01 00:00 PDT -> 25h until 2026-11-02 00:00 PST
+    const boostIn   = Date.UTC(2026, 6, 15, 5, 0, 0);   // 2h before PDT midnight
+    const boostEdge = Date.UTC(2026, 6, 15, 6, 55, 0);  // 5m before PDT midnight
+    const boostTooClose = Date.UTC(2026, 6, 15, 6, 58, 0); // 2m before PDT midnight
+    const boostFar  = Date.UTC(2026, 6, 15, 2, 0, 0);   // 5h before PDT midnight
+    const capBoostOn  = m.getDeepCapPct(boostIn);
+    m.setDeepPrefs({ boost: false });
+    const capBoostOff = m.getDeepCapPct(boostIn);
+    m.setDeepPrefs({ boost: true });
+    console.log(JSON.stringify({
+      pdt: [m.geminiDayKey(pdtBefore), m.geminiDayKey(pdtAfter)],
+      pst: [m.geminiDayKey(pstBefore), m.geminiDayKey(pstAfter)],
+      springH: Math.round(m.msUntilGeminiReset(dstSpring) / 3600e3),
+      fallH: Math.round(m.msUntilGeminiReset(dstFall) / 3600e3),
+      boost: [m.isPreResetBoostWindow(boostIn), m.isPreResetBoostWindow(boostEdge), m.isPreResetBoostWindow(boostTooClose), m.isPreResetBoostWindow(boostFar)],
+      caps: [capBoostOn, capBoostOff, m.getDeepCapPct(boostFar), m.getDeepCapPct(boostTooClose)]
+    }));
+  `;
+  const r = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', ptScript], { cwd: ROOT }).toString().trim());
+  ok('PT reset day key rolls at 00:00 Pacific Time (PDT & PST) and handles DST transitions (23h/25h)',
+    r.pdt[0] === '2026-07-14' && r.pdt[1] === '2026-07-15' && r.pst[0] === '2026-01-14' && r.pst[1] === '2026-01-15' && r.springH === 23 && r.fallH === 25, r);
+  ok('Deep Index cap switches between 80% normal and 95% in the 5m–3.5h Pre-Reset Boost window (respecting toggle)',
+    r.boost[0] === true && r.boost[1] === true && r.boost[2] === false && r.boost[3] === false && r.caps[0] === 95 && r.caps[1] === 80 && r.caps[2] === 80 && r.caps[3] === 80, r);
+  const g = {};
+  for (const f of jsFiles) g[f] = [...read('js/' + f).matchAll(/import\s+(?:[^'"]*from\s+)?'\.\/([\w-]+\.js)'/g)].map(m => m[1]);
+  const cyc = [], vis = new Set(), st = new Set();
+  const dfs = (u, p) => { vis.add(u); st.add(u); for (const v of g[u] || []) { if (st.has(v)) cyc.push([...p, v]); else if (!vis.has(v)) dfs(v, [...p, v]); } st.delete(u); };
+  for (const f of jsFiles) if (!vis.has(f)) dfs(f, [f]);
+  const css = read('css/app.css');
+  const reqCss = ['.di-studio', '.di-hero', '.di-card', '.di-meter', '.di-bar', '.di-fill', '.di-pills', '.di-pill', '.di-queue', '.di-qrow', '.di-switches', '.di-sub', '.di-badge', '.tsel-cached', '.ask-deep', '.ask-deep-head', '.ask-deep-text'];
+  const missingCss = reqCss.filter(cls => !css.includes(cls));
+  ok('no circular JS imports and all Deep Index / offline lookup CSS classes exist', !cyc.length && !missingCss.length, { cyc, missingCss });
+});
+
 // ------------------------------------------------------------------ a local copy of the app and of the sync server
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 // The opening check needs a network that is slow (delay ms), gone ('down') or silent ('hang': connected, no answer),
@@ -547,6 +596,48 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         wall:await off(1200,600,[[540,80],[940,120],[910,520],[510,490]],[0,0,320,600])};`);
     ok('auto corners sit on a tilted paper, and a bigger bright wall beside it is not taken', corners.tilted < 0.02 && corners.wall < 0.02, corners);
     await c.ev(`location.hash='#/'`); await until(() => c.ev(edGone), 4000);
+    // vB23: searchPages() finds ocr_pdf: and deep: Study Pack records, and Library menu pins priority docs first.
+    const deepLib = await c.ev(`${E.D}const DI=await import('/js/deepindex.js');
+      const d1=await D.createDoc({title:'Deep Search Book'});
+      const p0=(await D.db.byDoc(d1.id))[0];
+      p0.pdf={a:'ocr_pdf_lib_1',i:0};p0.modified=Date.now()-50000;await D.db.put('pages',p0);
+      await D.db.setMeta('ocr_pdf:ocr_pdf_lib_1:0',[{t:'Quantum entanglement notes',b:[10,10,50,200]}]);
+      const p1=D.newPage(d1.id,{w:d1.w,h:d1.h});p1.modified=Date.now()-40000;await D.db.put('pages',p1);
+      d1.pages.push(p1.id);d1.modified=Date.now()-40000;await D.db.put('docs',d1);
+      await D.db.setMeta('deep:'+p1.id,{v:1,pm:p1.modified,lang:'hi',summary:'Constitutional remedies overview',topics:['Writ Jurisdiction'],terms:[{term:'Mandamus',norm:'mandamus',meaning:'Judicial command to perform a public duty',tr:{hi:'परमादेश'}}]});
+      const d2=await D.createDoc({title:'Unpinned Newer'});
+      const p2=(await D.db.byDoc(d2.id))[0];
+      p2.items=[{id:'txd2',t:'tx',x:40,y:40,w:300,s:'Recent unpinned notebook text with enough characters to queue.',fs:16,c:'#000',z:1,m:Date.now()}];
+      p2.modified=Date.now()+5000;await D.db.put('pages',p2);
+      d2.modified=Date.now()+5000;await D.db.put('docs',d2);
+      location.hash='#/x';await new Promise(r=>setTimeout(r,150));location.hash='#/';
+      for(let t=0;t<40&&!document.querySelector('[data-sync-doc="'+d1.id+'"]');t++)await new Promise(r=>setTimeout(r,100));
+      const inp=document.querySelector('.lib-head .search');
+      const searchFor=async q=>{inp.value=q;inp.dispatchEvent(new Event('input',{bubbles:true}));
+        for(let t=0;t<45&&!document.querySelector('.res');t++)await new Promise(r=>setTimeout(r,100));
+        return [...document.querySelectorAll('.res')].map(el=>el.textContent).join(' | ');};
+      const pdfHit=await searchFor('entanglement');
+      inp.value='';inp.dispatchEvent(new Event('input',{bubbles:true}));
+      for(let t=0;t<35&&document.querySelector('.res');t++)await new Promise(r=>setTimeout(r,100));
+      const deepHit=await searchFor('Mandamus');
+      inp.value='';inp.dispatchEvent(new Event('input',{bubbles:true}));
+      for(let t=0;t<35&&document.querySelector('.res');t++)await new Promise(r=>setTimeout(r,100));
+      localStorage.removeItem('inkleaf.deepPins');
+      const qBefore=await DI.buildDeepQueue();
+      document.querySelector('[data-sync-doc="'+d1.id+'"] .card-more')?.click();
+      await new Promise(r=>setTimeout(r,200));
+      const pinBtn=[...document.querySelectorAll('.pop .mi')].find(b=>b.textContent.trim()==='Deep Index First');
+      pinBtn?.click();await new Promise(r=>setTimeout(r,200));
+      const pinnedNow=DI.isDocDeepPinned(d1.id);
+      const qPinned=await DI.buildDeepQueue();
+      document.querySelector('[data-sync-doc="'+d1.id+'"] .card-more')?.click();
+      await new Promise(r=>setTimeout(r,200));
+      const unpinBtn=[...document.querySelectorAll('.pop .mi')].find(b=>b.textContent.trim()==='Remove Deep Index Priority');
+      unpinBtn?.click();await new Promise(r=>setTimeout(r,150));
+      return {pdfHit,deepHit,hadPinMenu:!!pinBtn,hadUnpinMenu:!!unpinBtn,pinnedNow,unpinnedNow:!DI.isDocDeepPinned(d1.id),firstBefore:qBefore[0]?.docId,firstPinned:qPinned[0]?.docId,d1:d1.id,d2:d2.id};`);
+    ok('Library search finds cached PDF OCR and Deep Index Study Packs', /PDF OCR/.test(deepLib.pdfHit) && /Deep Index/.test(deepLib.deepHit), deepLib);
+    ok('Library doc menu pins/unpins Deep Index priority and puts pinned notebooks first in buildDeepQueue()',
+      deepLib.hadPinMenu && deepLib.hadUnpinMenu && deepLib.pinnedNow && deepLib.unpinnedNow && deepLib.firstBefore === deepLib.d2 && deepLib.firstPinned === deepLib.d1, deepLib);
     // Multi-photo Web Share Target cache handoff (?shared=1).
     await c.ev(`const mk=()=>new Promise(r=>{const cv=document.createElement('canvas');cv.width=120;cv.height=160;cv.getContext('2d').fillRect(0,0,120,160);cv.toBlob(r,'image/jpeg');});
       const b=await mk();const cache=await caches.open('inkleaf-shared');
@@ -939,6 +1030,102 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         document.querySelectorAll('dialog').forEach(d=>d.remove());
       }`);
     ok('Ask AI works for selected text and whole pages and updates the AI usage meter', askRes.hasChips && askRes.menuQuick === 3 && askRes.menuHds >= 4 && askRes.menuW > 0 && askRes.menuW <= 310 && askRes.selAns === 'Mock AI study answer' && askRes.pageAns === 'Mock AI study answer' && askRes.afterCalls >= askRes.beforeCalls + 2, askRes);
+    // vB23: Deep Index + OCR generation (0 Cloudflare calls, no double-counting) & offline meaning()/translate()/Ask AI cache hits
+    const deepGen = await c.ev(`${E.D}const DI=await import('/js/deepindex.js'),LU=await import('/js/lookup.js');
+      const d=await D.createDoc({title:'DeepStudy'});const pg=(await D.db.byDoc(d.id))[0];const now=Date.now();
+      const cv=document.createElement('canvas');cv.width=160;cv.height=60;const g=cv.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,160,60);g.fillStyle='#111';g.fillText('Article 21 liberty',10,30);
+      const imBuf=await (await new Promise(r=>cv.toBlob(r,'image/png'))).arrayBuffer();cv.width=cv.height=0;
+      const imAid='deep_im_1';await D.db.put('assets',{id:imAid,mime:'image/png',name:'art21.png',data:imBuf,modified:now});
+      pg.modified=now;pg.items=[
+        {id:'dtx1',t:'tx',x:40,y:40,w:320,s:'Habeas Corpus protects personal liberty.',fs:16,c:'#000',z:1,m:now},
+        {id:'dim1',t:'im',a:imAid,x:40,y:90,w:160,h:60,z:2,m:now}
+      ];
+      await D.db.put('pages',pg);
+      const realFetch=window.fetch,oldKey=localStorage.getItem('inkleaf.geminiKey');
+      const oldDeepUsage=localStorage.getItem('inkleaf.deepUsage'),oldHwUsage=localStorage.getItem('inkleaf.hwUsage');
+      localStorage.removeItem('inkleaf.deepUsage');localStorage.removeItem('inkleaf.hwUsage');localStorage.removeItem('inkleaf.deepPins');
+      localStorage.setItem('inkleaf.geminiKey','test-key-deep-vB23');
+      DI.toggleDocDeepPin(d.id);
+      let geminiCalls=0,ocrCalls=0,packCalls=0,cfCalls=0;
+      window.fetch=async(u,op)=>{u=String(u);
+        if(/generativelanguage\\.googleapis/.test(u)){
+          geminiCalls++;
+          const body=JSON.parse(op?.body||'{}');
+          const hasImg=(body.contents?.[0]?.parts||[]).some(p=>p.inline_data);
+          if(hasImg){
+            ocrCalls++;
+            return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify([{t:'Article 21 liberty guarantee',b:[100,100,300,850]}])}]}}]}),{status:200,headers:{'Content-Type':'application/json'}});
+          }
+          packCalls++;
+          return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify({summary:'Explains Habeas Corpus and Article 21 liberty.',topics:['Fundamental Rights','Writs'],terms:[{term:'Habeas Corpus',meaning:'Order requiring a detained person to be brought before a court.',tr:{hi:'बंदी प्रत्यक्षीकरण'}}]})}]}}]}),{status:200,headers:{'Content-Type':'application/json'}});
+        }
+        cfCalls++;
+        return realFetch(u,op);
+      };
+      try{
+        await DI.startDeepIndexing();
+        for(let t=0;t<60&&DI.getDeepStatus().running;t++)await new Promise(r=>setTimeout(r,100));
+        const st=DI.getDeepStatus();
+        const ocrMeta=await D.db.getMeta('ocr_im:'+imAid+':0:0');
+        const deepPg=await DI.getDeepPage(pg.id);
+        Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false});
+        let trOff=null,meanOff=null;
+        try{
+          trOff=await LU.translate('Habeas Corpus','hi',{pageId:pg.id});
+          meanOff=await LU.meaning('Habeas Corpus','',{pageId:pg.id});
+        }finally{
+          delete navigator.onLine;
+        }
+        return {docId:d.id,pageId:pg.id,geminiCalls,ocrCalls,packCalls,cfCalls,usedCalls:st.usedCalls,ocrLen:Array.isArray(ocrMeta)?ocrMeta.length:0,hasSummary:!!(deepPg&&deepPg.summary),trOff,meanOff};
+      }finally{
+        window.fetch=realFetch;
+        if(DI.isDocDeepPinned(d.id))DI.toggleDocDeepPin(d.id);
+        if(oldKey===null)localStorage.removeItem('inkleaf.geminiKey');else localStorage.setItem('inkleaf.geminiKey',oldKey);
+        if(oldDeepUsage===null)localStorage.removeItem('inkleaf.deepUsage');else localStorage.setItem('inkleaf.deepUsage',oldDeepUsage);
+        if(oldHwUsage===null)localStorage.removeItem('inkleaf.hwUsage');else localStorage.setItem('inkleaf.hwUsage',oldHwUsage);
+      }`);
+    ok('Deep Index generates OCR + Study Pack via direct Gemini with 0 Cloudflare calls and exact 1:1 call count',
+      deepGen.ocrCalls === 1 && deepGen.packCalls === 1 && deepGen.cfCalls === 0 && deepGen.usedCalls === 2 && deepGen.ocrLen === 1 && deepGen.hasSummary, deepGen);
+    ok('translate() and meaning() return Deep Index cache hits even when offline',
+      deepGen.trOff?.cached === true && deepGen.trOff?.text === 'बंदी प्रत्यक्षीकरण' && /Deep Index/.test(deepGen.trOff?.by || '')
+      && deepGen.meanOff?.cached === true && /detained person/.test(deepGen.meanOff?.text || '') && /Deep Index/.test(deepGen.meanOff?.by || ''), deepGen);
+    await c.ev(noPops + `location.hash='#/d/${deepGen.docId}'`);
+    await until(() => c.ev(`return [...document.querySelectorAll('.world > *')].some(e=>e.getBoundingClientRect().width>50)`), 5000);
+    const offUi = await c.ev(`const R=await import('/js/render.js');${E.D}
+      const pg=(await D.db.byDoc('${deepGen.docId}'))[0];const it=pg.items.find(i=>i.t==='tx');
+      const wb=R.textWordBoxes(it),pr=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50)[0],k=pr.width/pg.w;
+      const at=w=>[pr.left+(w.x0+w.w/2)*k,pr.top+(w.y0+w.h/2)*k],v=document.querySelector('.vp');
+      const [x,y]=at(wb[0]),[x2,y2]=at(wb[1]);
+      const o=(t,X,Y)=>({pointerId:18,pointerType:'pen',pressure:.5,clientX:X,clientY:Y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true});
+      const wait=async f=>{for(let i=0;i<30;i++){const r=f();if(r)return r;await new Promise(r=>setTimeout(r,100));}return null;};
+      Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false});
+      try{
+        v.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown',x,y)));await wait(()=>document.querySelector('.tsel-run'));
+        for(let i=1;i<=4;i++){v.dispatchEvent(new PointerEvent('pointermove',o('pointermove',x+(x2-x)*i/4,y+(y2-y)*i/4)));await new Promise(r=>setTimeout(r,15));}
+        v.dispatchEvent(new PointerEvent('pointerup',o('pointerup',x2,y2)));await new Promise(r=>setTimeout(r,150));
+        [...document.querySelectorAll('.tsel-btns .btn')].find(b=>b.textContent.trim()==='Translate')?.click();
+        const trTxt=await wait(()=>document.querySelector('.tsel-big')?.textContent);
+        const cachedBadge=!!document.querySelector('.tsel-cached');
+        const refreshBtn=!![...document.querySelectorAll('.tsel-ans-foot .btn')].find(b=>b.textContent.trim()==='Refresh live');
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+        [...document.querySelectorAll('.bar button')].find(b=>/More/.test(b.title))?.click();
+        await wait(()=>[...document.querySelectorAll('.menu .mi')].find(m=>/Ask AI/.test(m.textContent)));
+        [...document.querySelectorAll('.menu .mi')].find(m=>/Ask AI/.test(m.textContent))?.click();
+        await wait(()=>document.querySelector('.ask-deep'));
+        const askDeepBadge=document.querySelector('.ask-deep .di-badge')?.textContent||'';
+        const askDeepText=document.querySelector('.ask-deep-text')?.textContent||'';
+        const askPills=[...document.querySelectorAll('.ask-deep .di-pill')].map(e=>e.textContent);
+        document.querySelector('dialog .modal-head .ic')?.click();
+        return {trTxt,cachedBadge,refreshBtn,askDeepBadge,askDeepText,askPills};
+      }finally{
+        delete navigator.onLine;
+        document.querySelectorAll('dialog').forEach(d=>d.remove());
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      }`);
+    ok('offline editor lookup shows .tsel-cached + Refresh live and Ask AI shows From Deep Index summary/topics',
+      offUi.trTxt === 'बंदी प्रत्यक्षीकरण' && offUi.cachedBadge && offUi.refreshBtn && offUi.askDeepBadge === 'From Deep Index' && /Article 21 liberty/.test(offUi.askDeepText) && offUi.askPills.includes('Fundamental Rights'), offUi);
+    await c.ev(noPops + `location.hash='#/d/${imDoc.imDoc}'`);
+    await until(() => c.ev(`return [...document.querySelectorAll('.world > *')].some(e=>e.getBoundingClientRect().width>50)`), 5000);
     const ml = await c.ev(`const S=await import('/js/spellcheck.js');const e=S.findSpellingErrorsOnPage({id:'x',items:[{id:'t3',t:'tx',x:50,y:100,w:400,s:'Hello there\\nThe goverment',fs:20,c:'#000'}]});return e.map(m=>Math.round(m.box.y0))`);
     ok('a mark on the second line of a typed box sits on that line', ml.length === 1 && ml[0] === 126, ml);
     // vB16 (owner: "keep making dark every time i highlight same part"): the same colour over itself is not darker
@@ -1271,6 +1458,29 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       document.querySelector('dialog .modal-head .ic')?.click();
       return {dark,reset:{t:document.documentElement.dataset.theme||'',a:document.documentElement.dataset.accent||''}};`);
     ok('Settings > Appearance switches theme and accent colour live', lookRes.dark.t === 'dark' && lookRes.dark.a === 'ocean' && !lookRes.reset.t && !lookRes.reset.a, lookRes);
+    const studioRes = await c.ev(`const S=await import('/js/sync.js'),DI=await import('/js/deepindex.js');
+      await S.openSettings();await new Promise(r=>setTimeout(r,200));
+      const deepCard=document.querySelector('dialog details[data-sec="deep"] .di-card');
+      const cardBadge=deepCard?.querySelector('.di-badge')?.textContent||'';
+      const openBtn=[...(deepCard?.querySelectorAll('button')||[])].find(b=>/Open Deep Indexing Studio/.test(b.textContent));
+      openBtn?.click();
+      for(let t=0;t<30&&!document.querySelector('dialog .di-studio');t++)await new Promise(r=>setTimeout(r,100));
+      const st=document.querySelector('dialog .di-studio');
+      const hero=!!st?.querySelector('.di-hero'),meter=!!st?.querySelector('.di-meter .di-bar .di-fill');
+      const pills=st?.querySelectorAll('.di-pills .di-pill').length||0;
+      const switches=st?.querySelectorAll('.di-switches input[type="checkbox"]').length||0;
+      const boostCb=st?.querySelectorAll('.di-switches input[type="checkbox"]')[1];
+      const beforeBoost=DI.getDeepPrefs().boost;
+      if(boostCb){boostCb.checked=!beforeBoost;boostCb.dispatchEvent(new Event('change',{bubbles:true}));}
+      const toggledBoost=DI.getDeepPrefs().boost;
+      DI.setDeepPrefs({boost:beforeBoost});
+      const dlgs=[...document.querySelectorAll('dialog')];
+      dlgs[dlgs.length-1]?.querySelector('.modal-head .ic')?.click();
+      await new Promise(r=>setTimeout(r,150));
+      dlgs[0]?.querySelector('.modal-head .ic')?.click();
+      return {cardBadge,hasStudio:!!st,hero,meter,pills,switches,beforeBoost,toggledBoost};`);
+    ok('Deep Indexing Studio opens cleanly from Settings with meter, pills, switches, and zero errors',
+      studioRes.cardBadge === '0 Cloudflare calls' && studioRes.hasStudio && studioRes.hero && studioRes.meter && studioRes.pills >= 4 && studioRes.switches === 3 && studioRes.toggledBoost === !studioRes.beforeBoost, studioRes);
     ok('the small on-screen meter shows the figures and lets taps and the pen through', /^Data today ↑/.test(mtr.badge.text) && /Pages /.test(mtr.badge.text) && mtr.badge.pe === 'none' && mtr.badge.gone, mtr.badge);
     ok('a big file goes to Drive in pieces, and after a break only the rest is sent', pc.id === 'big1' && pc.same && pc.dropped && pc.busy && pc.asked === 2 && pc.puts <= 9 && pc.name === 'a_big', pc);
     // v101 bug: each device pushed its own model choice, so "Auto" (or any choice) made on one device was undone by the next.
@@ -1620,6 +1830,23 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await until(async () => (await routes()) === 'live,live', 8000);
     await settle();
     await meterAt(10);
+    // vB23: Deep Index Drive bundle ai_<docId>.json syncs across devices via appDataFolder with 0 Cloudflare calls
+    await c.ev(`window.__nonDriveUrls=[];const _origFDW=window.FDW;window.FDW=(f,u,o)=>{if(!String(u).startsWith('https://www.googleapis.com'))window.__nonDriveUrls.push(String(u));return _origFDW(f,u,o);};`);
+    const deepSync = await on('a', `${E.D}const DI=await import('/js/deepindex.js');
+      const dd=await D.createDoc({title:'DeepDriveSync'});
+      const p=(await D.db.byDoc(dd.id))[0];
+      p.bg={a:'bg_deep_sync_1'};await D.db.put('pages',p);
+      await D.db.setMeta('ocr_bg:bg_deep_sync_1',[{t:'Drive synced OCR line',b:[10,10,40,200]}]);
+      await D.db.setMeta('deep:'+p.id,{v:1,pm:p.modified||0,lang:'hi',updatedAt:Date.now(),summary:'Drive synced Deep Index summary.',topics:['Drive Sync'],terms:[{term:'Estoppel',norm:'estoppel',meaning:'Prevents contradicting a prior statement.',tr:{hi:'विबंधन'}}]});
+      await DI.syncDeepDriveAll();
+      return {docId:dd.id,pageId:p.id}`);
+    await on('b', `const DI=await import('/js/deepindex.js');await DI.syncDeepDriveAll()`);
+    const deepDrive = await c.ev(`const f=[...FD.files.values()].find(x=>x.name==='ai_${deepSync.docId}.json');return {hasFile:!!f,ink:f?.appProperties?.ink,docId:f?.appProperties?.docId,nonDrive:window.__nonDriveUrls.slice()}`);
+    const deepOnB = await on('b', `${E.D}const DI=await import('/js/deepindex.js');const r=await DI.getDeepPage('${deepSync.pageId}');const o=await D.db.getMeta('ocr_bg:bg_deep_sync_1');return {summary:r?.summary||'',ocr:o?.[0]?.t||''}`);
+    await c.ev(`window.FDW=undefined;`); // restored by _setHttp below
+    ok('Deep Index ai_<docId>.json syncs via Google Drive appDataFolder with 0 Cloudflare calls',
+      deepDrive.hasFile && deepDrive.ink === 'ai' && deepDrive.docId === deepSync.docId && deepDrive.nonDrive.length === 0
+      && deepOnB.summary === 'Drive synced Deep Index summary.' && deepOnB.ocr === 'Drive synced OCR line', { deepDrive, deepOnB });
     for (const f of ['a', 'b']) await on(f, `${S_}S._setDrivePace(2000,10000,5000);S._setHttp((u,o)=>fetch(u,o));`);
     await c.ev(`localStorage.removeItem('inkleaf.syncSpeed');localStorage.removeItem('inkleaf.meterWarned');`);
     // Review 2026-12-03: a friend's notebook opened through a live link was sent into this person's own account.
