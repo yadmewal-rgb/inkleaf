@@ -1847,7 +1847,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('Deep Index ai_<docId>.json syncs via Google Drive appDataFolder with 0 Cloudflare calls',
       deepDrive.hasFile && deepDrive.ink === 'ai' && deepDrive.docId === deepSync.docId && deepDrive.nonDrive.length === 0
       && deepOnB.summary === 'Drive synced Deep Index summary.' && deepOnB.ocr === 'Drive synced OCR line', { deepDrive, deepOnB });
-    for (const f of ['a', 'b']) await on(f, `${S_}S._setDrivePace(2000,10000,5000);S._setHttp((u,o)=>fetch(u,o));`);
+    for (const f of ['a', 'b']) await on(f, `${S_}S._setDrivePace(2000,10000,5000);`);
     await c.ev(`localStorage.removeItem('inkleaf.syncSpeed');localStorage.removeItem('inkleaf.meterWarned');`);
     // Review 2026-12-03: a friend's notebook opened through a live link was sent into this person's own account.
     const gid = await on('a', `${E.D}const d=await D.createDoc({title:'FRIENDS'});const x=await D.db.get('docs',d.id);x.liveShare='x_y';x.modified=Date.now();await D.db.put('docs',x);return d.id`);
