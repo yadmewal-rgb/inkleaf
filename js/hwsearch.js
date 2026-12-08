@@ -176,7 +176,9 @@ export function formatModelName(m) {
     'gemini-3.6-flash': 'Gemini 3.6 Flash',
     'gemini-3.6-flash-lite': 'Gemini 3.6 Flash Lite',
     'gemini-3.5-flash': 'Gemini 3.5 Flash',
-    'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite'
+    'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite',
+    'gemini-3.1-flash-lite': 'Gemini 3.1 Flash Lite',
+    'gemini-flash-lite-latest': 'Gemini Flash Lite (latest)'
   };
   return map[model] || model;
 }

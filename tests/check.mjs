@@ -1192,6 +1192,45 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       && deepWait.finished && deepWait.after.ocr === 3 && deepWait.after.pack >= 1 && /Writ petitions/.test(deepWait.summary), deepWait);
     ok('a page whose picture/PDF is not on this device is left for later, not saved as empty',
       deepWait.mid.skipped === 1 && deepWait.missingRec === null, deepWait);
+    // vB24 (owner's screenshot "not working"): Google's free plan gives the bigger Flash models only 20 calls a day.
+    // Indexing must use only the Lite models, read Google's answer (per day: next Lite model, remembered for the day;
+    // per minute: wait as long as Google says, same page again) and never walk the top models.
+    const deepLim = await c.ev(`${E.D}const DI=await import('/js/deepindex.js');
+      const until=async(f,ms)=>{for(let t=0;t<ms/100;t++){if(await f())return true;await new Promise(r=>setTimeout(r,100));}return false;};
+      await DI.stopDeepIndexing();await until(()=>!DI.getDeepStatus().running,5000);
+      const d=await D.createDoc({title:'DeepLimits'});const pg=(await D.db.byDoc(d.id))[0];const now=Date.now();
+      pg.modified=now;pg.items=[{id:'dlx1',t:'tx',x:40,y:40,w:320,s:'Mandamus is a writ issued to a public authority.',fs:16,c:'#000',z:1,m:now}];
+      await D.db.put('pages',pg);
+      const keys=['inkleaf.geminiKey','inkleaf.deepUsage','inkleaf.hwUsage','inkleaf.hwLimit','inkleaf.deepPins','inkleaf.deepPrefs','inkleaf.deepSpent','inkleaf.deepLimits'],keep={};
+      for(const k of keys){keep[k]=localStorage.getItem(k);localStorage.removeItem(k);}
+      localStorage.setItem('inkleaf.geminiKey','test-key-deep-limits');
+      DI.setDeepPrefs({boost:false,batteryPause:false,wakeLock:false});DI._setMinRateWait(300);
+      DI.toggleDocDeepPin(d.id);
+      const seen=[];let lite31=0;const realFetch=window.fetch;
+      const no=(o)=>new Response(JSON.stringify({error:{code:429,status:'RESOURCE_EXHAUSTED',message:'quota',details:o}}),{status:429,headers:{'Content-Type':'application/json'}});
+      window.fetch=async(u,op)=>{u=String(u);
+        if(/generativelanguage\\.googleapis/.test(u)){const m=(u.match(/models\\/([^:]+):/)||[])[1];seen.push(m);
+          if(m==='gemini-3.5-flash-lite')return no([{'@type':'type.googleapis.com/google.rpc.QuotaFailure',violations:[{quotaId:'GenerateRequestsPerDayPerProjectPerModel-FreeTier',quotaValue:'20'}]},{'@type':'type.googleapis.com/google.rpc.RetryInfo',retryDelay:'40s'}]);
+          if(m==='gemini-3.1-flash-lite'&&++lite31===1)return no([{'@type':'type.googleapis.com/google.rpc.QuotaFailure',violations:[{quotaId:'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',quotaValue:'15'}]},{'@type':'type.googleapis.com/google.rpc.RetryInfo',retryDelay:'0.1s'}]);
+          return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify({summary:'Mandamus commands a public duty.',topics:['Writs'],terms:[]})}]}}]}),{status:200});}
+        return realFetch(u,op);};
+      try{
+        await DI.startDeepIndexing();
+        const paused=await until(()=>DI.getDeepStatus().pauseReason==='rate-limit',5000);
+        const slowErr=DI.getDeepStatus().err;
+        const done=await until(async()=>!!(await D.db.getMeta('deep:'+pg.id)),8000);
+        await DI.stopDeepIndexing();await until(()=>!DI.getDeepStatus().running,5000);
+        const rec=await D.db.getMeta('deep:'+pg.id);
+        return {seen,paused,slowErr,done,summary:rec?.summary||'',model:DI.deepModel(),spent:JSON.parse(localStorage.getItem('inkleaf.deepSpent')||'{}'),limit:DI.getDeepStatus().limit};
+      }finally{
+        window.fetch=realFetch;DI._setMinRateWait(20000);
+        if(DI.isDocDeepPinned(d.id))DI.toggleDocDeepPin(d.id);
+        for(const k of keys){if(keep[k]===null)localStorage.removeItem(k);else localStorage.setItem(k,keep[k]);}
+      }`);
+    ok('Deep Index uses only the Lite models, moves on when Google says one is used up for the day, and waits when Google says "too many in a minute"',
+      deepLim.seen.every(m => /flash-lite/.test(m)) && deepLim.seen.filter(m => m === 'gemini-3.5-flash-lite').length === 1
+      && deepLim.paused && /slow down/.test(deepLim.slowErr) && deepLim.done && /Mandamus/.test(deepLim.summary)
+      && deepLim.model === 'gemini-3.1-flash-lite' && deepLim.spent?.m?.['gemini-3.5-flash-lite'] === true && deepLim.limit === 20, deepLim);
     await c.ev(noPops + `location.hash='#/d/${deepGen.docId}'`);
     await until(() => c.ev(`return [...document.querySelectorAll('.world > *')].some(e=>e.getBoundingClientRect().width>50)`), 5000);
     const offUi = await c.ev(`const R=await import('/js/render.js');${E.D}

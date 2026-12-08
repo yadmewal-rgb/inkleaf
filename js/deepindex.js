@@ -5,7 +5,7 @@ import { db } from './db.js';
 import { bus, editedAt } from './util.js';
 import { countedFetch } from './meters.js';
 import {
-  MODEL_CASCADE, getActiveHwModel, stepDownModel, resetSessionActiveModel, getHwUsage, recordHwCall, pageIndex
+  getHwUsage, recordHwCall, pageIndex
 } from './hwsearch.js';
 import { renderPdfPage } from './pdfrender.js';
 import * as R from './render.js';
@@ -20,6 +20,62 @@ const PINS_KEY = 'inkleaf.deepPins';
 const USAGE_KEY = 'inkleaf.deepUsage';
 const GEMINI_KEY = 'inkleaf.geminiKey';
 const DEFAULT_LIMIT = 1500;
+
+// Which Gemini models indexing uses (vB24). Seen on the owner's key 2026-12-09: Google's free plan gives each bigger
+// Flash model only 20 calls a day, and indexing walked the whole list from the top model down, spent them, and stopped
+// with "limit used up". It now uses only the Lite models and leaves the others for Ask AI, Search and Translate.
+export const DEEP_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
+const SPENT_KEY = 'inkleaf.deepSpent'; // { day, m: { model: true } }: models whose daily limit Google said is used up
+const LIMITS_KEY = 'inkleaf.deepLimits'; // { model: calls a day } as Google states it in its "used up" answer
+const CALL_GAP = 4500; // at most ~13 calls a minute: the free plan also limits calls per minute
+const absentModels = new Set(); // 404 on this key: not tried again in this session
+
+function readSpent(day = geminiDayKey()) {
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(SPENT_KEY) || 'null'); } catch {}
+  return s && s.day === day && s.m ? s : { day, m: {} };
+}
+function markSpent(model, dayLimit) {
+  const s = readSpent();
+  s.m[model] = true;
+  try { localStorage.setItem(SPENT_KEY, JSON.stringify(s)); } catch {}
+  if (dayLimit > 0) {
+    let l = {};
+    try { l = JSON.parse(localStorage.getItem(LIMITS_KEY) || '{}') || {}; } catch {}
+    l[model] = dayLimit;
+    try { localStorage.setItem(LIMITS_KEY, JSON.stringify(l)); } catch {}
+  }
+}
+// The model indexing uses next; '' = every Lite model's daily limit is used up (until Google's reset).
+export function deepModel() {
+  const s = readSpent();
+  return DEEP_MODELS.find(m => !s.m[m] && !absentModels.has(m)) || '';
+}
+// Google's own daily figure for the Lite models, once it has told us (sum of the ones it named).
+function learnedLimit() {
+  let l = {};
+  try { l = JSON.parse(localStorage.getItem(LIMITS_KEY) || '{}') || {}; } catch {}
+  return DEEP_MODELS.reduce((n, m) => n + (Number(l[m]) || 0), 0);
+}
+// What a "429" from Google means: its answer names the limit (per day or per minute) and how long to wait.
+async function readLimitAnswer(res) {
+  const j = await res.json().catch(() => null);
+  const det = (j && j.error && Array.isArray(j.error.details)) ? j.error.details : [];
+  const viol = det.flatMap(d => (d && Array.isArray(d.violations)) ? d.violations : []);
+  const day = viol.find(v => /PerDay/i.test(String(v.quotaId || v.quotaMetric || '')));
+  const rd = det.find(d => d && d.retryDelay);
+  const waitMs = rd ? Math.ceil(parseFloat(String(rd.retryDelay)) * 1000) || 0 : 0;
+  return { perDay: !!day, dayLimit: day ? Number(day.quotaValue) || 0 : 0, waitMs };
+}
+let minRateWait = 20e3; // shortest wait after Google's "slow down"
+export function _setMinRateWait(ms) { minRateWait = ms; }
+let lastCallAt = 0;
+async function paceCalls() {
+  const gap = typeof window !== 'undefined' && typeof window.__deepGap === 'number' ? window.__deepGap : CALL_GAP;
+  const left = lastCallAt + gap - Date.now();
+  if (left > 0) await interruptibleWait(left);
+  lastCallAt = Date.now();
+}
 
 const LANG_NAMES = {
   hi: 'Hindi', en: 'English', mr: 'Marathi', bn: 'Bengali', gu: 'Gujarati', pa: 'Punjabi',
@@ -293,7 +349,10 @@ function recordDeepPage() {
 function quotaInfo(now = Date.now()) {
   const du = readDeepUsage(now);
   const hw = getHwUsage();
-  const limit = Math.max(10, Number(hw.limit) || DEFAULT_LIMIT);
+  let ownLimit = 0;
+  try { ownLimit = Number(localStorage.getItem('inkleaf.hwLimit')) || 0; } catch {}
+  // A limit typed in Settings wins; then Google's own figure (learned from its "used up" answer); then the old guess.
+  const limit = Math.max(10, ownLimit || learnedLimit() || Number(hw.limit) || DEFAULT_LIMIT);
   const usedCalls = du.calls;
   const capPct = getDeepCapPct(now);
   const maxAllowed = Math.floor(limit * (capPct / 100));
@@ -674,10 +733,9 @@ async function callGeminiDirect(payload) {
     throw e;
   }
 
-  let currentModel = getActiveHwModel();
-  const tried = new Set();
-  while (currentModel && !tried.has(currentModel)) {
-    tried.add(currentModel);
+  let currentModel;
+  while ((currentModel = deepModel())) {
+    await paceCalls();
     if (stopped) throw Object.assign(new Error('stopped'), { code: 'stopped' });
     let res;
     try {
@@ -706,13 +764,24 @@ async function callGeminiDirect(payload) {
         }
         return raw;
       }
-      currentModel = stepDownModel(currentModel);
-      continue;
+      // An empty answer (Google held it back): the page is tried again next run, not with every other model now.
+      throw Object.assign(new Error('Gemini gave an empty answer; this page is tried again next time.'), { code: 'bad-answer' });
     }
 
-    if (res.status === 404 || res.status === 429 || res.status === 503) {
-      currentModel = stepDownModel(currentModel);
-      continue;
+    if (res.status === 404) { absentModels.add(currentModel); continue; }
+    if (res.status === 429) {
+      const a = await readLimitAnswer(res);
+      if (a.perDay) { markSpent(currentModel, a.dayLimit); continue; } // this model is done for today: the next Lite one
+      const e = new Error('Google asks to slow down (too many calls in a minute).');
+      e.code = 'rate-limit';
+      e.waitMs = Math.min(10 * 60e3, Math.max(minRateWait, a.waitMs ? a.waitMs + 2000 : 60e3));
+      throw e;
+    }
+    if (res.status === 500 || res.status === 503) {
+      const e = new Error('Gemini is busy just now.');
+      e.code = 'rate-limit';
+      e.waitMs = 60e3;
+      throw e;
     }
 
     const errText = await res.text().catch(() => '');
@@ -722,8 +791,8 @@ async function callGeminiDirect(payload) {
     throw e;
   }
 
-  const e = new Error('All Gemini models hit rate limits or quota.');
-  e.code = 'rate-limit';
+  const e = new Error('Google says the free daily limit of the Lite models is used up.');
+  e.code = 'day-used';
   throw e;
 }
 
@@ -952,8 +1021,9 @@ let pauseReason = '';
 let statusErr = '';
 let sessionDone = 0;
 let sessionSkipped = 0; // pages left for later: their PDF or picture is not on this device yet
-const RATE_WAIT = 10 * 60e3; // every Gemini model said "limit reached": ask again after this long
+const RATE_WAIT = 60e3; // Google asked to slow down without saying how long
 let rateUntil = 0;
+let rateWhy = '';
 
 const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 // Why indexing waits at its cap, and until when (in the device's own time: 1:30 PM in India in winter).
@@ -1111,12 +1181,21 @@ export async function startDeepIndexing(opts = {}) {
           }
           if (Date.now() < rateUntil) {
             state = 'paused'; pauseReason = 'rate-limit';
-            statusErr = `Google says the Gemini limit is used up for now. Trying again at ${clock(rateUntil)}.`;
+            statusErr = `${rateWhy} Goes on at ${clock(rateUntil)}.`;
             emitStatus();
             await interruptibleWait(Math.min(30000, rateUntil - Date.now()));
             continue;
           }
-          if (rateUntil) { rateUntil = 0; resetSessionActiveModel(); } // try the best model again
+          rateUntil = 0;
+          if (!deepModel()) { // Google said every Lite model's daily limit is used up: wait for its reset
+            const resetAt = Date.now() + msUntilGeminiReset();
+            state = 'paused'; pauseReason = 'day-used';
+            const lim = learnedLimit();
+            statusErr = `Google's free daily limit for indexing is used up${lim ? ` (${lim} calls a day)` : ''}. Goes on after the reset at ${clock(resetAt)}.`;
+            emitStatus();
+            await interruptibleWait(Math.min(60000, Math.max(1000, resetAt - Date.now() + 5000)));
+            continue;
+          }
           const q = quotaInfo();
           if (!q.canCall) {
             state = 'paused'; pauseReason = 'cap';
@@ -1183,8 +1262,8 @@ export async function startDeepIndexing(opts = {}) {
           }
           // The limit was reached in the middle of this page: wait (the guards above) and do the same page again.
           // Pictures it already read are kept, so nothing is asked twice.
-          if (err && (err.code === 'cap' || err.code === 'rate-limit')) {
-            if (err.code === 'rate-limit') rateUntil = Date.now() + RATE_WAIT;
+          if (err && (err.code === 'cap' || err.code === 'rate-limit' || err.code === 'day-used')) {
+            if (err.code === 'rate-limit') { rateUntil = Date.now() + (err.waitMs || RATE_WAIT); rateWhy = err.message; }
             idx--;
             continue;
           }

@@ -18,12 +18,12 @@ import { hwOn, setHwOn, status as hwStatus, setCloudOcr, setDirectOcrReport, set
 import {
   getDeepPrefs, setDeepPrefs, toggleDocDeepPin, getDeepStatus, startDeepIndexing, stopDeepIndexing,
   getDeepQueueOverview, getDeepDocBundleData, applyDeepDocBundleData, setDeepDriveSyncHooks, setDeepGuestCheck, syncDeepDriveAll,
-  DAY_CAP, BOOST_CAP
+  DAY_CAP, BOOST_CAP, deepModel
 } from './deepindex.js';
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB23';
+export const APP_VER = 'vB24';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -3787,7 +3787,7 @@ export async function openDeepIndexStudio() {
         h('span', { class: 'di-pill' + (st.boostWindow ? ' on' : '') }, `PT reset in ${fmtCountdown(st.msUntilReset)}`),
         h('span', { class: 'di-pill' + (st.boostWindow && prefs.boost ? ' on' : '') },
           `Cap: ${st.capPct}%${st.boostWindow && prefs.boost ? ' (Pre-Reset Boost)' : ''}`),
-        h('span', { class: 'di-pill' }, `Model: ${formatModelName(getActiveHwModel())}`),
+        h('span', { class: 'di-pill' }, deepModel() ? `Model: ${formatModelName(deepModel())}` : 'Lite models: used up today'),
         h('span', { class: 'di-pill' + (st.wakeLockActive ? ' on' : '') }, `Wake Lock: ${st.wakeLockActive ? 'Active' : prefs.wakeLock ? 'Armed' : 'Off'}`)
       ),
       h('div', { class: 'di-sub' },
@@ -3804,7 +3804,7 @@ export async function openDeepIndexStudio() {
         switchRow('Keep screen awake while indexing (Wake Lock)', prefs.wakeLock, v => { setDeepPrefs({ wakeLock: v }); drawStatus(); }),
         switchRow(`Use what is left in the last 3½ hours before the reset (up to ${BOOST_CAP}%)`, prefs.boost, v => { setDeepPrefs({ boost: v }); drawStatus(); }),
         switchRow('Pause on low battery (<20% unplugged)', prefs.batteryPause, v => { setDeepPrefs({ batteryPause: v }); drawStatus(); }),
-        switchRow('Start by itself in those last hours (Inkleaf open, device charging; not on iPad)', prefs.autoStart, v => { setDeepPrefs({ autoStart: v }); drawStatus(); })
+        switchRow('Start by itself in those last hours (Inkleaf open, device charging; an iPad does not tell if it is charging, so start it there yourself)', prefs.autoStart, v => { setDeepPrefs({ autoStart: v }); drawStatus(); })
       ),
       h('div', { class: 'di-sub' }, 'Generated Study Packs (summaries, topics, term meanings & translations) work offline and sync via compressed Drive bundles.')
     );

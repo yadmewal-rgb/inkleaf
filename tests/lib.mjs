@@ -37,6 +37,7 @@ export const pause = async ms => {
 export const INJECT = `<script>
 (() => {
   window.__noDeepAuto = true; // Deep AI Indexing must not start by itself during a check
+  window.__deepGap = 0; // no 4.5 s gap between Gemini calls during a check (vB24 pacing)
 
   const tell = m => { if (!/ResizeObserver loop/.test(m)) top.postMessage({ inkleafError: m }, location.origin); };
   addEventListener('error', e => { if (e.message) tell(String(e.error && e.error.stack || e.message).split('\\n').slice(0, 2).join(' | ')); });
