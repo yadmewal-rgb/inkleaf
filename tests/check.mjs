@@ -373,8 +373,9 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
   // vB20/vB21: the AI explain route (meaning, translate, search) exists for signed-in people only (no Gemini key in the test service: it says so)
   const ax = await call(own.token, '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'meaning', text: 'mens rea' }) });
   const axSearch = await call(own.token, '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'search', text: 'Mudumalai Tiger Reserve' }) });
+  const axPhoto = await call(own.token, '/ocr', { method: 'POST', body: JSON.stringify({ mode: 'photo', image: 'AAAA' }) });
   const axOut = await call('22222.fake', '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'meaning', text: 'x' }) });
-  ok('the AI meaning/translation/search route answers signed-in people only', ax.status === 501 && axSearch.status === 501 && /no-gemini-key/.test(await ax.text()) && axOut.status === 401, { in: ax.status, search: axSearch.status, out: axOut.status });
+  ok('the AI meaning/translation/search/photo-OCR routes answer signed-in people only', ax.status === 501 && axSearch.status === 501 && axPhoto.status === 501 && /no-gemini-key/.test(await ax.text()) && axOut.status === 401, { in: ax.status, search: axSearch.status, photo: axPhoto.status, out: axOut.status });
   const me = await call(own.token, '/me', { headers: { Origin: WEB } });
   const meBody = await js(me);
   ok('the app can read the usage count', /X-CF-Calls/i.test(me.headers.get('access-control-expose-headers') || '') && !!me.headers.get('x-cf-calls-today') && !!me.headers.get('x-cf-total-today'));
@@ -812,6 +813,85 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       && hwRes.tr === 'मुदुमलाई टाइगर' && hwRes.sawTools && /Tamil Nadu/.test(hwRes.gAns)
       && hwRes.srcHref === 'https://en.wikipedia.org/wiki/Mudumalai_National_Park'
       && hwRes.hasCopyImg && hwRes.wroteImg, hwRes);
+    // vB21 (owner: "this should also able to select text from photos in pdf"): holding on a pasted photo or a photo/scan
+    // inside a PDF reads its lines once via OCR, highlights words in blue, copies them, and caches locally.
+    const imDoc = await c.ev(`${E.D}const U=await import('/js/util.js');await U.loadScript('/vendor/pdf-lib.min.js');
+      const d=await D.createDoc({title:'PhotoOCR'});const p=(await D.db.byDoc(d.id))[0];const now=Date.now();
+      const cv=document.createElement('canvas');cv.width=300;cv.height=120;const g=cv.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,300,120);g.fillStyle='#111';g.font='24px sans-serif';g.fillText('Photosynthesis converts light',15,40);
+      const buf=await (await new Promise(r=>cv.toBlob(r,'image/png'))).arrayBuffer();
+      const aid='im_ocr_1';await D.db.put('assets',{id:aid,mime:'image/png',name:'p.png',data:buf,modified:now});
+      p.modified=now;p.items=[{id:'im1',t:'im',a:aid,x:60,y:100,w:300,h:120,z:1,m:now}];
+      await D.db.put('pages',p);
+      // Also make a 1-page image-only PDF (zero embedded text layer) to verify selecting text from a photo inside a PDF.
+      const pd=await window.PDFLib.PDFDocument.create();const pg=pd.addPage([595,842]);const emb=await pd.embedPng(buf);
+      pg.drawImage(emb,{x:50,y:600,width:300,height:120});
+      const pdfBytes=await pd.save();const paid='pdf_ocr_1';
+      await D.db.put('assets',{id:paid,mime:'application/pdf',name:'scan.pdf',data:pdfBytes.buffer,modified:now});
+      const d2=await D.createDoc({title:'ScanPDF'});const p2=(await D.db.byDoc(d2.id))[0];
+      p2.w=595;p2.h=842;p2.pdf={a:paid,i:0};p2.paper='white';p2.template='blank';p2.modified=now;
+      await D.db.put('pages',p2);return {imDoc:d.id,scanDoc:d2.id}`);
+    await c.ev(noPops + `location.hash='#/d/${imDoc.imDoc}'`);
+    await until(() => c.ev(`return [...document.querySelectorAll('.world > *')].some(e=>e.getBoundingClientRect().width>50)`), 5000);
+    const imRes = await c.ev(`${E.D}const pg=(await D.db.byDoc('${imDoc.imDoc}'))[0];
+      const pr=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50)[0],k=pr.width/pg.w;
+      const x=pr.left+(60+300*0.18)*k,y=pr.top+(100+120*0.22)*k,v=document.querySelector('.vp');
+      const o=(t,X,Y)=>({pointerId:15,pointerType:'pen',pressure:.5,clientX:X,clientY:Y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true});
+      const realFetch=window.fetch,oldKey=localStorage.getItem('inkleaf.geminiKey');
+      const reply=o2=>new Response(JSON.stringify(o2),{status:200,headers:{'Content-Type':'application/json'}});
+      let ocrCalls=0;
+      localStorage.setItem('inkleaf.geminiKey','test-key-imocr');
+      window.fetch=async(u,op)=>{u=String(u);
+        if(/generativelanguage\\.googleapis/.test(u)){
+          ocrCalls++;
+          return reply({candidates:[{content:{parts:[{text:JSON.stringify([{t:'Photosynthesis converts light',b:[100,50,350,900]}])}]}}]});
+        }
+        return realFetch(u,op);
+      };
+      const wait=async f=>{for(let i=0;i<40;i++){const r=f();if(r)return r;await new Promise(r=>setTimeout(r,100));}return null;};
+      try{
+        v.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown',x,y)));await wait(()=>document.querySelector('.tsel-run'));
+        v.dispatchEvent(new PointerEvent('pointerup',o('pointerup',x,y)));await new Promise(r=>setTimeout(r,200));
+        const tap=l=>[...document.querySelectorAll('.tsel-btns .btn')].find(b=>b.textContent.trim()===l)?.click();
+        tap('Select all');await new Promise(r=>setTimeout(r,120));
+        await navigator.clipboard.writeText('');tap('Copy');await wait(async()=>{const t=await navigator.clipboard.readText();return t==='Photosynthesis converts light'?t:null;});
+        const firstClip=await navigator.clipboard.readText();
+        // Second hold on the same photo must reuse the cached OCR with zero new AI calls.
+        v.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown',x,y)));await wait(()=>document.querySelector('.tsel-run'));
+        v.dispatchEvent(new PointerEvent('pointerup',o('pointerup',x,y)));await new Promise(r=>setTimeout(r,150));
+        const hasSecond=!!document.querySelector('.tsel-run');
+        return {ocrCalls,firstClip,hasSecond};
+      }finally{
+        window.fetch=realFetch;
+        if(oldKey===null)localStorage.removeItem('inkleaf.geminiKey');else localStorage.setItem('inkleaf.geminiKey',oldKey);
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      }`);
+    await c.ev(noPops + `location.hash='#/d/${imDoc.scanDoc}'`);
+    await until(() => c.ev(`return [...document.querySelectorAll('.world > *')].some(e=>e.getBoundingClientRect().width>50)`), 5000);
+    const pdfImRes = await c.ev(`const pr=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50)[0],k=pr.width/595;
+      const x=pr.left+(595*0.18)*k,y=pr.top+(842*0.20)*k,v=document.querySelector('.vp');
+      const o=(t,X,Y)=>({pointerId:16,pointerType:'pen',pressure:.5,clientX:X,clientY:Y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true});
+      const realFetch=window.fetch,oldKey=localStorage.getItem('inkleaf.geminiKey');
+      const reply=o2=>new Response(JSON.stringify(o2),{status:200,headers:{'Content-Type':'application/json'}});
+      let pdfOcrCalls=0;
+      localStorage.setItem('inkleaf.geminiKey','test-key-pdfocr');
+      window.fetch=async(u,op)=>{u=String(u);
+        if(/generativelanguage\\.googleapis/.test(u)){
+          pdfOcrCalls++;
+          return reply({candidates:[{content:{parts:[{text:JSON.stringify([{t:'Photosynthesis converts light',b:[100,50,350,900]}])}]}}]});
+        }
+        return realFetch(u,op);
+      };
+      const wait=async f=>{for(let i=0;i<40;i++){const r=f();if(r)return r;await new Promise(r=>setTimeout(r,100));}return null;};
+      try{
+        v.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown',x,y)));await wait(()=>document.querySelector('.tsel-run'));
+        v.dispatchEvent(new PointerEvent('pointerup',o('pointerup',x,y)));await new Promise(r=>setTimeout(r,200));
+        return {pdfOcrCalls,pdfPhotoHit:!!document.querySelector('.tsel-run')};
+      }finally{
+        window.fetch=realFetch;
+        if(oldKey===null)localStorage.removeItem('inkleaf.geminiKey');else localStorage.setItem('inkleaf.geminiKey',oldKey);
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      }`);
+    ok('holding on a pasted photo or PDF photo selects words in blue, copies them, and caches OCR for instant reuse', imRes.ocrCalls === 1 && imRes.firstClip === 'Photosynthesis converts light' && imRes.hasSecond && pdfImRes.pdfOcrCalls === 1 && pdfImRes.pdfPhotoHit, { imRes, pdfImRes });
     const ml = await c.ev(`const S=await import('/js/spellcheck.js');const e=S.findSpellingErrorsOnPage({id:'x',items:[{id:'t3',t:'tx',x:50,y:100,w:400,s:'Hello there\\nThe goverment',fs:20,c:'#000'}]});return e.map(m=>Math.round(m.box.y0))`);
     ok('a mark on the second line of a typed box sits on that line', ml.length === 1 && ml[0] === 126, ml);
     // vB16 (owner: "keep making dark every time i highlight same part"): the same colour over itself is not darker

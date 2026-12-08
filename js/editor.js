@@ -14,7 +14,7 @@ import { syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta,
 import { matchPage, matchSync, hwOn, pageIndex, warmDocIndexes, queuePages, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { findSpellingErrorsOnPage, addToUserDict, ignoreWord, loadDictionary } from './spellcheck.js';
 import { pageGroups, wordAt, nearestWord, lineRuns, selText } from './textsel.js';
-import { LANGS, translate, meaning, wiki, askAi, webSearch, imagePngBlob } from './lookup.js';
+import { LANGS, translate, meaning, wiki, askAi, webSearch, imagePngBlob, ocrPhotoLines } from './lookup.js';
 import {
   GAP, MIN_S, MAX_S, COARSE, MAXPX, REGION_PX, REGION_PAD, PULL_PX, PALM_MS, INK, INK_ON_DARK, PEN_COLORS, HL_COLORS, SHAPES,
   MM, mmToPt, TAPE_COLORS, LASER_COLORS, RULER_L, RULER_W, ZOOM_TOOLS, NOTE_COLORS, FILL_COLORS, HIST_GAP, HIST_MAX, HIST_DAYS,
@@ -1472,6 +1472,7 @@ export async function mountEditor(root, docId, opts = {}) {
   let holdTimer = null;
   let holdPos = null;
   let holdFired = false;
+  let holdGen = 0;
   let lastPenEraseT = 0;
 
   function startPointerHold(e) {
@@ -1503,6 +1504,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   function onDown(e) {
     if (e.pointerType === 'mouse' && e.button === 2) return;
+    holdGen++;
     holdFired = false;
     measure();
     pullHint.hidden = true;
@@ -2861,21 +2863,168 @@ export async function mountEditor(root, docId, opts = {}) {
   tselLayer.append(tselRuns, pinA, pinB);
   overlay.append(tselLayer, tselBar);
 
-  // The groups of words of a page (PDF text read and handwriting index loaded as needed), and the word at a point.
-  async function textAt(pv, cx, cy) {
+  // OCR cache for pasted photos, scanned pages, and image-only PDF pages (kept in memory + local db meta).
+  const ocrMem = new Map();
+  const ocrInFlight = new Map();
+
+  function imOcrTarget(it) {
+    return {
+      key: 'ocr_im:' + it.a + ':' + (it.r || 0) + ':' + (it.cr ? it.cr.join(',') : '0'),
+      box: { x: it.x, y: it.y, w: it.w, h: it.h },
+      it,
+      bg: false
+    };
+  }
+
+  function pageOcrTargets(pg) {
+    const out = [];
+    for (let i = pg.items.length - 1; i >= 0; i--) {
+      const it = pg.items[i];
+      if (it.t === 'im') out.push(imOcrTarget(it));
+    }
+    if (pg.bg) {
+      out.push({ key: 'ocr_bg:' + pg.bg.a, box: { x: 0, y: 0, w: pg.w, h: pg.h }, bgAsset: pg.bg.a, bg: true });
+    } else if (pg.pdf && !pg.tpl) {
+      out.push({ key: 'ocr_pdf:' + pg.pdf.a + ':' + pg.pdf.i, box: R.pdfBox(pg), pdf: pg.pdf, bg: true });
+    }
+    return out;
+  }
+
+  async function pdfPatchHasContent(pg, px, py) {
+    const b = R.pdfBox(pg);
+    if (px < b.x || py < b.y || px > b.x + b.w || py > b.y + b.h) return false;
+    const rx = clamp(px - b.x - 20, 0, Math.max(0, b.w - 40));
+    const ry = clamp(py - b.y - 20, 0, Math.max(0, b.h - 40));
+    const c = await renderPdfPage(pg.pdf.a, pg.pdf.i, 1, null, { x: rx, y: ry, w: Math.min(40, b.w), h: Math.min(40, b.h) }, true).catch(() => null);
+    if (!c) return false;
+    try {
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let min = 255, max = 0;
+      for (let i = 0; i < d.length; i += 16) {
+        const lum = (d[i] + d[i + 1] + d[i + 2]) / 3;
+        if (lum < min) min = lum;
+        if (lum > max) max = lum;
+        if (max - min > 24) return true;
+      }
+      return false;
+    } finally { c.width = c.height = 0; }
+  }
+
+  async function cachedOcr(key) {
+    if (ocrMem.has(key)) return ocrMem.get(key);
+    try {
+      const saved = await db.getMeta(key);
+      if (Array.isArray(saved)) { ocrMem.set(key, saved); return saved; }
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  async function renderTargetForOcr(pg, target) {
+    const maxSide = 1400;
+    if (target.it || target.bgAsset) {
+      const assetId = target.it ? target.it.a : target.bgAsset;
+      const img = await R.loadImage(assetId);
+      if (!img) return null;
+      const it = target.it || { w: pg.w, h: pg.h, r: 0, cr: null };
+      const cr = it.cr || [0, 0, 1, 1], nw = img.naturalWidth, nh = img.naturalHeight, r = it.r || 0;
+      const s = Math.min(maxSide / Math.max(it.w, it.h), 4);
+      const cw = Math.max(16, Math.round(it.w * s)), ch = Math.max(16, Math.round(it.h * s));
+      const dw = r % 2 ? ch : cw, dh = r % 2 ? cw : ch;
+      const c = document.createElement('canvas');
+      c.width = cw; c.height = ch;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.translate(cw / 2, ch / 2);
+      if (r) ctx.rotate(r * Math.PI / 2);
+      ctx.drawImage(img, cr[0] * nw, cr[1] * nh, cr[2] * nw, cr[3] * nh, -dw / 2, -dh / 2, dw, dh);
+      const b64 = c.toDataURL('image/jpeg', 0.86).split(',')[1];
+      c.width = c.height = 0;
+      return b64;
+    }
+    if (target.pdf) {
+      const rs = Math.min(2.5, maxSide / Math.max(pg.w, pg.h));
+      const c = await renderPdfPage(target.pdf.a, target.pdf.i, rs, null, null, true);
+      if (!c) return null;
+      const out = document.createElement('canvas');
+      out.width = c.width; out.height = c.height;
+      const g = out.getContext('2d');
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, out.width, out.height);
+      g.drawImage(c, 0, 0);
+      c.width = c.height = 0;
+      const b64 = out.toDataURL('image/jpeg', 0.86).split(',')[1];
+      out.width = out.height = 0;
+      return b64;
+    }
+    return null;
+  }
+
+  async function ensureTargetOcr(pg, target) {
+    const cached = await cachedOcr(target.key);
+    if (cached !== null) return cached;
+    if (!navigator.onLine) return null;
+    if (!ocrInFlight.has(target.key)) {
+      const p = (async () => {
+        toast('Reading text in photo…', 2000);
+        const b64 = await renderTargetForOcr(pg, target);
+        if (!b64) return null;
+        const lines = await ocrPhotoLines(b64, 'image/jpeg');
+        ocrMem.set(target.key, lines);
+        db.setMeta(target.key, lines).catch(() => {});
+        return lines;
+      })();
+      p.finally(() => ocrInFlight.delete(target.key));
+      ocrInFlight.set(target.key, p);
+    }
+    return ocrInFlight.get(target.key);
+  }
+
+  // The groups of words of a page (PDF text read, handwriting index, and cached/on-demand photo OCR), and the word at a point.
+  async function textAt(pv, cx, cy, isStale = null) {
     const pg = pv.page, [px, py] = toPage(pv, cx, cy);
     if (px < -10 || py < -10 || px > pg.w + 10 || py > pg.h + 10) return null;
     let t = null, hw = pg.hw || null;
     if (pg.pdf && !pg.tpl) { try { t = await pageText(pg.pdf.a, pg.pdf.i); } catch { /* not on this device */ } }
     try { hw = (await pageIndex(pg.id, pg)) || hw; } catch { /* none */ }
-    return wordAt(pageGroups(pg, t, hw), px, py, 10 / scale);
+    const targets = pageOcrTargets(pg);
+    const imgOcr = [];
+    for (const tg of targets) {
+      const lines = await cachedOcr(tg.key);
+      if (lines && lines.length) imgOcr.push({ box: tg.box, lines, bg: tg.bg });
+    }
+    let hit = wordAt(pageGroups(pg, t, hw, imgOcr), px, py, 10 / scale);
+    if (hit || !targets.length) return hit;
+
+    const pad = 10 / scale;
+    const tg = targets.find(x => px >= x.box.x - pad && px <= x.box.x + x.box.w + pad && py >= x.box.y - pad && py <= x.box.y + x.box.h + pad);
+    if (!tg || (await cachedOcr(tg.key)) !== null) return null;
+    // On a text PDF page, only OCR when the hold spot actually sits on non-blank content (e.g. an embedded photo),
+    // not blank white margin where the user wants the Paste / Add text menu.
+    if (tg.pdf && t && t.parts && t.parts.length && (t.s || '').trim().length >= 25) {
+      if (!(await pdfPatchHasContent(pg, px, py))) return null;
+    }
+    try {
+      const lines = await ensureTargetOcr(pg, tg);
+      if (isStale && isStale()) return null;
+      if (lines && lines.length) {
+        imgOcr.push({ box: tg.box, lines, bg: tg.bg });
+        hit = wordAt(pageGroups(pg, t, hw, imgOcr), px, py, pad);
+      }
+      return hit;
+    } catch (e) {
+      if (e && e.code === 'no-gemini-key') toast('Sign in or add a Gemini key in Settings to read text from photos.', 2600);
+      return null;
+    }
   }
 
   async function holdAt(x, y, pid) {
+    const myHold = holdGen;
     measure();
     const pv = pvAt(x, y);
-    const hit = pv ? await textAt(pv, x, y).catch(() => null) : null;
-    if (destroyed) return;
+    const hit = pv ? await textAt(pv, x, y, () => holdGen !== myHold || destroyed).catch(() => null) : null;
+    if (destroyed || holdGen !== myHold) return;
     if (hit) { startTextSel(pv.page, hit.group, hit.i, pid); return; }
     if (!readOnly) openCanvasContextMenu(x, y);
   }

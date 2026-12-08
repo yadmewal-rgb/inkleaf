@@ -182,3 +182,61 @@ export async function imagePngBlob(url) {
   if (!png) throw new Error('png');
   return png;
 }
+
+function parseOcrLines(raw) {
+  try {
+    const clean = String(raw || '').replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/```$/g, '').trim();
+    const arr = JSON.parse(clean);
+    if (!Array.isArray(arr)) return [];
+    return arr.map(it => {
+      const t = String(it && it.t || '').trim();
+      const b = Array.isArray(it && it.b) && it.b.length === 4 ? it.b.map(Number) : null;
+      if (!t || !b || b.some(v => !Number.isFinite(v))) return null;
+      const y0 = Math.max(0, Math.min(1000, b[0])), x0 = Math.max(0, Math.min(1000, b[1]));
+      const y1 = Math.max(0, Math.min(1000, b[2])), x1 = Math.max(0, Math.min(1000, b[3]));
+      return x1 > x0 && y1 > y0 ? { t, b: [y0, x0, y1, x1] } : null;
+    }).filter(Boolean);
+  } catch { return []; }
+}
+
+// Read printed or handwritten text lines + [ymin, xmin, ymax, xmax] (0..1000) boxes from a photo or scanned PDF page.
+export async function ocrPhotoLines(b64, mimeType = 'image/jpeg') {
+  if (!navigator.onLine) throw new Error('offline');
+  const prompt = 'Read all printed or handwritten text lines in this image in reading order. Return ONLY a valid JSON array of objects, each with "t" (exact text on that line) and "b" ([ymin, xmin, ymax, xmax] bounding box normalized from 0 to 1000). Return [] if there is no readable text.';
+  const key = (() => { try { return localStorage.getItem('inkleaf.geminiKey'); } catch { return null; } })();
+  if (key) {
+    const first = getActiveHwModel();
+    const tries = [first, ...MODEL_CASCADE.filter(m => m !== first && (m.includes('flash') || m.includes('hydrogen')))].slice(0, 3);
+    for (const model of tries) {
+      try {
+        const r = await countedFetch(fetch, `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: b64 } }] }],
+            generationConfig: { temperature: 0, responseMimeType: 'application/json' }
+          })
+        });
+        if (r.ok) {
+          const j = await r.json();
+          const raw = (j?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+          return parseOcrLines(raw);
+        }
+        if (r.status !== 400 && r.status !== 404 && r.status !== 429 && r.status !== 503) break;
+      } catch { break; }
+    }
+  }
+  const r = await call('/ocr', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'photo', image: b64, mimeType, model: getActiveHwModel() })
+  });
+  const j = await r.json().catch(() => null);
+  if (!r.ok || !j || !Array.isArray(j.lines)) {
+    const e = new Error((j && j.error) || ('HTTP ' + r.status));
+    e.code = j && j.error;
+    e.status = r.status;
+    throw e;
+  }
+  return j.lines;
+}

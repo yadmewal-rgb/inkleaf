@@ -1108,20 +1108,23 @@ export class User extends DurableObject {
       return json({ access_token: t, exp: this.gexp, seal: rt ? this._seal : undefined });
     }
 
-    // POST /ocr : Handwriting transcription via Gemini Flash
+    // POST /ocr : Handwriting transcription or photo text + boxes via Gemini Flash
     if (p[0] === 'ocr' && req.method === 'POST') {
       const apiKey = this.kvGet('geminiKey') || this.env.GEMINI_KEY;
       if (!apiKey) return json({ error: 'no-gemini-key' }, 501);
       const body = await req.json().catch(() => ({}));
       const image = body.image;
       const mimeType = body.mimeType || 'image/jpeg';
+      const isPhoto = body.mode === 'photo';
       const n = Math.max(1, Math.min(40, Number(body.n) || 1));
       const model = GEMINI_MODELS.has(body.model) ? body.model : 'gemini-4-hydrogen';
       if (!image) return json({ error: 'no-image' }, 400);
 
-      const prompt = n > 1
-        ? `You are an expert handwriting transcription assistant. This image has ${n} numbered rows of handwritten English text (each row has a red number at the left). Transcribe each row carefully. Preserve all words, numbers, punctuation and spaces as written. Return ONLY a valid JSON array of ${n} strings in order, one per row. If a row contains only a mark or doodle, use "".`
-        : 'Transcribe all handwritten words and notes in this image. Return ONLY the transcribed text. Do not add quotes, markdown, or commentary.';
+      const prompt = isPhoto
+        ? 'Read all printed or handwritten text lines in this image in reading order. Return ONLY a valid JSON array of objects, each with "t" (exact text on that line) and "b" ([ymin, xmin, ymax, xmax] bounding box normalized from 0 to 1000). Return [] if there is no readable text.'
+        : n > 1
+          ? `You are an expert handwriting transcription assistant. This image has ${n} numbered rows of handwritten English text (each row has a red number at the left). Transcribe each row carefully. Preserve all words, numbers, punctuation and spaces as written. Return ONLY a valid JSON array of ${n} strings in order, one per row. If a row contains only a mark or doodle, use "".`
+          : 'Transcribe all handwritten words and notes in this image. Return ONLY the transcribed text. Do not add quotes, markdown, or commentary.';
 
       const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
@@ -1137,7 +1140,7 @@ export class User extends DurableObject {
           }],
           generationConfig: {
             temperature: 0,
-            responseMimeType: n > 1 ? 'application/json' : 'text/plain'
+            responseMimeType: (isPhoto || n > 1) ? 'application/json' : 'text/plain'
           }
         })
       });
@@ -1157,7 +1160,7 @@ export class User extends DurableObject {
             }],
             generationConfig: {
               temperature: 0,
-              responseMimeType: n > 1 ? 'application/json' : 'text/plain'
+              responseMimeType: (isPhoto || n > 1) ? 'application/json' : 'text/plain'
             }
           })
         });
@@ -1173,6 +1176,24 @@ export class User extends DurableObject {
 
       const data = await res.json();
       const raw = (data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+      if (isPhoto) {
+        let lines = [];
+        try {
+          const clean = raw.replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/```$/g, '').trim();
+          const arr = JSON.parse(clean);
+          if (Array.isArray(arr)) {
+            lines = arr.map(it => {
+              const t = String(it && it.t || '').trim();
+              const b = Array.isArray(it && it.b) && it.b.length === 4 ? it.b.map(Number) : null;
+              if (!t || !b || b.some(v => !Number.isFinite(v))) return null;
+              const y0 = Math.max(0, Math.min(1000, b[0])), x0 = Math.max(0, Math.min(1000, b[1]));
+              const y1 = Math.max(0, Math.min(1000, b[2])), x1 = Math.max(0, Math.min(1000, b[3]));
+              return x1 > x0 && y1 > y0 ? { t, b: [y0, x0, y1, x1] } : null;
+            }).filter(Boolean);
+          }
+        } catch { lines = []; }
+        return json({ ok: true, lines });
+      }
       let text = raw;
       if (n > 1) {
         try {

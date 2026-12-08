@@ -1,25 +1,27 @@
 # Handoff
 
-**Written:** 2026-12-08 10:20 IST, by agy (Antigravity). **State:** **vB21 ready locally (NOT pushed yet; FULL CHECK 302/302 passed)**.
-- **What the owner asked:** "in inkleaf , option to copy image shown in tap and hold- search-wikipidia, in can google search be shown here? , when click on translate or even when text in highlighted in blue in case of handwritten text should show the text to show what the app undwerstood by the handwritten part" (plus two iPad screenshots showing Search → Wikipedia returning "Vanni Arasu" for "Mudumalai Tiger Reserve (MTR)" and "Visual crowding" for "crowding"; then "Antigravity's built-in browser, also remove highlight buttom from this").
+**Written:** 2026-12-08 10:37 IST, by agy (Antigravity). **State:** **vB21 ready locally (NOT pushed yet; FULL CHECK 303/303 passed)**.
+- **What the owner asked:** "in inkleaf , option to copy image shown in tap and hold- search-wikipidia, in can google search be shown here? , when click on translate or even when text in highlighted in blue in case of handwritten text should show the text to show what the app undwerstood by the handwritten part" + two iPad screenshots + "Antigravity's built-in browser, also remove highlight buttom from this" + "this should also able to select text from photos in pdf" + "build photo text selection first before pushing".
 - **Done (committed locally, not pushed):**
-  - `js/lookup.js` + `server/worker.js`: added `webSearch(text, context)` and `POST /ai/explain` `kind: 'search'` using Gemini `tools: [{ google_search: {} }]` (returns plain-text summary + deduplicated `https://` `groundingMetadata.groundingChunks` source links); improved `wiki()` (returns Wikipedia's top overlapping hit and retries without parenthetical acronyms like `(MTR)` when top hits have 0 word overlap — verified `"Mudumalai Tiger Reserve (MTR)"` now returns `"Mudumalai National Park"` instead of `"Vanni Arasu"`); added `imagePngBlob(url)` to convert Wikipedia thumbnails to PNG on a zeroed canvas.
+  - `js/lookup.js` + `server/worker.js`:
+    - Added `webSearch(text, context)` and `POST /ai/explain` `kind: 'search'` using Gemini `tools: [{ google_search: {} }]` (plain-text summary + deduplicated `https://` `groundingMetadata.groundingChunks` source links); improved `wiki()` (`(MTR)` -> `Mudumalai National Park`); added `imagePngBlob(url)` to convert Wikipedia thumbnails to PNG.
+    - Added `ocrPhotoLines(b64, mimeType)` and `POST /ocr` `mode: 'photo'` using Gemini Vision to extract text lines + `[ymin, xmin, ymax, xmax]` (`0..1000`) boxes from pasted photos, scanned pages, and image/photo areas in PDFs.
+  - `js/textsel.js`: factored `runWords`, added `ocrWords(box, lines)` and `imgOcr` groups (`tx` -> `hw` -> pasted `im` photos -> `pdf` / scanned background).
   - `js/editor.js` + `css/app.css`:
-    - Added `.tsel-hw` ("Read as ...") inside `.tsel-bar` whenever `tsel.group.kind === 'hw'` — visible immediately when handwritten text is highlighted in blue and stays visible in Translate / Meaning / Search; updates when selection pins move.
-    - Removed the `Highlight` button (and `tselHighlight`) from the hold-to-select floating bar (`.tsel-btns`).
-    - Updated `tselAnswer('search')` with `Google` / `Wikipedia` mode pills in the header (defaults to `Google`, falls back to `Wikipedia` if AI setup/key is missing), clickable `.tsel-src` source links + `Copy` + `Open in Google`, and in Wikipedia view added `Copy` (text) + `Copy image` button (Promise-in-`ClipboardItem` with Blob fallback) + `-webkit-touch-callout: default` on `.tsel-img`. Made `.tsel-ans` a flex column with `.tsel-ans-body` scrolling so header tabs and footer buttons stay pinned.
+    - Added `.tsel-hw` ("Read as ...") inside `.tsel-bar` for `hw` selections (visible in blue highlight and in Translate / Meaning / Search).
+    - Removed `Highlight` button (`tselHighlight`) from `.tsel-btns`.
+    - Updated `tselAnswer('search')` with `Google` / `Wikipedia` mode pills (pinned header/footer while `.tsel-ans-body` scrolls), clickable `.tsel-src` links, and Wikipedia `Copy` + `Copy image` button.
+    - Added on-demand photo/scan OCR in `textAt` + `holdAt` (`holdGen` stale-hold guard, `ocrMem` + IndexedDB `db.getMeta`/`setMeta` cache under `ocr_im:`, `ocr_bg:`, `ocr_pdf:`, and `pdfPatchHasContent` blank-margin guard on text PDFs so holding blank white margin still opens the page menu instantly).
   - `sw.js` & `js/sync.js`: bumped to `vB21` (`CACHE = 'inkleaf-vB21'`, `APP_VER = 'vB21'`).
-  - `tests/lib.mjs` + `tests/check.mjs`:
-    - Added `--wait` mode (`CHECK_URL=...`) so Antigravity's built-in `/browser` can run the full `tests/check.mjs` suite without spawning external Chrome; fixed `library` sidebar close/open checks to wait with `until(...)` instead of fixed `sleep(600)`.
-    - Extended server `/ai/explain` check for `kind: 'search'` and `writing` check for `vB21` (`Read as` on `hw` strokes, `!ts.labels.includes('Highlight')`, `Search` Google grounding + source link, `Wikipedia` `Copy image` clipboard write).
-  - **Verified FULL CHECK: 302/302 passed, 0 failed (`Everything is fine: ready to publish`)** running inside Antigravity's built-in browser (`node tests/check.mjs --wait`). Also visually tested `"Mudumalai Tiger Reserve (MTR)"` -> Wikipedia fallback `Mudumalai National Park` with tiger photo + `Copy image` toast `Picture copied` (`0` console errors).
+  - `tests/lib.mjs` + `tests/check.mjs` + `AGENTS.md`: added `--wait` mode (`CHECK_URL=...`) for Antigravity's built-in `/browser`, fixed `library` sidebar collapse wait (`until(...)`), and added `writing` + `server` checks for photo OCR (`im` photo + image-only PDF page + caching) and `vB21` features.
+  - **Verified FULL CHECK: 303/303 passed, 0 failed (`Everything is fine: ready to publish`)** inside Antigravity's built-in browser (`node tests/check.mjs --wait`).
 - **Half-done / Not run yet:**
-  - Real Gemini `google_search` grounding response (live key/worker) and real iPad/phone handwritten selection NOT tested live yet (requires publishing `vB21` to GitHub Pages + Cloudflare Worker).
+  - Real Gemini `google_search` grounding and real Gemini Vision photo OCR on live iPad/phone NOT tested live yet (requires pushing `vB21` to GitHub Pages + Cloudflare Worker).
 - **Exact next step:**
   1. On owner approval, `git push` `main` (publishes `vB21` to GitHub Pages and rebuilds Cloudflare Worker `inkleaf-sync`).
   2. Run `tests/after-publish.cmd` to confirm ALL GOOD live.
 - **What is live:** **vB20** (`4e9c938` / `7f88a13` on GitHub Pages & Cloudflare Worker; vB21 is local only).
-- **What the owner must do:** Say **"push"** (or **"yes"**) to publish **vB21**, then try **Read as**, **Google Search**, and **Copy image** on iPad/phone.
+- **What the owner must do:** Say **"push"** (or **"yes"**) to publish **vB21**, then test photo selection, handwriting **Read as**, **Google Search**, and **Copy image** on iPad/phone.
 
 ---
 

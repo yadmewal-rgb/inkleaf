@@ -8,20 +8,44 @@ import * as R from './render.js';
 const mctx = document.createElement('canvas').getContext('2d');
 mctx.font = '10px Helvetica, Arial, sans-serif';
 
-// PDF text runs split into words. A run is one box; inside it a word's place is found by measuring the letters in
-// a plain font and stretching them to the run's width (close enough to put the blue over the right word).
-function pdfWords(pg, t) {
-  const pb = R.pdfBox(pg), out = [];
-  for (const p of t.parts) {
+// Splits line/run boxes [{t, x, y, w, h, run}] into word boxes using measured text widths.
+function runWords(runs) {
+  const out = [];
+  for (const p of runs) {
     const s = p.t;
     if (!s || !s.trim() || p.w <= 0.5) continue;
     const full = mctx.measureText(s).width || s.length;
     for (const m of s.matchAll(/\S+/g)) {
       const a = mctx.measureText(s.slice(0, m.index)).width / full, b = mctx.measureText(s.slice(0, m.index + m[0].length)).width / full;
-      out.push({ t: m[0], x: p.x + pb.x + p.w * a, y: p.y + pb.y, w: Math.max(1, p.w * (b - a)), h: p.h, run: p });
+      out.push({ t: m[0], x: p.x + p.w * a, y: p.y, w: Math.max(1, p.w * (b - a)), h: p.h, run: p.run || p });
     }
   }
   return out;
+}
+
+// PDF text runs split into words. A run is one box; inside it a word's place is found by measuring the letters in
+// a plain font and stretching them to the run's width (close enough to put the blue over the right word).
+function pdfWords(pg, t) {
+  const pb = R.pdfBox(pg);
+  return runWords(t.parts.map(p => ({ t: p.t, x: p.x + pb.x, y: p.y + pb.y, w: p.w, h: p.h, run: p })));
+}
+
+// OCR lines [{t, b: [ymin, xmin, ymax, xmax]}] (0..1000 inside `box` in page units) split into selectable words.
+export function ocrWords(box, lines) {
+  if (!box || !Array.isArray(lines) || !lines.length) return [];
+  const runs = [];
+  for (const l of lines) {
+    if (!l || !l.t || !Array.isArray(l.b) || l.b.length !== 4) continue;
+    const [y0, x0, y1, x1] = l.b;
+    runs.push({
+      t: l.t,
+      x: box.x + (x0 / 1000) * box.w,
+      y: box.y + (y0 / 1000) * box.h,
+      w: Math.max(1, ((x1 - x0) / 1000) * box.w),
+      h: Math.max(2, ((y1 - y0) / 1000) * box.h)
+    });
+  }
+  return runWords(runs);
 }
 
 function txWords(it) {
@@ -46,13 +70,24 @@ function hwWords(pg, hw) {
   return out;
 }
 
-// All the groups of a page: [{kind: 'pdf'|'tx'|'hw', words, item?}]. Typed boxes come first (they sit on top).
-export function pageGroups(pg, pdfText, hw) {
+// All the groups of a page: [{kind: 'tx'|'hw'|'img'|'pdf', words, item?}].
+// Order: typed boxes -> handwriting -> pasted photos -> PDF text / scanned page.
+export function pageGroups(pg, pdfText, hw, imgOcr = []) {
   const groups = [];
   for (const it of pg.items) if (it.t === 'tx' && it.s) { const words = txWords(it); if (words.length) groups.push({ kind: 'tx', words, item: it }); }
   const hws = hwWords(pg, hw);
   if (hws.length) groups.push({ kind: 'hw', words: hws });
+  for (const o of imgOcr) {
+    if (!o || o.bg) continue;
+    const ws = ocrWords(o.box, o.lines);
+    if (ws.length) groups.push({ kind: 'img', words: ws });
+  }
   if (pdfText) { const ps = pdfWords(pg, pdfText); if (ps.length) groups.push({ kind: 'pdf', words: ps }); }
+  for (const o of imgOcr) {
+    if (!o || !o.bg) continue;
+    const ws = ocrWords(o.box, o.lines);
+    if (ws.length) groups.push({ kind: 'img', words: ws });
+  }
   return groups;
 }
 
