@@ -14,6 +14,7 @@ import { renderPageTo } from './render.js';
 import { openSettings, syncNow, syncStatus, syncTargets, isSignedIn, signOut, initSync, shareNotebook, shareFolder, stopLiveShare, importBackup, fetchSharedWithMe, fetchLiveDoc, fetchMyShares, isGuestDoc, hideShared } from './sync.js';
 import { pageIndex, matchIndex, hwOn, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { promptScanPhotos, isImageFile } from './scan.js';
+import { isDocDeepPinned, toggleDocDeepPin } from './deepindex.js';
 
 const SIZE_OPTS = [{ v: 'a4', label: 'A4 portrait' }, { v: 'a4l', label: 'A4 landscape' }, { v: 'letter', label: 'Letter' }];
 const SORTS = [['edited', 'Last edited'], ['opened', 'Last opened'], ['name', 'Name'], ['created', 'Date created']];
@@ -480,7 +481,14 @@ const snippet = (text, q) => {
   return { pre: (a ? '...' : '') + text.slice(a, i), hit: text.slice(i, i + q.length), post: text.slice(i + q.length, b) + (b < text.length ? '...' : '') };
 };
 
-// Search inside every page: page names, typed text, sticky notes, tables and the text of PDF pages.
+const ocrMetaText = v => {
+  if (!v) return '';
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) return v.map(x => (typeof x === 'string' ? x : (x && (x.t || x.text)) || '')).filter(Boolean).join(' ');
+  return String(v.text || v.s || '');
+};
+
+// Search inside every page: page names, typed text, sticky notes, tables, PDF text, cached OCR, and Deep Index.
 async function searchPages(q, docs, isStale) {
   const out = [];
   for (const d of docs) {
@@ -495,21 +503,63 @@ async function searchPages(q, docs, isStale) {
         else if (it.t === 'tb') found = add('Table', (it.cells || []).map(r => r.join('  ')).join('  '));
         if (found) break;
       }
-      if (hwOn()) {
+      if (!found && hwOn()) {
         try {
           const hw = await pageIndex(pg.id);
+          if (isStale()) return null;
           if (hw) {
             const hm = matchIndex(hw, q);
             if (hm.length) { add('Handwriting', hm.map(h => h.text).join(' · ')); found = true; }
           }
         } catch {}
       }
-      if (found || !pg.pdf || pg.tpl) continue;
-      try {
-        const all = await pdfPagesText(pg.pdf.a);
-        if (isStale()) return null;
-        add('PDF text', all[pg.pdf.i] || '');
-      } catch { /* that PDF is not on this device yet */ }
+      if (!found && pg.pdf && !pg.tpl) {
+        try {
+          const all = await pdfPagesText(pg.pdf.a);
+          if (isStale()) return null;
+          found = add('PDF text', all[pg.pdf.i] || '');
+        } catch { /* that PDF is not on this device yet */ }
+        if (!found) {
+          try {
+            const ocrPdf = await db.getMeta('ocr_pdf:' + pg.pdf.a + ':' + pg.pdf.i);
+            if (isStale()) return null;
+            const txt = ocrMetaText(ocrPdf);
+            if (txt) found = add('PDF OCR', txt);
+          } catch {}
+        }
+      }
+      if (!found && pg.bg && pg.bg.a) {
+        try {
+          const ocrBg = await db.getMeta('ocr_bg:' + pg.bg.a);
+          if (isStale()) return null;
+          const txt = ocrMetaText(ocrBg);
+          if (txt) found = add('Scan OCR', txt);
+        } catch {}
+      }
+      if (!found) {
+        try {
+          const deep = await db.getMeta('deep:' + pg.id);
+          if (isStale()) return null;
+          if (deep && typeof deep === 'object') {
+            const parts = [];
+            if (deep.summary) parts.push(deep.summary);
+            if (Array.isArray(deep.topics) && deep.topics.length) parts.push(deep.topics.join(', '));
+            if (Array.isArray(deep.terms)) {
+              for (const tm of deep.terms) {
+                if (!tm) continue;
+                if (typeof tm === 'string') { parts.push(tm); continue; }
+                if (tm.term) parts.push(tm.term);
+                if (tm.meaning) parts.push(tm.meaning);
+                if (tm.tr && typeof tm.tr === 'object') {
+                  for (const v of Object.values(tm.tr)) if (v) parts.push(v);
+                }
+              }
+            }
+            const deepText = parts.filter(Boolean).join(' · ');
+            if (deepText) found = add('Deep Index', deepText);
+          }
+        } catch {}
+      }
     }
     if (isStale()) return null;
   }
@@ -973,6 +1023,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
     const isShared = !!d.shared || myShares.has(d.id);
     const pinned = getPinnedDocs();
     const isPinned = pinned.has(d.id);
+    const deepPinned = isDocDeepPinned(d.id);
     popMenu(anchor, [
       {
         label: isPinned ? 'Unpin from top' : 'Pin to top',
@@ -981,6 +1032,15 @@ export async function mountLibrary(root, folderId, opts = {}) {
           togglePinDoc(d.id);
           render();
           toast(isPinned ? `Unpinned "${d.title}"` : `Pinned "${d.title}" to top`);
+        }
+      },
+      {
+        label: deepPinned ? 'Remove Deep Index Priority' : 'Deep Index First',
+        icon: I.sparkle,
+        onClick: () => {
+          toggleDocDeepPin(d.id);
+          render();
+          toast(deepPinned ? `Removed Deep Index priority for "${d.title}"` : `Deep Index will prioritize "${d.title}"`);
         }
       },
       {

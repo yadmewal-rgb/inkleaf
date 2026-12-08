@@ -16,7 +16,7 @@ import { findSpellingErrorsOnPage, addToUserDict, ignoreWord, loadDictionary } f
 import { pageGroups, wordAt, nearestWord, lineRuns, selText } from './textsel.js';
 import { createPomodoro } from './pomodoro.js';
 import { createFlashcards } from './flashcards.js';
-import { LANGS, translate, meaning, wiki, askAi, webSearch, askQuestion, imagePngBlob, ocrPhotoLines } from './lookup.js';
+import { LANGS, translate, meaning, wiki, askAi, webSearch, askQuestion, imagePngBlob, ocrPhotoLines, getDeepPageContext } from './lookup.js';
 import {
   GAP, MIN_S, MAX_S, COARSE, MAXPX, REGION_PX, REGION_PAD, PULL_PX, PALM_MS, INK, INK_ON_DARK, PEN_COLORS, HL_COLORS, SHAPES,
   MM, mmToPt, TAPE_COLORS, LASER_COLORS, RULER_L, RULER_W, ZOOM_TOOLS, NOTE_COLORS, FILL_COLORS, HIST_GAP, HIST_MAX, HIST_DAYS,
@@ -3234,6 +3234,7 @@ export async function mountEditor(root, docId, opts = {}) {
       }
     };
     const by = s => h('span', { class: 'tsel-by' }, s);
+    const curPageId = () => (tsel && tsel.page && tsel.page.id) || currentPv()?.page?.id || null;
     const google = q => btn('Open in Google', () => webOpen('https://www.google.com/search?q=' + encodeURIComponent(q)));
     const ctx = () => selText(tsel.group, Math.max(0, tsel.a - 25), Math.min(tsel.group.words.length - 1, tsel.b + 25));
     const engine = opts.engine || (kind === 'wiki' ? 'wiki' : 'google');
@@ -3244,14 +3245,20 @@ export async function mountEditor(root, docId, opts = {}) {
         const pick = h('select', { class: 'inp sm tsel-lang', 'aria-label': 'Language', onchange: () => { prefs.tlang = pick.value; savePrefs(); tselAnswer('tr'); } }, LANGS.map(([c, n]) => h('option', { value: c }, n)));
         pick.value = to;
         head.replaceChildren(h('b', null, 'Translate into'), pick);
-        const r = await translate(t, to);
+        const r = await translate(t, to, { pageId: curPageId(), skipCache: !!opts.skipCache });
         if (my !== ansJob) return;
         body.replaceChildren(h('div', { class: 'tsel-big', lang: to }, r.text));
-        foot.replaceChildren(by(r.by), copy(r.text), 'speechSynthesis' in window ? btn('Read aloud', () => speak(r.text, to)) : '',
-          btn('Google Translate', () => webOpen(`https://translate.google.com/?sl=auto&tl=${encodeURIComponent(to)}&op=translate&text=${encodeURIComponent(t)}`)));
+        foot.replaceChildren(...[
+          by(r.by),
+          r.cached ? h('span', { class: 'tsel-cached' }, 'Cached') : null,
+          r.cached ? btn('Refresh live', () => tselAnswer('tr', { ...opts, skipCache: true })) : null,
+          copy(r.text),
+          'speechSynthesis' in window ? btn('Read aloud', () => speak(r.text, to)) : null,
+          btn('Google Translate', () => webOpen(`https://translate.google.com/?sl=auto&tl=${encodeURIComponent(to)}&op=translate&text=${encodeURIComponent(t)}`))
+        ].filter(Boolean));
       } else if (kind === 'mean') {
         head.replaceChildren(h('b', null, opts.ai ? 'Meaning in this passage' : 'Meaning'));
-        const r = opts.ai ? { text: await askAi('meaning', t, { context: ctx() }), by: 'Gemini' } : await meaning(t, ctx());
+        const r = opts.ai ? { text: await askAi('meaning', t, { context: ctx() }), by: 'Gemini' } : await meaning(t, ctx(), { pageId: curPageId(), skipCache: !!opts.skipCache });
         if (my !== ansJob) return;
         if (r.senses) {
           const say = r.audio ? btn('▶ Hear it', () => { try { new Audio(r.audio).play().catch(() => speak(r.word, 'en')); } catch { speak(r.word, 'en'); } }) : null;
@@ -3263,7 +3270,13 @@ export async function mountEditor(root, docId, opts = {}) {
           foot.replaceChildren(by(r.by), copy(plain), btn('Meaning in this passage (AI)', () => tselAnswer('mean', { ai: true })), google('meaning of ' + t));
         } else {
           body.replaceChildren(h('div', { class: 'tsel-text' }, r.text));
-          foot.replaceChildren(by(r.by), copy(r.text), google('meaning of ' + t));
+          foot.replaceChildren(...[
+            by(r.by),
+            r.cached ? h('span', { class: 'tsel-cached' }, 'Cached') : null,
+            r.cached ? btn('Refresh live', () => tselAnswer('mean', { ...opts, skipCache: true })) : null,
+            copy(r.text),
+            google('meaning of ' + t)
+          ].filter(Boolean));
         }
       } else {
         const setTabs = cur => {
@@ -6560,6 +6573,19 @@ export async function mountEditor(root, docId, opts = {}) {
       cachedImg = b64;
       return { text: joined, image: b64 };
     }
+    const deepCtx = await getDeepPageContext(pg.id).catch(() => null);
+    const hasDeep = !!(deepCtx && (deepCtx.summary || (Array.isArray(deepCtx.topics) && deepCtx.topics.length)));
+    const compactSummary = hasDeep ? [
+      deepCtx.summary ? `Summary: ${deepCtx.summary}` : '',
+      Array.isArray(deepCtx.topics) && deepCtx.topics.length ? `Topics: ${deepCtx.topics.join(', ')}` : ''
+    ].filter(Boolean).join('\n').slice(0, 600) : '';
+    const deepBox = hasDeep ? h('div', { class: 'ask-deep' },
+      h('div', { class: 'ask-deep-head' }, h('span', { class: 'di-badge' }, 'From Deep Index')),
+      deepCtx.summary ? h('div', { class: 'ask-deep-text' }, deepCtx.summary) : null,
+      Array.isArray(deepCtx.topics) && deepCtx.topics.length
+        ? h('div', { class: 'di-pills' }, deepCtx.topics.map(tp => h('span', { class: 'di-pill' }, tp)))
+        : null
+    ) : null;
     const presets = [
       ['Summarize page', 'Summarize this page clearly in 3 to 5 short sentences.'],
       ['Key points', 'List the main key points from this page clearly.'],
@@ -6580,7 +6606,10 @@ export async function mountEditor(root, docId, opts = {}) {
       try {
         const pay = await pagePayload();
         if (my !== job) return;
-        const r = await askQuestion(pay.text, q, pay.image ? { image: pay.image, mimeType: 'image/jpeg' } : {});
+        const qOpts = {};
+        if (pay.image) { qOpts.image = pay.image; qOpts.mimeType = 'image/jpeg'; }
+        if (compactSummary) qOpts.context = compactSummary;
+        const r = await askQuestion(pay.text, q, qOpts);
         if (my !== job) return;
         lastAns = r.text;
         copyBtn.disabled = false;
@@ -6592,13 +6621,19 @@ export async function mountEditor(root, docId, opts = {}) {
       }
     }
     const body = h('div', { class: 'ask-page-body' },
+      deepBox,
       h('div', { class: 'tsel-ask-chips' }, chipEls),
       form,
       ansEl,
       h('div', { class: 'tsel-ans-foot' }, h('span', { class: 'tsel-by' }, `Page ${pNum} · Gemini`), copyBtn)
     );
     modal({ title: `Ask AI · Page ${pNum}`, wide: true, body });
-    run(presets[0][1]);
+    if (!navigator.onLine && hasDeep) {
+      ansEl.replaceChildren(h('span', { class: 'tsel-wait' }, 'Offline — showing Deep Index summary above. Ask follow-up questions when online.'));
+      if (deepCtx.summary) { lastAns = deepCtx.summary; copyBtn.disabled = false; }
+    } else {
+      run(presets[0][1]);
+    }
   }
 
   // --- replay: watch a page being written again, stroke by stroke

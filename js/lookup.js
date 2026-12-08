@@ -7,6 +7,11 @@
 import { countedFetch } from './meters.js';
 import { call } from './sync.js';
 import { MODEL_CASCADE, getActiveHwModel, reportDirectAi } from './hwsearch.js';
+import { lookupDeepTerm, getDeepPage } from './deepindex.js';
+
+export function getDeepPageContext(pageId) {
+  return pageId ? getDeepPage(pageId) : Promise.resolve(null);
+}
 
 export const LANGS = [
   ['hi', 'Hindi'], ['en', 'English'], ['mr', 'Marathi'], ['bn', 'Bengali'], ['gu', 'Gujarati'], ['pa', 'Punjabi'],
@@ -123,7 +128,13 @@ export async function askQuestion(text, question, opts = {}) {
   return { text: r.text, by: 'Gemini' };
 }
 
-export async function translate(text, to = 'hi') {
+export async function translate(text, to = 'hi', opts = {}) {
+  if (opts && opts.pageId && !opts.skipCache) {
+    try {
+      const hit = await lookupDeepTerm(opts.pageId, text, to);
+      if (hit && hit.translation) return { text: hit.translation, by: 'Deep Index (Offline)', cached: true };
+    } catch { /* ignore cache lookup errors */ }
+  }
   if (!navigator.onLine) throw new Error('offline');
   try {
     const j = await getJson(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(to)}&dt=t&q=${encodeURIComponent(text.slice(0, 4000))}`);
@@ -134,7 +145,13 @@ export async function translate(text, to = 'hi') {
 }
 
 // One English word: the dictionary's senses (at most 3 kinds of word, 2 senses each) and a spoken form if it has one.
-export async function meaning(text, context = '') {
+export async function meaning(text, context = '', opts = {}) {
+  if (opts && opts.pageId && !opts.skipCache) {
+    try {
+      const hit = await lookupDeepTerm(opts.pageId, text, opts.to || opts.lang);
+      if (hit && hit.meaning) return { text: hit.meaning, by: 'Deep Index (Offline)', cached: true };
+    } catch { /* ignore cache lookup errors */ }
+  }
   if (!navigator.onLine) throw new Error('offline');
   const w = text.trim().replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, '');
   if (/^[A-Za-z][A-Za-z'-]*$/.test(w)) {
