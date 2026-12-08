@@ -107,7 +107,8 @@ export function getDeepPrefs() {
   return {
     wakeLock: raw.wakeLock !== false,
     boost: raw.boost !== false,
-    batteryPause: raw.batteryPause !== false
+    batteryPause: raw.batteryPause !== false,
+    autoStart: raw.autoStart !== false
   };
 }
 
@@ -116,7 +117,8 @@ export function setDeepPrefs(patch = {}) {
   const clean = {
     wakeLock: !!next.wakeLock,
     boost: !!next.boost,
-    batteryPause: !!next.batteryPause
+    batteryPause: !!next.batteryPause,
+    autoStart: !!next.autoStart
   };
   try { localStorage.setItem(PREFS_KEY, JSON.stringify(clean)); } catch {}
   if (running) {
@@ -572,6 +574,62 @@ export async function getDeepQueueOverview() {
   return { docs: docsOut, totalIndexable, totalIndexed, totalPending };
 }
 
+// ---------- Reading the Study Packs back (study guide of a notebook, topics of all notebooks)
+const SEEN_KEY = 'inkleaf.deepSeen'; // this device has Study Packs: the library shows "Topics"
+const markSeen = () => { try { localStorage.setItem(SEEN_KEY, '1'); } catch {} };
+export function hasDeepIndex() { try { return localStorage.getItem(SEEN_KEY) === '1'; } catch { return false; } }
+
+// Every live page of a notebook in its order, with its Study Pack (rec null = not indexed yet; stale = written on
+// after it was indexed).
+export async function deepDocPages(docId) {
+  const doc = await db.get('docs', docId);
+  if (!doc) return null;
+  const pgs = orderedDocPages(doc, await db.byDoc(docId));
+  const pages = [];
+  for (let i = 0; i < pgs.length; i++) {
+    const pg = pgs[i], rec = await getDeepPage(pg.id);
+    pages.push({ pg, num: i + 1, rec, stale: !!rec && rec.pm !== (pg.modified || 0) });
+  }
+  return { doc, pages };
+}
+
+// Every indexed page of every notebook (not friends' notebooks): [{ docId, title, pageId, num, rec }].
+export async function deepIndexedPages() {
+  const { eligibleDocs, pagesByDoc } = await eligibleDocsAndPages();
+  const out = [];
+  for (const doc of eligibleDocs) {
+    const pgs = orderedDocPages(doc, pagesByDoc.get(doc.id));
+    for (let i = 0; i < pgs.length; i++) {
+      const rec = await getDeepPage(pgs[i].id);
+      if (rec) out.push({ docId: doc.id, title: doc.title || 'Untitled', pageId: pgs[i].id, num: i + 1, rec });
+    }
+  }
+  if (out.length) markSeen();
+  return out;
+}
+
+// Topics (and key words) of those pages grouped by their normalised name, most pages first. q filters.
+export function groupTopics(entries, q = '') {
+  const nq = normTerm(q);
+  const groups = new Map();
+  const add = (kind, label, e) => {
+    const k = kind + ':' + normTerm(label);
+    if (k.length <= kind.length + 1) return;
+    if (nq && !normTerm(label).includes(nq)) return;
+    let g = groups.get(k);
+    if (!g) { g = { kind, label, names: new Map(), pages: [] }; groups.set(k, g); }
+    g.names.set(label, (g.names.get(label) || 0) + 1);
+    if (!g.pages.some(p => p.pageId === e.pageId)) g.pages.push(e);
+  };
+  for (const e of entries) {
+    for (const t of e.rec.topics || []) add('topic', String(t || '').trim(), e);
+    for (const t of e.rec.terms || []) if (t && t.term) add('term', String(t.term).trim(), e);
+  }
+  const list = [...groups.values()].map(g => ({ ...g, label: [...g.names].sort((a, b) => b[1] - a[1])[0][0] }));
+  list.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'topic' ? -1 : 1) || b.pages.length - a.pages.length || a.label.localeCompare(b.label));
+  return list;
+}
+
 // ---------- Direct Gemini calls (direct API key only, zero Cloudflare worker endpoints)
 function parseJsonBlock(raw) {
   const clean = String(raw || '')
@@ -984,8 +1042,10 @@ if (typeof window !== 'undefined') {
   });
 }
 
-export async function startDeepIndexing() {
+export async function startDeepIndexing(opts = {}) {
   if (running) return getDeepStatus();
+  autoRun = !!(opts && opts.auto);
+  windowEnded = false;
   const key = (() => { try { return (localStorage.getItem(GEMINI_KEY) || '').trim(); } catch { return ''; } })();
   if (!key) {
     state = 'error';
@@ -1025,6 +1085,11 @@ export async function startDeepIndexing() {
         // Pause guards before touching a page. Each one WAITS (the run never ends by itself on a limit): the owner's
         // plan is to start it and let it use what is left of the day before Google's reset.
         while (!stopped) {
+          if (autoRun && !isPreResetBoostWindow()) { // started by itself: ends with its window
+            stopped = true;
+            windowEnded = true;
+            break;
+          }
           if (typeof navigator !== 'undefined' && !navigator.onLine) {
             state = 'paused'; pauseReason = 'offline'; statusErr = 'Offline. Waiting to resume…';
             emitStatus();
@@ -1103,6 +1168,7 @@ export async function startDeepIndexing() {
             await db.setMeta(deepKey(pg.id), rec);
             deepMem.set(pg.id, rec);
             recordDeepPage();
+            if (hasDeepContent(rec)) markSeen();
             scheduleDrivePush(pg.docId);
             bus.emit('deep-page', { id: pg.id, docId: pg.docId });
           }
@@ -1136,8 +1202,9 @@ export async function startDeepIndexing() {
       currentPageNum = 0;
       if (stopped || state === 'working') {
         state = 'idle';
-        if (stopped) { pauseReason = ''; statusErr = ''; }
+        if (stopped) { pauseReason = ''; statusErr = windowEnded ? 'Stopped by itself: the last hours before the reset are over.' : ''; }
       }
+      autoRun = false;
       if (lockAt) await writeTurn(false); // let another device take over at once
       await releaseWakeLock();
       flushDrivePushes();
@@ -1146,6 +1213,52 @@ export async function startDeepIndexing() {
   })();
 
   return getDeepStatus();
+}
+
+// ---------- Starting by itself (owner, 2026-12-08: "build all")
+// In the last 3.5 h before Google's reset, while Inkleaf is open on screen and the device is charging, indexing starts
+// by itself (once a day: if the owner presses Stop it stays stopped). Such a run ends when that window ends, so it
+// never eats into the new day. iPad browsers tell no battery state, so there it is started by hand.
+const AUTO_DAY_KEY = 'inkleaf.deepAutoDay';
+let autoRun = false, windowEnded = false;
+let autoT = null;
+// Why it may not start now ('' = it may). Pure, so the check can try every case.
+export function autoStartBlock(env) {
+  const { now = Date.now(), prefs = getDeepPrefs(), running: r = false, hasKey, visible, online, charging, autoDay, canCall } = env || {};
+  if (r) return 'running';
+  if (!prefs.autoStart || !prefs.boost) return 'off';
+  if (!hasKey) return 'no-key';
+  if (!isPreResetBoostWindow(now)) return 'not-window';
+  if (autoDay === geminiDayKey(now)) return 'done-today';
+  if (!visible) return 'hidden';
+  if (!online) return 'offline';
+  if (charging !== true) return 'not-charging';
+  if (!canCall) return 'nothing-left';
+  return '';
+}
+async function charging() {
+  if (typeof navigator === 'undefined' || typeof navigator.getBattery !== 'function') return null;
+  try { const b = await navigator.getBattery(); return !!b.charging; } catch { return null; }
+}
+async function autoTick() {
+  if (typeof window === 'undefined' || window.__noDeepAuto) return;
+  let autoDay = '', hasKey = false;
+  try { autoDay = localStorage.getItem(AUTO_DAY_KEY) || ''; hasKey = !!(localStorage.getItem(GEMINI_KEY) || '').trim(); } catch {}
+  const env = {
+    running, hasKey, autoDay,
+    visible: document.visibilityState === 'visible', online: navigator.onLine,
+    canCall: quotaInfo().canCall, charging: null
+  };
+  if (autoStartBlock({ ...env, charging: true })) return; // cheap checks first
+  env.charging = await charging();
+  if (autoStartBlock(env)) return;
+  try { localStorage.setItem(AUTO_DAY_KEY, geminiDayKey()); } catch {}
+  await startDeepIndexing({ auto: true });
+}
+export function initDeepAuto() {
+  if (autoT || typeof window === 'undefined') return;
+  autoT = setInterval(autoTick, 60e3);
+  setTimeout(autoTick, 20e3);
 }
 
 export async function stopDeepIndexing() {
@@ -1214,6 +1327,7 @@ export async function applyDeepDocBundleData(bundle) {
         await db.setMeta(deepKey(pageId), rec);
         deepMem.set(pageId, rec);
         changed = true;
+        if (inHas) markSeen();
       }
     }
   }

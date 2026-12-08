@@ -35,7 +35,7 @@ const ok = (name, cond, detail = '') => {
   console.log(`  ${cond ? 'ok  ' : 'FAIL'}  ${name}${cond || detail === '' ? '' : '  -> ' + (typeof detail === 'string' ? detail : JSON.stringify(detail))}`);
 };
 // A step that breaks counts as a failure; the rest still runs.
-const step = async (name, fn) => { try { await fn(); } catch (e) { ok(name, false, String(e && e.message || e).slice(0, 300)); } };
+const step = async (name, fn) => { try { await fn(); } catch (e) { ok(name, false, (String(e && e.message || e) + (e && e.cause ? ' (' + (e.cause.code || e.cause.message || e.cause) + ')' : '') + (e && e.stack ? ' @ ' + ((e.stack.split('\n').find(l => /check\.mjs/.test(l)) || '').trim()) : '')).slice(0, 400)); } };
 // A part of the check that runs in the tab. If it fails although the tab was out of sight for a while, that proves
 // nothing, so it is run again, once. (A failure while the tab was in front the whole time always counts.)
 const section = async (name, fn) => {
@@ -181,7 +181,21 @@ await tstep('code', 'deep indexing math', async () => {
     m.setDeepPrefs({ boost: false });
     const capBoostOff = m.getDeepCapPct(boostIn);
     m.setDeepPrefs({ boost: true });
+    const base = { hasKey: true, visible: true, online: true, charging: true, autoDay: '', canCall: true, prefs: { autoStart: true, boost: true } };
+    const auto = [
+      m.autoStartBlock({ ...base, now: boostIn }), m.autoStartBlock({ ...base, now: boostFar }),
+      m.autoStartBlock({ ...base, now: boostIn, charging: null }), m.autoStartBlock({ ...base, now: boostIn, autoDay: m.geminiDayKey(boostIn) }),
+      m.autoStartBlock({ ...base, now: boostIn, prefs: { autoStart: false, boost: true } }), m.autoStartBlock({ ...base, now: boostIn, canCall: false }),
+      m.autoStartBlock({ ...base, now: boostIn, visible: false })
+    ];
+    const ents = [
+      { pageId: 'p1', docId: 'd1', title: 'A', num: 1, rec: { topics: ['Writs', 'Article 21'], terms: [{ term: 'Mandamus' }] } },
+      { pageId: 'p2', docId: 'd2', title: 'B', num: 3, rec: { topics: ['writs'], terms: [] } }
+    ];
+    const groups = m.groupTopics(ents).map(g => [g.kind, g.label, g.pages.length]);
+    const groupsQ = m.groupTopics(ents, 'manda').map(g => [g.kind, g.label, g.pages.length]);
     console.log(JSON.stringify({
+      auto, groups, groupsQ,
       pdt: [m.geminiDayKey(pdtBefore), m.geminiDayKey(pdtAfter)],
       pst: [m.geminiDayKey(pstBefore), m.geminiDayKey(pstAfter)],
       springH: Math.round(m.msUntilGeminiReset(dstSpring) / 3600e3),
@@ -196,13 +210,18 @@ await tstep('code', 'deep indexing math', async () => {
   // Owner's idea (Claude's review of vB23): use what is LEFT before the reset, not 80% at any hour.
   ok('Deep Index may use 30% of the day\'s limit during the day and up to 95% only in the last 3.5 h before the reset (respecting the switch)',
     r.boost[0] === true && r.boost[1] === true && r.boost[2] === false && r.boost[3] === false && r.caps[0] === 95 && r.caps[1] === 30 && r.caps[2] === 30 && r.caps[3] === 30, r);
+  ok('Deep Index starts by itself only in the last hours, on screen, while charging, once a day, when switched on and something is left',
+    JSON.stringify(r.auto) === JSON.stringify(['', 'not-window', 'not-charging', 'done-today', 'off', 'nothing-left', 'hidden']), r.auto);
+  ok('Topics: the same topic in two notebooks is one entry with both pages; key words can be found by typing part of them',
+    JSON.stringify(r.groups[0]) === JSON.stringify(['topic', 'Writs', 2]) && r.groups.some(g => g[1] === 'Mandamus' && g[0] === 'term')
+    && JSON.stringify(r.groupsQ) === JSON.stringify([['term', 'Mandamus', 1]]), { groups: r.groups, groupsQ: r.groupsQ });
   const g = {};
   for (const f of jsFiles) g[f] = [...read('js/' + f).matchAll(/import\s+(?:[^'"]*from\s+)?'\.\/([\w-]+\.js)'/g)].map(m => m[1]);
   const cyc = [], vis = new Set(), st = new Set();
   const dfs = (u, p) => { vis.add(u); st.add(u); for (const v of g[u] || []) { if (st.has(v)) cyc.push([...p, v]); else if (!vis.has(v)) dfs(v, [...p, v]); } st.delete(u); };
   for (const f of jsFiles) if (!vis.has(f)) dfs(f, [f]);
   const css = read('css/app.css');
-  const reqCss = ['.di-studio', '.di-hero', '.di-card', '.di-meter', '.di-bar', '.di-fill', '.di-pills', '.di-pill', '.di-queue', '.di-qrow', '.di-switches', '.di-sub', '.di-badge', '.tsel-cached', '.ask-deep', '.ask-deep-head', '.ask-deep-text'];
+  const reqCss = ['.di-studio', '.di-hero', '.di-card', '.di-meter', '.di-bar', '.di-fill', '.di-pills', '.di-pill', '.di-queue', '.di-qrow', '.di-switches', '.di-sub', '.di-badge', '.tsel-cached', '.ask-deep', '.ask-deep-head', '.ask-deep-text', '.sg-page', '.sg-terms', '.tp-item', '.tp-page', '.sg-print'];
   const missingCss = reqCss.filter(cls => !css.includes(cls));
   ok('no circular JS imports and all Deep Index / offline lookup CSS classes exist', !cyc.length && !missingCss.length, { cyc, missingCss });
 });
@@ -638,6 +657,44 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('Library search finds cached PDF OCR and Deep Index Study Packs', /PDF OCR/.test(deepLib.pdfHit) && /Deep Index/.test(deepLib.deepHit), deepLib);
     ok('Library doc menu pins/unpins Deep Index priority and puts pinned notebooks first in buildDeepQueue()',
       deepLib.hadPinMenu && deepLib.hadUnpinMenu && deepLib.pinnedNow && deepLib.unpinnedNow && deepLib.idxD1Before > deepLib.idxD2Before && deepLib.idxD2Before >= 0 && deepLib.firstPinned === deepLib.d1, deepLib);
+    // Owner, 2026-12-08 ("build all"): study guide of a notebook (from its menu) and Topics of all notebooks.
+    const sgRes = await c.ev(`const wait=async f=>{for(let t=0;t<40;t++){const r=await f();if(r)return r;await new Promise(r=>setTimeout(r,100));}return null;};
+      localStorage.removeItem('inkleaf.deepSeen');
+      document.querySelector('[data-sync-doc="${deepLib.d1}"] .card-more')?.click();
+      await new Promise(r=>setTimeout(r,200));
+      const sgBtn=[...document.querySelectorAll('.pop .mi')].find(b=>b.textContent.trim()==='Study guide');
+      sgBtn?.click();
+      await wait(()=>document.querySelector('dialog .sg'));
+      const pages=[...document.querySelectorAll('dialog .sg-page')].map(e=>e.querySelector('.sg-page-head b')?.textContent);
+      const sum=document.querySelector('dialog .sg-sum')?.textContent||'';
+      const term=document.querySelector('dialog .sg-terms dt')?.textContent||'';
+      const left=document.querySelector('dialog .sg-left')?.textContent||'';
+      const acts=[...document.querySelectorAll('dialog .modal-foot .btn')].map(b=>b.textContent);
+      [...document.querySelectorAll('dialog .modal-foot .btn')].find(b=>b.textContent==='Copy as text')?.click();
+      const copied=await wait(async()=>(await navigator.clipboard.readText()).includes('Constitutional remedies')&&await navigator.clipboard.readText());
+      document.querySelector('dialog .sg-open')?.click();
+      const opened=await wait(()=>location.hash.includes('${deepLib.d1}')&&location.hash);
+      location.hash='#/';await wait(()=>document.querySelector('[data-sync-doc="${deepLib.d1}"]'));
+      const SG=await import('/js/studyguide.js');
+      await SG.openTopics();
+      await wait(()=>document.querySelector('dialog .tp-item'));
+      const topics=[...document.querySelectorAll('dialog .tp-item .tp-name')].map(e=>e.textContent);
+      const inp=document.querySelector('dialog .tp-search');inp.value='manda';inp.dispatchEvent(new Event('input'));
+      await wait(()=>document.querySelectorAll('dialog .tp-item').length===1);
+      const filtered=[...document.querySelectorAll('dialog .tp-item .tp-name')].map(e=>e.textContent);
+      document.querySelector('dialog .tp-page')?.click();
+      const opened2=await wait(()=>location.hash.includes('${deepLib.d1}')&&location.hash);
+      location.hash='#/';await wait(()=>document.querySelector('.side-btn'));
+      const U=await import('/js/util.js');U.bus.emit('synced');
+      const sideTopics=await wait(()=>[...document.querySelectorAll('.side-btn')].some(b=>/Topics/.test(b.textContent)));
+      return {hadMenu:!!sgBtn,pages,sum,term,left,acts,copied:!!copied,opened,topics,filtered,opened2,sideTopics:!!sideTopics};`);
+    await until(() => c.ev(edGone), 4000);
+    ok('a notebook\'s study guide lists its indexed pages (summary, key words with Hindi), says how many are not indexed, copies, and opens a page',
+      sgRes.hadMenu && sgRes.pages.length === 1 && sgRes.pages[0] === 'Page 2' && /Constitutional remedies/.test(sgRes.sum) && /Mandamus/.test(sgRes.term) && /परमादेश/.test(sgRes.term)
+      && /1 of 2 pages/.test(sgRes.left) && sgRes.acts.includes('Print / Save as PDF') && sgRes.copied && sgRes.opened === `#/d/${deepLib.d1}?p=2`, sgRes);
+    ok('Topics lists topics and key words of all notebooks, narrows down by typing, opens the page, and shows in the sidebar',
+      sgRes.topics.includes('Writ Jurisdiction') && sgRes.topics.includes('Mandamus') && JSON.stringify(sgRes.filtered) === '["Mandamus"]'
+      && sgRes.opened2 === `#/d/${deepLib.d1}?p=2` && sgRes.sideTopics, sgRes);
     // Multi-photo Web Share Target cache handoff (?shared=1).
     await c.ev(`const mk=()=>new Promise(r=>{const cv=document.createElement('canvas');cv.width=120;cv.height=160;cv.getContext('2d').fillRect(0,0,120,160);cv.toBlob(r,'image/jpeg');});
       const b=await mk();const cache=await caches.open('inkleaf-shared');
@@ -1526,7 +1583,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       dlgs[0]?.querySelector('.modal-head .ic')?.click();
       return {cardBadge,hasStudio:!!st,hero,meter,pills,switches,beforeBoost,toggledBoost};`);
     ok('Deep Indexing Studio opens cleanly from Settings with meter, pills, switches, and zero errors',
-      studioRes.cardBadge === '0 Cloudflare calls' && studioRes.hasStudio && studioRes.hero && studioRes.meter && studioRes.pills >= 4 && studioRes.switches === 3 && studioRes.toggledBoost === !studioRes.beforeBoost, studioRes);
+      studioRes.cardBadge === '0 Cloudflare calls' && studioRes.hasStudio && studioRes.hero && studioRes.meter && studioRes.pills >= 4 && studioRes.switches === 4 && studioRes.toggledBoost === !studioRes.beforeBoost, studioRes);
     ok('the small on-screen meter shows the figures and lets taps and the pen through', /^Data today ↑/.test(mtr.badge.text) && /Pages /.test(mtr.badge.text) && mtr.badge.pe === 'none' && mtr.badge.gone, mtr.badge);
     ok('a big file goes to Drive in pieces, and after a break only the rest is sent', pc.id === 'big1' && pc.same && pc.dropped && pc.busy && pc.asked === 2 && pc.puts <= 9 && pc.name === 'a_big', pc);
     // v101 bug: each device pushed its own model choice, so "Auto" (or any choice) made on one device was undone by the next.

@@ -5,7 +5,7 @@ const CACHE = 'inkleaf-vB23'; // same name as APP_VER in js/sync.js (vB11 = v111
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/util.js', 'js/icons.js', 'js/ui.js', 'js/db.js', 'js/render.js',
-  'js/pdfrender.js', 'js/pdftools.js', 'js/library.js', 'js/editor.js', 'js/pomodoro.js', 'js/flashcards.js', 'js/export.js', 'js/pdfappend.js', 'js/sync.js', 'js/meters.js', 'js/goodnotes.js', 'js/scan.js', 'js/edges.js', 'js/pageshots.js', 'js/textsel.js', 'js/lookup.js', 'js/deepindex.js', 'js/editor-consts.js',
+  'js/pdfrender.js', 'js/pdftools.js', 'js/library.js', 'js/editor.js', 'js/pomodoro.js', 'js/flashcards.js', 'js/export.js', 'js/pdfappend.js', 'js/sync.js', 'js/meters.js', 'js/goodnotes.js', 'js/scan.js', 'js/edges.js', 'js/pageshots.js', 'js/textsel.js', 'js/lookup.js', 'js/deepindex.js', 'js/studyguide.js','js/editor-consts.js',
   'js/hwsearch.js', 'js/spellcheck.js', 'vendor/words/en.txt',
   'vendor/pdf.min.js', 'vendor/pdf.worker.min.js', 'vendor/pdf-lib.min.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'

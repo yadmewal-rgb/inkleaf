@@ -16,6 +16,7 @@ import { findSpellingErrorsOnPage, addToUserDict, ignoreWord, loadDictionary } f
 import { pageGroups, wordAt, nearestWord, lineRuns, selText } from './textsel.js';
 import { createPomodoro } from './pomodoro.js';
 import { createFlashcards } from './flashcards.js';
+import { openStudyGuide } from './studyguide.js';
 import { LANGS, translate, meaning, wiki, askAi, webSearch, askQuestion, imagePngBlob, ocrPhotoLines, getDeepPageContext } from './lookup.js';
 import {
   GAP, MIN_S, MAX_S, COARSE, MAXPX, REGION_PX, REGION_PAD, PULL_PX, PALM_MS, INK, INK_ON_DARK, PEN_COLORS, HL_COLORS, SHAPES,
@@ -7556,6 +7557,7 @@ export async function mountEditor(root, docId, opts = {}) {
       { label: 'Print', icon: I.print, onClick: printDialog },
       { heading: 'Study & history' },
       hasPdf ? { label: 'PDF contents', icon: I.list, onClick: outlineDialog } : null,
+      { label: 'Study guide', icon: I.list, onClick: async () => { commitText(); await flush().catch(saveFailed); openStudyGuide(doc.id, { openPage: (n, id) => { const i = pages.findIndex(p => p.id === id); scrollToPage(i >= 0 ? i : n - 1); } }); } },
       { label: 'Highlights', icon: I.hl, onClick: () => highlightsDialog() },
       { label: 'Tagged items', icon: I.tag, onClick: tagsDialog },
       { label: 'Flashcards' + ((doc.cards || []).length ? ` (${dueCards().length} due)` : ''), icon: I.cards, onClick: cardsDialog },

@@ -5780,3 +5780,38 @@ body.split-dragging canvas {
 .di-qrow > :first-child {
   min-width: 0;
 }
+
+/* Study guide of a notebook + Topics of all notebooks (studyguide.js) */
+.sg { display: flex; flex-direction: column; gap: 12px; }
+.sg-left { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px dashed var(--line); font-size: 13px; }
+.sg-page { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); }
+.sg-page-head { display: flex; align-items: center; gap: 8px; }
+.sg-page-head .sg-open { margin-left: auto; }
+.sg-stale { font-size: 11.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+.sg-sum { margin: 0; font-size: 14px; line-height: 1.5; }
+.sg-terms { margin: 0; display: grid; grid-template-columns: minmax(110px, max-content) 1fr; gap: 4px 14px; font-size: 13px; line-height: 1.45; }
+.sg-terms dt { font-weight: 600; }
+.sg-terms dd { margin: 0; color: var(--muted); }
+.sg-tr { font-weight: 400; color: var(--accent); }
+@media (max-width: 560px) { .sg-terms { grid-template-columns: 1fr; } .sg-terms dd { margin-bottom: 6px; } }
+.tp { display: flex; flex-direction: column; gap: 10px; }
+.tp-search { width: 100%; }
+.tp-list { display: flex; flex-direction: column; gap: 6px; }
+.tp-item { border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.tp-item > summary { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer; list-style: none; }
+.tp-item > summary::-webkit-details-marker { display: none; }
+.tp-name { font-weight: 600; font-size: 14px; }
+.tp-kind { font-size: 11.5px; color: var(--muted); }
+.tp-item > summary .side-badge { margin-left: auto; }
+.tp-pages { display: flex; flex-direction: column; gap: 4px; padding: 0 8px 8px; }
+.tp-page { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
+.tp-page:hover { border-color: var(--accent); }
+.tp-sum { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+@media print {
+  #print-root .sg-print { padding: 14mm 14mm; color: #000; font: 11pt/1.45 system-ui, sans-serif; }
+  #print-root .sg-print h1 { font-size: 17pt; margin: 0 0 10pt; }
+  #print-root .sg-page { background: none; border: 0; border-bottom: 1px solid #ccc; border-radius: 0; padding: 0 0 8pt; margin-bottom: 8pt; break-inside: avoid; }
+  #print-root .sg-terms dd { color: #333; }
+  #print-root .sg-tr { color: #000; }
+  #print-root .di-pill { border: 1px solid #999; background: none; color: #000; }
+}

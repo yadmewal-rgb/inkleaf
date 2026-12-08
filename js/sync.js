@@ -3803,7 +3803,8 @@ export async function openDeepIndexStudio() {
       h('div', { class: 'di-switches' },
         switchRow('Keep screen awake while indexing (Wake Lock)', prefs.wakeLock, v => { setDeepPrefs({ wakeLock: v }); drawStatus(); }),
         switchRow(`Use what is left in the last 3½ hours before the reset (up to ${BOOST_CAP}%)`, prefs.boost, v => { setDeepPrefs({ boost: v }); drawStatus(); }),
-        switchRow('Pause on low battery (<20% unplugged)', prefs.batteryPause, v => { setDeepPrefs({ batteryPause: v }); drawStatus(); })
+        switchRow('Pause on low battery (<20% unplugged)', prefs.batteryPause, v => { setDeepPrefs({ batteryPause: v }); drawStatus(); }),
+        switchRow('Start by itself in those last hours (Inkleaf open, device charging; not on iPad)', prefs.autoStart, v => { setDeepPrefs({ autoStart: v }); drawStatus(); })
       ),
       h('div', { class: 'di-sub' }, 'Generated Study Packs (summaries, topics, term meanings & translations) work offline and sync via compressed Drive bundles.')
     );
@@ -3843,8 +3844,18 @@ export async function openDeepIndexStudio() {
   drawQueue();
   refreshQueue();
 
-  const offSt = bus.on('deep-status', () => drawStatus());
-  const offPg = bus.on('deep-page', () => refreshQueue());
+  // A page done: count it in place (re-reading the whole library after every page made this window slow with big
+  // books on the iPad). The full list is read again when the run ends.
+  let wasRunning = getDeepStatus().running;
+  const offSt = bus.on('deep-status', st => {
+    if (wasRunning && !st.running) refreshQueue();
+    wasRunning = st.running;
+    drawStatus();
+  });
+  const offPg = bus.on('deep-page', ({ docId } = {}) => {
+    const row = overview.docs.find(x => x.docId === docId);
+    if (row && row.pending > 0) { row.pending--; row.indexed++; overview.totalPending--; overview.totalIndexed++; drawQueue(); }
+  });
   const offSync = bus.on('deep-synced', () => refreshQueue());
   const offPins = bus.on('deep-pins', () => refreshQueue());
   const tickT = setInterval(() => {

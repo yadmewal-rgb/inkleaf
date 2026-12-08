@@ -36,6 +36,8 @@ export const pause = async ms => {
 // Put in front of everything else in the app's page, for the checks only.
 export const INJECT = `<script>
 (() => {
+  window.__noDeepAuto = true; // Deep AI Indexing must not start by itself during a check
+
   const tell = m => { if (!/ResizeObserver loop/.test(m)) top.postMessage({ inkleafError: m }, location.origin); };
   addEventListener('error', e => { if (e.message) tell(String(e.error && e.error.stack || e.message).split('\\n').slice(0, 2).join(' | ')); });
   addEventListener('unhandledrejection', e => tell(String(e.reason && (e.reason.stack || e.reason.message) || e.reason).split('\\n').slice(0, 2).join(' | ')));

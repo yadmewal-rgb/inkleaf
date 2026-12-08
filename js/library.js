@@ -14,7 +14,8 @@ import { renderPageTo } from './render.js';
 import { openSettings, syncNow, syncStatus, syncTargets, isSignedIn, signOut, initSync, shareNotebook, shareFolder, stopLiveShare, importBackup, fetchSharedWithMe, fetchLiveDoc, fetchMyShares, isGuestDoc, hideShared } from './sync.js';
 import { pageIndex, matchIndex, hwOn, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { promptScanPhotos, isImageFile } from './scan.js';
-import { isDocDeepPinned, toggleDocDeepPin } from './deepindex.js';
+import { isDocDeepPinned, toggleDocDeepPin, hasDeepIndex } from './deepindex.js';
+import { openStudyGuide, openTopics } from './studyguide.js';
 
 const SIZE_OPTS = [{ v: 'a4', label: 'A4 portrait' }, { v: 'a4l', label: 'A4 landscape' }, { v: 'letter', label: 'Letter' }];
 const SORTS = [['edited', 'Last edited'], ['opened', 'Last opened'], ['name', 'Name'], ['created', 'Date created']];
@@ -1043,6 +1044,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
           toast(deepPinned ? `Removed Deep Index priority for "${d.title}"` : `Deep Index will prioritize "${d.title}"`);
         }
       },
+      { label: 'Study guide', icon: I.list, onClick: () => openStudyGuide(d.id) },
       {
         label: d.fav ? 'Remove from favourites' : 'Add to favourites', icon: d.fav ? I.starOn : I.star, onClick: async () => {
           await db.put('docs', { ...d, fav: !d.fav, modified: Date.now() });
@@ -1436,10 +1438,14 @@ export async function mountLibrary(root, folderId, opts = {}) {
       }, '+ New')
     );
 
+    // Topics of all notebooks (Deep AI Indexing); shown once this device has any Study Pack.
+    const topicsBtn = hasDeepIndex() ? makeNavBtn(I.sparkle, 'Topics', null, false, () => openTopics()) : null;
+
     const sideScroll = h('div', { class: 'side-scroll' },
       allBtn,
       favBtn,
       journalBtn,
+      topicsBtn,
       sharedBtn,
       binNavBtn,
       folderSecTitle,
