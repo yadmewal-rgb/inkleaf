@@ -1,6 +1,6 @@
 # Handoff
 
-**Written:** 2026-12-08 10:37 IST, by agy (Antigravity). **State:** **vB21 ready locally (NOT pushed yet; FULL CHECK 303/303 passed)**.
+**Written:** 2026-12-08 10:40 IST, by agy (Antigravity). **State:** **vB21 LIVE** (pushed `8aa2b61` on the owner's "push", after-publish ALL GOOD incl. Cloudflare build; FULL CHECK 303/303).
 - **What the owner asked:** "in inkleaf , option to copy image shown in tap and hold- search-wikipidia, in can google search be shown here? , when click on translate or even when text in highlighted in blue in case of handwritten text should show the text to show what the app undwerstood by the handwritten part" + two iPad screenshots + "Antigravity's built-in browser, also remove highlight buttom from this" + "this should also able to select text from photos in pdf" + "build photo text selection first before pushing".
 - **Done (committed locally, not pushed):**
   - `js/lookup.js` + `server/worker.js`:
@@ -18,10 +18,9 @@
 - **Half-done / Not run yet:**
   - Real Gemini `google_search` grounding and real Gemini Vision photo OCR on live iPad/phone NOT tested live yet (requires pushing `vB21` to GitHub Pages + Cloudflare Worker).
 - **Exact next step:**
-  1. On owner approval, `git push` `main` (publishes `vB21` to GitHub Pages and rebuilds Cloudflare Worker `inkleaf-sync`).
-  2. Run `tests/after-publish.cmd` to confirm ALL GOOD live.
-- **What is live:** **vB20** (`4e9c938` / `7f88a13` on GitHub Pages & Cloudflare Worker; vB21 is local only).
-- **What the owner must do:** Say **"push"** (or **"yes"**) to publish **vB21**, then test photo selection, handwriting **Read as**, **Google Search**, and **Copy image** on iPad/phone.
+  1. Owner reloads Inkleaf on iPad/phone (tap Reload toast when vB21 arrives) and tries photo text selection, handwriting **Read as**, **Google Search**, and **Copy image** for real.
+- **What is live:** **vB21** (`8aa2b61` on GitHub Pages & Cloudflare Worker `inkleaf-sync`, `after-publish` ALL GOOD).
+- **What the owner must do:** Reload Inkleaf on iPad/phone and try the new vB21 features with real notes and PDFs.
 
 ---
 
