@@ -193,8 +193,9 @@ await tstep('code', 'deep indexing math', async () => {
   const r = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', ptScript], { cwd: ROOT }).toString().trim());
   ok('PT reset day key rolls at 00:00 Pacific Time (PDT & PST) and handles DST transitions (23h/25h)',
     r.pdt[0] === '2026-07-14' && r.pdt[1] === '2026-07-15' && r.pst[0] === '2026-01-14' && r.pst[1] === '2026-01-15' && r.springH === 23 && r.fallH === 25, r);
-  ok('Deep Index cap switches between 80% normal and 95% in the 5m–3.5h Pre-Reset Boost window (respecting toggle)',
-    r.boost[0] === true && r.boost[1] === true && r.boost[2] === false && r.boost[3] === false && r.caps[0] === 95 && r.caps[1] === 80 && r.caps[2] === 80 && r.caps[3] === 80, r);
+  // Owner's idea (Claude's review of vB23): use what is LEFT before the reset, not 80% at any hour.
+  ok('Deep Index may use 30% of the day\'s limit during the day and up to 95% only in the last 3.5 h before the reset (respecting the switch)',
+    r.boost[0] === true && r.boost[1] === true && r.boost[2] === false && r.boost[3] === false && r.caps[0] === 95 && r.caps[1] === 30 && r.caps[2] === 30 && r.caps[3] === 30, r);
   const g = {};
   for (const f of jsFiles) g[f] = [...read('js/' + f).matchAll(/import\s+(?:[^'"]*from\s+)?'\.\/([\w-]+\.js)'/g)].map(m => m[1]);
   const cyc = [], vis = new Set(), st = new Set();
@@ -1088,6 +1089,52 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('translate() and meaning() return Deep Index cache hits even when offline',
       deepGen.trOff?.cached === true && deepGen.trOff?.text === 'बंदी प्रत्यक्षीकरण' && /Deep Index/.test(deepGen.trOff?.by || '')
       && deepGen.meanOff?.cached === true && /detained person/.test(deepGen.meanOff?.text || '') && /Deep Index/.test(deepGen.meanOff?.by || ''), deepGen);
+    // Claude's review of vB23: the cap reached in the middle of a page must WAIT (not end the run) and then finish the
+    // same page without reading its pictures again; a page whose file is not on this device is left for later, never
+    // saved as "nothing on it".
+    const deepWait = await c.ev(`${E.D}const DI=await import('/js/deepindex.js');
+      const until=async(f,ms)=>{for(let t=0;t<ms/100;t++){if(await f())return true;await new Promise(r=>setTimeout(r,100));}return false;};
+      await DI.stopDeepIndexing();await until(()=>!DI.getDeepStatus().running,5000);
+      const now=Date.now();
+      const png=async t=>{const cv=document.createElement('canvas');cv.width=120;cv.height=40;const g=cv.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,120,40);g.fillStyle='#111';g.fillText(t,8,24);const b=await (await new Promise(r=>cv.toBlob(r,'image/png'))).arrayBuffer();cv.width=cv.height=0;return b;};
+      const d=await D.createDoc({title:'DeepCap'});const pg=(await D.db.byDoc(d.id))[0];const items=[];
+      for(let i=0;i<3;i++){const id='deepcap_im_'+i;await D.db.put('assets',{id,mime:'image/png',name:id+'.png',data:await png('Writ '+i),modified:now});items.push({id:'dci'+i,t:'im',a:id,x:40,y:40+i*60,w:120,h:40,z:i+1,m:now});}
+      pg.modified=now;pg.items=items;await D.db.put('pages',pg);
+      const d2=await D.createDoc({title:'DeepMissing'});const pg2=(await D.db.byDoc(d2.id))[0];
+      pg2.modified=now+1;pg2.bg={a:'deep_not_on_this_device'};await D.db.put('pages',pg2);
+      const keys=['inkleaf.geminiKey','inkleaf.deepUsage','inkleaf.hwUsage','inkleaf.hwLimit','inkleaf.deepPins','inkleaf.deepPrefs'],keep={};
+      for(const k of keys){keep[k]=localStorage.getItem(k);localStorage.removeItem(k);}
+      localStorage.setItem('inkleaf.geminiKey','test-key-deep-cap');localStorage.setItem('inkleaf.hwLimit','10'); // 30% of 10 = 3 calls
+      DI.setDeepPrefs({boost:false,batteryPause:false,wakeLock:false});
+      DI.toggleDocDeepPin(d.id);DI.toggleDocDeepPin(d2.id);
+      let ocr=0,pack=0;const realFetch=window.fetch;
+      window.fetch=async(u,op)=>{u=String(u);
+        if(/generativelanguage\\.googleapis/.test(u)){const body=JSON.parse(op?.body||'{}');
+          if((body.contents?.[0]?.parts||[]).some(p=>p.inline_data)){ocr++;return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify([{t:'Writ petition line '+ocr,b:[100,100,300,850]}])}]}}]}),{status:200});}
+          pack++;return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify({summary:'Writ petitions in the High Court.',topics:['Writs'],terms:[{term:'Writ',meaning:'A written court order.',tr:{hi:'रिट'}}]})}]}}]}),{status:200});}
+        return realFetch(u,op);};
+      try{
+        await DI.startDeepIndexing();
+        await until(()=>DI.getDeepStatus().pauseReason==='cap'||!DI.getDeepStatus().running,10000);
+        const st=DI.getDeepStatus();
+        const mid={running:st.running,reason:st.pauseReason,err:st.err,ocr,pack,skipped:st.skipped,used:st.usedCalls,cap:st.capPct};
+        const missingRec=await D.db.getMeta('deep:'+pg2.id);
+        localStorage.setItem('inkleaf.hwLimit','1000');window.dispatchEvent(new Event('online')); // more allowed: goes on at once
+        const finished=await until(async()=>!!(await D.db.getMeta('deep:'+pg.id)),10000);
+        const after={ocr,pack};
+        await DI.stopDeepIndexing();await until(()=>!DI.getDeepStatus().running,5000);
+        const rec=await D.db.getMeta('deep:'+pg.id);
+        return {mid,missingRec:missingRec||null,finished,after,summary:rec?.summary||''};
+      }finally{
+        window.fetch=realFetch;
+        for(const id of [d.id,d2.id])if(DI.isDocDeepPinned(id))DI.toggleDocDeepPin(id);
+        for(const k of keys){if(keep[k]===null)localStorage.removeItem(k);else localStorage.setItem(k,keep[k]);}
+      }`);
+    ok('Deep Index waits at its daytime cap (30%) in the middle of a page instead of ending, then finishes that page without reading its pictures again',
+      deepWait.mid.running && deepWait.mid.reason === 'cap' && deepWait.mid.cap === 30 && deepWait.mid.ocr === 3 && deepWait.mid.pack === 0
+      && deepWait.finished && deepWait.after.ocr === 3 && deepWait.after.pack >= 1 && /Writ petitions/.test(deepWait.summary), deepWait);
+    ok('a page whose picture/PDF is not on this device is left for later, not saved as empty',
+      deepWait.mid.skipped === 1 && deepWait.missingRec === null, deepWait);
     await c.ev(noPops + `location.hash='#/d/${deepGen.docId}'`);
     await until(() => c.ev(`return [...document.querySelectorAll('.world > *')].some(e=>e.getBoundingClientRect().width>50)`), 5000);
     const offUi = await c.ev(`const R=await import('/js/render.js');${E.D}
@@ -1847,6 +1894,27 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('Deep Index ai_<docId>.json syncs via Google Drive appDataFolder with 0 Cloudflare calls',
       deepDrive.hasFile && deepDrive.ink === 'ai' && deepDrive.docId === deepSync.docId && deepDrive.nonDrive.length === 0
       && deepOnB.summary === 'Drive synced Deep Index summary.' && deepOnB.ocr === 'Drive synced OCR line', { deepDrive, deepOnB });
+    // Claude's review of vB23: the Gemini key's daily limit is shared by all the owner's devices, so only one device
+    // indexes at a time (turn file ai_lock.json in Drive), and a device taking over counts the calls already made today.
+    const DIx = `const DI=await import('/js/deepindex.js');`;
+    for (const f of ['a', 'b']) await on(f, `${DIx}DI._setDeepDev('dev_${f}');DI._setLockWait(50);`);
+    const keepDU = await c.ev(`return localStorage.getItem('inkleaf.deepUsage')`);
+    const turnA = await on('a', `${DIx}return await DI._claimTurn()`);
+    const turnB = await on('b', `${DIx}return await DI._claimTurn()`);
+    const lockNow = () => c.ev(`const f=[...FD.files.values()].find(x=>x.name==='ai_lock.json');return f?JSON.parse(new TextDecoder().decode(f.data)):null`);
+    const lock1 = await lockNow();
+    await on('a', `${DIx}await DI._releaseTurn()`);
+    const turnB2 = await on('b', `${DIx}return await DI._claimTurn()`);
+    const lock2 = await lockNow();
+    await on('b', `${DIx}await DI._releaseTurn()`);
+    await c.ev(`const f=[...FD.files.values()].find(x=>x.name==='ai_lock.json');const DI=await import('/js/deepindex.js');
+      f.data=new TextEncoder().encode(JSON.stringify({dev:'dev_c',on:false,at:Date.now(),day:DI.geminiDayKey(),calls:777}));`);
+    const sharedCalls = await on('b', `${DIx}await DI._claimTurn();const n=DI.getDeepStatus().usedCalls;await DI._releaseTurn();return n`);
+    for (const f of ['a', 'b']) await on(f, `${DIx}DI._setDeepDev('');DI._setLockWait(0);`);
+    await c.ev(keepDU === null ? `localStorage.removeItem('inkleaf.deepUsage')` : `localStorage.setItem('inkleaf.deepUsage',${JSON.stringify(keepDU)})`);
+    ok('only one device indexes at a time (turn file in Drive); the other takes over when it stops, with the calls already used today',
+      turnA === true && turnB === false && lock1?.dev === 'dev_a' && lock1?.on === true && turnB2 === true && lock2?.dev === 'dev_b' && sharedCalls >= 777,
+      { turnA, turnB, lock1, turnB2, lock2, sharedCalls });
     for (const f of ['a', 'b']) await on(f, `${S_}S._setDrivePace(2000,10000,5000);`);
     await c.ev(`localStorage.removeItem('inkleaf.syncSpeed');localStorage.removeItem('inkleaf.meterWarned');`);
     // Review 2026-12-03: a friend's notebook opened through a live link was sent into this person's own account.

@@ -17,7 +17,8 @@ import { countedFetch, countSocket, driveTrack, trackDownload, dataNow, speedNow
 import { hwOn, setHwOn, status as hwStatus, setCloudOcr, setDirectOcrReport, setGuestCheck, getHwUsage, setHwLimit, setHwModel, getHwModelConfig, getActiveHwModel, formatModelName, updateHwUsageFromServer } from './hwsearch.js';
 import {
   getDeepPrefs, setDeepPrefs, toggleDocDeepPin, getDeepStatus, startDeepIndexing, stopDeepIndexing,
-  getDeepQueueOverview, getDeepDocBundleData, applyDeepDocBundleData, setDeepDriveSyncHooks, setDeepGuestCheck, syncDeepDriveAll
+  getDeepQueueOverview, getDeepDocBundleData, applyDeepDocBundleData, setDeepDriveSyncHooks, setDeepGuestCheck, syncDeepDriveAll,
+  DAY_CAP, BOOST_CAP
 } from './deepindex.js';
 export { updateHwUsageFromServer };
 
@@ -1412,7 +1413,32 @@ async function pullAllDeepFromDrive() {
   return anyChanged;
 }
 
-setDeepDriveSyncHooks({ pushDoc: pushDeepDocToDrive, pullAll: pullAllDeepFromDrive });
+// Deep indexing's turn file (one device at a time; see claimTurn in deepindex.js). false = Drive cannot be used here.
+// If two devices ever made the file at the same moment, both use the oldest one.
+async function deepLockFile() {
+  const q = encodeURIComponent(`name = 'ai_lock.json' and trashed = false`);
+  const j = await (await drive(`/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,createdTime)`)).json();
+  const files = (j.files || []).slice().sort((a, b) => String(a.createdTime || '').localeCompare(String(b.createdTime || '')) || String(a.id).localeCompare(String(b.id)));
+  return files[0] || null;
+}
+async function readDeepLock() {
+  if (!navigator.onLine || !session || off) return false;
+  if (!(await driveToken().catch(() => null))) return false;
+  const f = await deepLockFile();
+  if (!f) return null;
+  return await (await drive(`/drive/v3/files/${f.id}?alt=media`)).json();
+}
+async function writeDeepLock(lock) {
+  if (!navigator.onLine || !session || off) return false;
+  if (!(await driveToken().catch(() => null))) return false;
+  const f = await deepLockFile();
+  const props = { ink: 'ailock' };
+  const meta = f ? { appProperties: props } : { name: 'ai_lock.json', parents: ['appDataFolder'], mimeType: 'application/json', appProperties: props };
+  await driveRecWrite(f && f.id, meta, new TextEncoder().encode(JSON.stringify(lock)));
+  return true;
+}
+
+setDeepDriveSyncHooks({ pushDoc: pushDeepDocToDrive, pullAll: pullAllDeepFromDrive, readLock: readDeepLock, writeLock: writeDeepLock });
 
 // ---------------------------------------------------------------- blobs on the service
 const canZip = typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
@@ -3701,9 +3727,11 @@ export async function openDeepIndexStudio() {
         ? `Indexing "${st.currentDocTitle}" · Page ${st.currentPageNum} (${st.done} done, ${st.left} left)`
         : st.state === 'paused' || st.state === 'error'
           ? (st.err || 'Paused')
-          : overview.totalPending > 0
-            ? `Ready · ${overview.totalPending} page${overview.totalPending === 1 ? '' : 's'} queued`
-            : 'All eligible pages indexed';
+          : st.skipped
+            ? `Last run: ${st.done} done; ${st.skipped} page${st.skipped === 1 ? '' : 's'} left for later (the PDF or picture is not on this device yet)`
+            : overview.totalPending > 0
+              ? `Ready · ${overview.totalPending} page${overview.totalPending === 1 ? '' : 's'} queued`
+              : 'All eligible pages indexed';
 
     heroBox.replaceChildren(
       h('div', null,
@@ -3763,7 +3791,7 @@ export async function openDeepIndexStudio() {
         h('span', { class: 'di-pill' + (st.wakeLockActive ? ' on' : '') }, `Wake Lock: ${st.wakeLockActive ? 'Active' : prefs.wakeLock ? 'Armed' : 'Off'}`)
       ),
       h('div', { class: 'di-sub' },
-        `Uses your direct Gemini key only (0 Cloudflare calls) and stops at ${st.capPct}% of your daily limit so live lookups stay fast. Resets at 00:00 Pacific Time.`)
+        `Uses your own Gemini key. During the day it uses at most ${DAY_CAP}% of the daily limit, so Translate, Meaning and Ask AI keep working; in the last 3½ hours before Google's reset (${new Date(Date.now() + st.msUntilReset).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} your time) it uses what is left, up to ${BOOST_CAP}%. Only one of your devices indexes at a time.`)
     );
 
     const switchRow = (labelText, checked, onChange) => h('label', null,
@@ -3774,7 +3802,7 @@ export async function openDeepIndexStudio() {
       h('b', { style: 'font-size: 13px;' }, 'Power & Quota Controls'),
       h('div', { class: 'di-switches' },
         switchRow('Keep screen awake while indexing (Wake Lock)', prefs.wakeLock, v => { setDeepPrefs({ wakeLock: v }); drawStatus(); }),
-        switchRow('Pre-Reset Boost (95% cap 5m–3.5h before 00:00 PT)', prefs.boost, v => { setDeepPrefs({ boost: v }); drawStatus(); }),
+        switchRow(`Use what is left in the last 3½ hours before the reset (up to ${BOOST_CAP}%)`, prefs.boost, v => { setDeepPrefs({ boost: v }); drawStatus(); }),
         switchRow('Pause on low battery (<20% unplugged)', prefs.batteryPause, v => { setDeepPrefs({ batteryPause: v }); drawStatus(); })
       ),
       h('div', { class: 'di-sub' }, 'Generated Study Packs (summaries, topics, term meanings & translations) work offline and sync via compressed Drive bundles.')

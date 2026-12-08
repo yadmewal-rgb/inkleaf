@@ -5,7 +5,7 @@ import { db } from './db.js';
 import { bus, editedAt } from './util.js';
 import { countedFetch } from './meters.js';
 import {
-  MODEL_CASCADE, getActiveHwModel, stepDownModel, getHwUsage, recordHwCall, pageIndex
+  MODEL_CASCADE, getActiveHwModel, stepDownModel, resetSessionActiveModel, getHwUsage, recordHwCall, pageIndex
 } from './hwsearch.js';
 import { renderPdfPage } from './pdfrender.js';
 import * as R from './render.js';
@@ -91,9 +91,13 @@ export function isPreResetBoostWindow(now = Date.now()) {
   return ms >= 5 * 60e3 && ms <= 3.5 * 3600e3;
 }
 
+// Owner's idea: index with what is LEFT of the day, just before Google resets it. During the day indexing may use at
+// most DAY_CAP % of the daily limit (the rest stays for live lookups); in the last 3.5 h before the reset it may use
+// what is left, up to BOOST_CAP %.
+export const DAY_CAP = 30, BOOST_CAP = 95;
 export function getDeepCapPct(now = Date.now()) {
   const prefs = getDeepPrefs();
-  return prefs.boost && isPreResetBoostWindow(now) ? 95 : 80;
+  return prefs.boost && isPreResetBoostWindow(now) ? BOOST_CAP : DAY_CAP;
 }
 
 // ---------- Preferences & document pins
@@ -151,12 +155,66 @@ export function toggleDocDeepPin(docId) {
 let guestCheckFn = null;
 export function setDeepGuestCheck(fn) { guestCheckFn = typeof fn === 'function' ? fn : null; }
 
-let driveHooks = { pushDoc: null, pullAll: null };
+let driveHooks = { pushDoc: null, pullAll: null, readLock: null, writeLock: null };
 export function setDeepDriveSyncHooks(hooks) {
-  driveHooks = {
-    pushDoc: hooks && typeof hooks.pushDoc === 'function' ? hooks.pushDoc : null,
-    pullAll: hooks && typeof hooks.pullAll === 'function' ? hooks.pullAll : null
-  };
+  const fn = k => hooks && typeof hooks[k] === 'function' ? hooks[k] : null;
+  driveHooks = { pushDoc: fn('pushDoc'), pullAll: fn('pullAll'), readLock: fn('readLock'), writeLock: fn('writeLock') };
+}
+
+// ---------- One device at a time (the Gemini key's daily limit is shared by all the owner's devices)
+// A small "turn" file in Drive (ai_lock.json): { dev, on, at, day, calls }. The device indexing writes it about once a
+// minute; another device waits while it is fresh, and takes over the day's call count when it starts, so the cap counts
+// the calls of every device. readLock answers false when Drive cannot be used (then this device works alone).
+const DEV_KEY = 'inkleaf.deepDev';
+const LOCK_FRESH = 3 * 60e3, LOCK_BEAT = 60e3;
+let devOverride = ''; // test switch: two pretend devices share one localStorage
+export function _setDeepDev(id) { devOverride = id; }
+export const _claimTurn = () => claimTurn();
+export const _releaseTurn = () => writeTurn(false);
+export function deepDeviceId() {
+  if (devOverride) return devOverride;
+  let id = '';
+  try { id = localStorage.getItem(DEV_KEY) || ''; } catch {}
+  if (!id) {
+    id = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    try { localStorage.setItem(DEV_KEY, id); } catch {}
+  }
+  return id;
+}
+let lockAt = 0; // when this device last wrote the turn file (0 = it does not hold the turn)
+let lockWait = 0; // test switch: wait before reading the turn file back
+export function _setLockWait(ms) { lockWait = ms; }
+function takeSharedCalls(lock) {
+  if (!lock || lock.day !== geminiDayKey()) return;
+  const u = readDeepUsage();
+  const n = Number(lock.calls) || 0;
+  if (n > u.calls) { u.calls = n; saveDeepUsage(u); }
+}
+async function writeTurn(on) {
+  if (!driveHooks.writeLock) return false;
+  const u = readDeepUsage();
+  const ok = await driveHooks.writeLock({ dev: deepDeviceId(), on, at: Date.now(), day: u.day, calls: u.calls }).catch(() => false);
+  lockAt = on && ok ? Date.now() : 0;
+  return ok;
+}
+// true = this device may index now; false = another device is indexing.
+async function claimTurn() {
+  if (!driveHooks.readLock || !driveHooks.writeLock) return true;
+  if (lockAt && Date.now() - lockAt < LOCK_BEAT) return true; // written less than a minute ago
+  const me = deepDeviceId();
+  const busyElsewhere = l => l && l.on && l.dev !== me && Date.now() - (Number(l.at) || 0) < LOCK_FRESH;
+  let cur = await driveHooks.readLock().catch(() => false);
+  if (cur === false) return true; // no Drive here: work alone
+  takeSharedCalls(cur);
+  if (busyElsewhere(cur)) { lockAt = 0; return false; }
+  const fresh = !lockAt; // just starting: read back, in case another device started at the same moment
+  if (!(await writeTurn(true))) return true;
+  if (fresh) {
+    await new Promise(r => setTimeout(r, lockWait || 1500));
+    cur = await driveHooks.readLock().catch(() => false);
+    if (cur && cur.dev !== me && busyElsewhere(cur)) { lockAt = 0; return false; }
+  }
+  return true;
 }
 
 // Track open docs from editor events + tabs localStorage
@@ -207,6 +265,10 @@ function readDeepUsage(now = Date.now()) {
     try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch {}
   }
   return { day, calls: Number(u.calls) || 0, pages: Number(u.pages) || 0, lastHwCalls: u.lastHwCalls, lastHwDate: u.lastHwDate };
+}
+
+function saveDeepUsage(u) {
+  try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch {}
 }
 
 function recordDeepCall() {
@@ -520,19 +582,19 @@ function parseJsonBlock(raw) {
   return JSON.parse(clean);
 }
 
+// null = the answer was not a JSON list (not saved, so the page is tried again); [] = no text on it.
 function parseOcrLines(raw) {
-  try {
-    const arr = parseJsonBlock(raw);
-    if (!Array.isArray(arr)) return [];
-    return arr.map(it => {
-      const t = String((it && it.t) || '').trim();
-      const b = Array.isArray(it && it.b) && it.b.length === 4 ? it.b.map(Number) : null;
-      if (!t || !b || b.some(v => !Number.isFinite(v))) return null;
-      const y0 = Math.max(0, Math.min(1000, b[0])), x0 = Math.max(0, Math.min(1000, b[1]));
-      const y1 = Math.max(0, Math.min(1000, b[2])), x1 = Math.max(0, Math.min(1000, b[3]));
-      return x1 > x0 && y1 > y0 ? { t, b: [y0, x0, y1, x1] } : null;
-    }).filter(Boolean);
-  } catch { return []; }
+  let arr;
+  try { arr = parseJsonBlock(raw); } catch { return null; }
+  if (!Array.isArray(arr)) return null;
+  return arr.map(it => {
+    const t = String((it && it.t) || '').trim();
+    const b = Array.isArray(it && it.b) && it.b.length === 4 ? it.b.map(Number) : null;
+    if (!t || !b || b.some(v => !Number.isFinite(v))) return null;
+    const y0 = Math.max(0, Math.min(1000, b[0])), x0 = Math.max(0, Math.min(1000, b[1]));
+    const y1 = Math.max(0, Math.min(1000, b[2])), x1 = Math.max(0, Math.min(1000, b[3]));
+    return x1 > x0 && y1 > y0 ? { t, b: [y0, x0, y1, x1] } : null;
+  }).filter(Boolean);
 }
 
 async function callGeminiDirect(payload) {
@@ -665,6 +727,7 @@ async function ensureOcrLines(pg, target) {
     generationConfig: { temperature: 0, responseMimeType: 'application/json' }
   });
   const lines = parseOcrLines(raw);
+  if (!lines) throw Object.assign(new Error('Gemini gave an answer that could not be read; this page is tried again next time.'), { code: 'bad-answer' });
   await db.setMeta(target.key, lines).catch(() => {});
   return lines;
 }
@@ -706,16 +769,20 @@ async function gatherPageText(pg) {
     } catch { /* PDF asset might not be local or page might be image-only */ }
   }
 
+  // missing = a PDF or picture of this page is not on this device yet (not downloaded): the page is then left for a
+  // later run instead of being saved as "nothing on it" for good.
+  let missing = false;
   for (const tg of pageOcrTargets(pg)) {
     if (tg.kind === 'pdf' && pdfHasText) continue;
     const lines = await ensureOcrLines(pg, tg);
-    if (Array.isArray(lines) && lines.length) {
+    if (!lines) { missing = true; continue; }
+    if (lines.length) {
       const joined = lines.map(l => l.t).join('\n').trim();
       if (joined) parts.push(joined);
     }
   }
 
-  return parts.join('\n\n').trim();
+  return { text: parts.join('\n\n').trim(), missing };
 }
 
 async function generateStudyPack(pg, docTitle, pageNum, text, targetLang) {
@@ -826,6 +893,19 @@ let state = 'idle'; // 'idle' | 'working' | 'paused' | 'error'
 let pauseReason = '';
 let statusErr = '';
 let sessionDone = 0;
+let sessionSkipped = 0; // pages left for later: their PDF or picture is not on this device yet
+const RATE_WAIT = 10 * 60e3; // every Gemini model said "limit reached": ask again after this long
+let rateUntil = 0;
+
+const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+// Why indexing waits at its cap, and until when (in the device's own time: 1:30 PM in India in winter).
+function capWaitText(q, now = Date.now()) {
+  const resetAt = now + msUntilGeminiReset(now);
+  const boostAt = resetAt - 3.5 * 3600e3;
+  const used = `${q.usedCalls} of ${q.limit} Gemini calls used today (indexing may use ${q.capPct}% now).`;
+  if (getDeepPrefs().boost && q.capPct < BOOST_CAP && boostAt > now) return `Waiting: ${used} Goes on at ${clock(boostAt)}, in the last hours before the reset at ${clock(resetAt)}.`;
+  return `Waiting: ${used} Goes on after the reset at ${clock(resetAt)}.`;
+}
 let queueLeft = 0;
 let queueTotal = 0;
 let currentDocId = '';
@@ -862,6 +942,7 @@ export function getDeepStatus() {
     state,
     running,
     done: sessionDone,
+    skipped: sessionSkipped,
     left: queueLeft,
     total: queueTotal,
     currentDocId,
@@ -920,6 +1001,7 @@ export async function startDeepIndexing() {
   statusErr = '';
   pauseReason = '';
   sessionDone = 0;
+  sessionSkipped = 0;
   await acquireWakeLock();
   emitStatus();
 
@@ -940,7 +1022,8 @@ export async function startDeepIndexing() {
       for (let idx = 0; idx < initialQueue.length; idx++) {
         if (stopped) break;
 
-        // Pause guards before touching a page
+        // Pause guards before touching a page. Each one WAITS (the run never ends by itself on a limit): the owner's
+        // plan is to start it and let it use what is left of the day before Google's reset.
         while (!stopped) {
           if (typeof navigator !== 'undefined' && !navigator.onLine) {
             state = 'paused'; pauseReason = 'offline'; statusErr = 'Offline. Waiting to resume…';
@@ -954,10 +1037,25 @@ export async function startDeepIndexing() {
             await interruptibleWait(20000);
             continue;
           }
+          if (!(await claimTurn())) {
+            state = 'paused'; pauseReason = 'other-device';
+            statusErr = 'Your other device is indexing now (the daily limit is shared). This one waits and takes over when it stops.';
+            emitStatus();
+            await interruptibleWait(60000);
+            continue;
+          }
+          if (Date.now() < rateUntil) {
+            state = 'paused'; pauseReason = 'rate-limit';
+            statusErr = `Google says the Gemini limit is used up for now. Trying again at ${clock(rateUntil)}.`;
+            emitStatus();
+            await interruptibleWait(Math.min(30000, rateUntil - Date.now()));
+            continue;
+          }
+          if (rateUntil) { rateUntil = 0; resetSessionActiveModel(); } // try the best model again
           const q = quotaInfo();
           if (!q.canCall) {
             state = 'paused'; pauseReason = 'cap';
-            statusErr = `Daily cap (${q.capPct}%) reached. Resumes after PT reset or boost window.`;
+            statusErr = capWaitText(q);
             emitStatus();
             await interruptibleWait(30000);
             continue;
@@ -982,10 +1080,12 @@ export async function startDeepIndexing() {
         if (isDeepUpToDate(existing, pg)) continue;
 
         try {
-          const text = await gatherPageText(pg);
+          const { text, missing } = await gatherPageText(pg);
           if (stopped) break;
 
-          if (!text || text.length < 20) {
+          if (missing) {
+            sessionSkipped++; // its PDF/picture is not on this device yet: tried again on a later run
+          } else if (!text || text.length < 20) {
             const emptyRec = {
               v: DEEP_VER,
               pm: pg.modified || 0,
@@ -1006,7 +1106,7 @@ export async function startDeepIndexing() {
             scheduleDrivePush(pg.docId);
             bus.emit('deep-page', { id: pg.id, docId: pg.docId });
           }
-          sessionDone++;
+          if (!missing) sessionDone++;
         } catch (err) {
           if (stopped || (err && err.code === 'stopped')) break;
           if (err && (err.code === 'no-gemini-key' || err.code === 'bad-gemini-key')) {
@@ -1015,11 +1115,12 @@ export async function startDeepIndexing() {
             statusErr = err.message;
             break;
           }
+          // The limit was reached in the middle of this page: wait (the guards above) and do the same page again.
+          // Pictures it already read are kept, so nothing is asked twice.
           if (err && (err.code === 'cap' || err.code === 'rate-limit')) {
-            state = 'paused';
-            pauseReason = err.code;
-            statusErr = err.message;
-            break;
+            if (err.code === 'rate-limit') rateUntil = Date.now() + RATE_WAIT;
+            idx--;
+            continue;
           }
           statusErr = (err && err.message) || 'Page indexing error';
         }
@@ -1037,6 +1138,7 @@ export async function startDeepIndexing() {
         state = 'idle';
         if (stopped) { pauseReason = ''; statusErr = ''; }
       }
+      if (lockAt) await writeTurn(false); // let another device take over at once
       await releaseWakeLock();
       flushDrivePushes();
       emitStatus();
