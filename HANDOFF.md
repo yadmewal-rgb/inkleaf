@@ -1,8 +1,8 @@
 # Handoff
 
-**Written:** 2026-12-08 16:04 IST, by agy (Antigravity). **State:** **vB22 ready locally (NOT committed/pushed yet due to `.git/index.lock` sandbox permission)**; **vB21 LIVE** (`8aa2b61` on GitHub Pages & Cloudflare Worker).
-- **What the owner asked:** "1. Quick fixes for small hidden bugs all , 2.1,2.4, 3. Speed & code health (behind the scenes), does flashcards are usefull? i never used them ." + "improve apps UI, show me options" -> "yes" (build all 5 UI improvements together).
-- **Done (saved in working tree, not committed/pushed):**
+**Written:** 2026-12-08 16:33 IST, by agy (Antigravity). **State:** **vB22 LIVE** (pushed `72f7d4a` on the owner's "push"; `after-publish` ALL GOOD incl. GitHub Pages + Cloudflare Worker build; FULL CHECK 309/309).
+- **What the owner asked:** "1. Quick fixes for small hidden bugs all , 2.1,2.4, 3. Speed & code health (behind the scenes), does flashcards are usefull? i never used them ." + "improve apps UI, show me options" -> "yes" -> "do not make it wider like this , no need to add full screen option here when it is available in topbar" -> "push".
+- **Done (live at `72f7d4a`):**
   - **Guest notebook isolation (Fix 1.1):**
     - `js/sync.js`: skipped `isGuestDoc` notebooks, their pages, and guest-only assets in `annotatedPass`, `fullPass`, `exportBackup`, `autoBackup`, and `driveDaily`.
     - `js/hwsearch.js` + `js/sync.js`: added `setGuestCheck` so `indexAll` skips guest notebooks.
@@ -41,13 +41,11 @@
     - **Verified FULL CHECK: 309/309 passed, 0 failed (`Everything is fine: ready to publish`)** in Antigravity's built-in browser (`node tests/check.mjs --wait`).
     - Verified local UI in Antigravity browser (`http://localhost:8089/` at `1200x800`): 0 console errors; verified **Library** (folder tab + book spine), **Appearance** (Light + Ocean), and **More** menu (4 quick tiles + section headers).
 - **Half-done / Not tested live yet:**
-  - `.git/index.lock` failed with `Permission denied` in the sandbox, so changes are saved in the working folder and need committing + pushing (`main`) once the owner says to publish.
-  - Real live Gemini answers in **Ask AI**, multi-device **live cursors**, and iPad/phone touch + Apple Pencil use can only be verified after pushing `vB22` live.
+  - Real live Gemini answers in **Ask AI**, multi-device **live cursors**, and iPad/phone touch + Apple Pencil feel on **vB22** are ready for real-device testing.
 - **Exact next step:**
-  1. Push `main` once the owner says "push", then run `tests/after-publish.cmd`.
-  2. Owner reloads Inkleaf on iPad/phone and tests **Ask AI**, **Live cursors**, and **Pomodoro** with a real account and shared notebook.
-- **What is live:** **vB21** (`8aa2b61` on GitHub Pages & Cloudflare Worker `inkleaf-sync`).
-- **What the owner must do:** Say "push" when ready to release `vB22` live.
+  1. Owner reloads Inkleaf on iPad/phone (tap Reload toast when **vB22** arrives) and tries **Ask AI**, **Live cursors**, **Appearance** (Light/Dark + Accent), and the compact **More** menu.
+- **What is live:** **vB22** (`72f7d4a` on GitHub Pages & Cloudflare Worker `inkleaf-sync`, `after-publish` ALL GOOD).
+- **What the owner must do:** Reload Inkleaf on iPad/phone and try the new **vB22** features and UI.
 
 ---
 
