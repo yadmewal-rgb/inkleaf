@@ -1,6 +1,57 @@
 # Handoff
 
-**Written:** 2026-12-08 10:40 IST, by agy (Antigravity). **State:** **vB21 LIVE** (pushed `8aa2b61` on the owner's "push", after-publish ALL GOOD incl. Cloudflare build; FULL CHECK 303/303).
+**Written:** 2026-12-08 16:04 IST, by agy (Antigravity). **State:** **vB22 ready locally (NOT committed/pushed yet due to `.git/index.lock` sandbox permission)**; **vB21 LIVE** (`8aa2b61` on GitHub Pages & Cloudflare Worker).
+- **What the owner asked:** "1. Quick fixes for small hidden bugs all , 2.1,2.4, 3. Speed & code health (behind the scenes), does flashcards are usefull? i never used them ." + "improve apps UI, show me options" -> "yes" (build all 5 UI improvements together).
+- **Done (saved in working tree, not committed/pushed):**
+  - **Guest notebook isolation (Fix 1.1):**
+    - `js/sync.js`: skipped `isGuestDoc` notebooks, their pages, and guest-only assets in `annotatedPass`, `fullPass`, `exportBackup`, `autoBackup`, and `driveDaily`.
+    - `js/hwsearch.js` + `js/sync.js`: added `setGuestCheck` so `indexAll` skips guest notebooks.
+    - `js/library.js`: excluded `isGuestDoc` from the PDF import "append to existing notebook" list.
+  - **AI usage meter accuracy (Fix 1.2):**
+    - `server/worker.js`: added `recordOcr()` and moved Gemini counting inside `/ocr`, `/ai/outline`, `/ai/explain`, and `/usage-ocr` so failed/501 calls never count while `/ai/explain` and `/usage-ocr` always count accurately.
+    - `js/hwsearch.js` + `js/lookup.js`: exported `reportDirectAi()` and called it on successful direct-key Gemini requests (`askAiRaw`, `ocrPhotoLines`).
+  - **Large-PDF export fixes (Fix 1.3):**
+    - `js/pdfappend.js`: factored `pageTransform` / `isPlainPage`, renamed colliding resource keys (`ov`/`iv`) cleanly and rewrote ink content streams (`rewriteInk`) so original `/ExtGState`, `/XObject`, `/Font` resources are never overwritten.
+    - `js/export.js`: rendered `annotOverlay` onto `!plain` (rotated/resized) pages in `appendBuild`.
+  - **Drive `r_` file cleanup (Fix 1.4):**
+    - `js/sync.js`: added `cleanDriveRecords()` inside `driveLook()` (at most once/day, max 20 deletes/pass, only when `!viaDrive() && !bridge`) to delete stale `r_` files over 30 days old whose records are already deleted or synced on Cloudflare.
+  - **Privacy & theme CSS (Fix 1.5):**
+    - `privacy.html`: updated to explain `drive.file` and the visible **Inkleaf** folder.
+    - `js/library.js`: replaced undefined `--surface-1` / `--text` vars with `var(--surface)` / `var(--ink)`.
+  - **Ask AI on selected text & whole pages (Feature 2.1):**
+    - `js/icons.js`: added `sparkle` icon.
+    - `server/worker.js` + `js/lookup.js`: extended `/ai/explain` and added `askQuestion(text, question, opts)` supporting `kind: 'ask'`, custom questions, up to 12k chars, and page-snapshot image fallback.
+    - `js/editor.js` + `css/app.css`: added **Ask AI** button in `.tsel-bar` (quick chips: Explain simply, Summarize, Key points, Quiz me + custom question input) and **Ask AI about this page** (`askPageAiDialog`) in both the page hold menu and **More** menu.
+  - **Live cursors in shared notebooks (Feature 2.4):**
+    - `server/worker.js`: stored owner `email` on WS attachment and relayed lightweight `{ live: true, type: 'cursor', ... }` messages with sender name (`who`) to the share room.
+    - `js/sync.js`: added throttled `sendLiveCursor()`.
+    - `js/editor.js` + `css/app.css`: added `cursorLayer` + `liveCursors` overlay showing colored dots + names when collaborators write or hover, auto-fading after 3.5 s.
+  - **Speed & code health refactor (Item 3):**
+    - Extracted Retro Flip Pomodoro & Clock into `js/pomodoro.js` (also persisted presets/tags in `inkleaf.tm`, initialized `TM.focusDur`, eliminated 4x/s `playBtn.innerHTML` rewrites, fixed `Math.ceil` countdown display, and cleared all timers on destroy).
+    - Extracted Flashcards into `js/flashcards.js` (with `canEdit` guard).
+    - `sw.js` & `js/sync.js`: added `js/pomodoro.js` & `js/flashcards.js` to `SHELL` and bumped version to `vB22` (`CACHE = 'inkleaf-vB22'`, `APP_VER = 'vB22'`).
+  - **UI overhaul (all 5 options):**
+    - **Theme & accent colour system (`js/util.js`, `js/app.js`, `js/sync.js`, `css/app.css`):** Added `ACCENTS` (`forest`, `ocean`, `indigo`, `coral`, `plum`), `getAppearance()`, and `applyAppearance()` (`inkleaf.theme` `'auto'|'light'|'dark'` + `inkleaf.accent`) applied on boot and editable in Settings > **Appearance**.
+    - **Library cover & folder polish (`css/app.css`):** Added subtle book-spine crease & hover lift on `.cover`, folder-ear tab (`::before`) & border tint on `.cover.folder`, and accent focus glow on `.search`.
+    - **Slimmer Editor toolbar & frosted-glass full-screen dock (`css/app.css`):** Slimmed `.bar.top`, refined `.tab` / `.tab.on`, added crisp active border on `.tool.on`, and gave `.ed.full > .bar.tools` frosted-glass blur (`--surface-glass`).
+    - **Grouped "More" menu (`js/ui.js`, `js/editor.js`, `css/app.css`):** Extended `popMenu()` to support `{ row }` quick-action tiles (3 compact tiles across the top: *Add page*, *Export PDF*, *Ask AI* — kept `max-width: 300px`, with *Full screen* / *Leave full screen* shown only when `narrow` or in full screen) and `{ heading }` section headers (*Share & print*, *Study & history*, *Page & view*, *Writing & pencil*).
+    - **Softer popups & transitions (`css/app.css`):** Added `popIn` animation, frosted glass on `.pop`, and subtle backdrop blur on `.modal::backdrop`.
+  - **Tests & verification:**
+    - Added checks in `tests/check.mjs` for guest cursor WebSocket relay, failed AI calls not incrementing `ocrCallsToday`, `Ask AI` on selected text + whole page + AI usage counter, `pdfappend` resource-key collision safety, grouped More menu (`menu-quick` + `menu-hd`), and Settings > **Appearance** theme/accent switching (also updated the `folderColors` test wait to poll for `.side-btn[data-sync-folder]`).
+    - **Verified FULL CHECK: 309/309 passed, 0 failed (`Everything is fine: ready to publish`)** in Antigravity's built-in browser (`node tests/check.mjs --wait`).
+    - Verified local UI in Antigravity browser (`http://localhost:8089/` at `1200x800`): 0 console errors; verified **Library** (folder tab + book spine), **Appearance** (Light + Ocean), and **More** menu (4 quick tiles + section headers).
+- **Half-done / Not tested live yet:**
+  - `.git/index.lock` failed with `Permission denied` in the sandbox, so changes are saved in the working folder and need committing + pushing (`main`) once the owner says to publish.
+  - Real live Gemini answers in **Ask AI**, multi-device **live cursors**, and iPad/phone touch + Apple Pencil use can only be verified after pushing `vB22` live.
+- **Exact next step:**
+  1. Push `main` once the owner says "push", then run `tests/after-publish.cmd`.
+  2. Owner reloads Inkleaf on iPad/phone and tests **Ask AI**, **Live cursors**, and **Pomodoro** with a real account and shared notebook.
+- **What is live:** **vB21** (`8aa2b61` on GitHub Pages & Cloudflare Worker `inkleaf-sync`).
+- **What the owner must do:** Say "push" when ready to release `vB22` live.
+
+---
+
+**Earlier, 2026-12-08 10:40 IST, by agy (Antigravity).** **State:** **vB21 LIVE** (pushed `8aa2b61` on the owner's "push", after-publish ALL GOOD incl. Cloudflare build; FULL CHECK 303/303).
 - **What the owner asked:** "in inkleaf , option to copy image shown in tap and hold- search-wikipidia, in can google search be shown here? , when click on translate or even when text in highlighted in blue in case of handwritten text should show the text to show what the app undwerstood by the handwritten part" + two iPad screenshots + "Antigravity's built-in browser, also remove highlight buttom from this" + "this should also able to select text from photos in pdf" + "build photo text selection first before pushing".
 - **Done (committed locally, not pushed):**
   - `js/lookup.js` + `server/worker.js`:

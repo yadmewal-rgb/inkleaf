@@ -118,18 +118,25 @@ export function popover(anchor, content, { align = 'left', onClose } = {}) {
   return close;
 }
 
-// items: [{label, icon, danger, onClick} | '-']
+// items: [{label, icon, danger, onClick} | {heading} | {row: [...]} | '-']
 export function popMenu(anchor, items, opts) {
   let close = () => {};
-  const list = h('div', { class: 'menu' }, (items || []).filter(Boolean).map(it => it === '-'
-    ? h('div', { class: 'sep' })
-    : h('button', {
-        class: 'mi' + (it.danger ? ' danger' : ''),
-        type: 'button',
-        onclick: () => {
-          try { it.onClick(); } finally { close(); }
-        }
-      }, it.icon ? h('span', { class: 'mi-ic', html: it.icon }) : null, it.label)));
+  const mkBtn = (it, cls = 'mi') => h('button', {
+    class: cls + (it.danger ? ' danger' : ''),
+    type: 'button',
+    onclick: () => {
+      try { it.onClick(); } finally { close(); }
+    }
+  }, it.icon ? h('span', { class: 'mi-ic', html: it.icon }) : null, h('span', { class: 'mi-lbl' }, it.label));
+  const list = h('div', { class: 'menu' }, (items || []).filter(Boolean).map(it => {
+    if (it === '-') return h('div', { class: 'sep' });
+    if (it.heading) return h('div', { class: 'menu-hd' }, it.heading);
+    if (Array.isArray(it.row)) {
+      const rowItems = it.row.filter(Boolean);
+      return rowItems.length ? h('div', { class: 'menu-quick' }, rowItems.map(r => mkBtn(r, 'mi menu-q'))) : null;
+    }
+    return mkBtn(it, 'mi');
+  }).filter(Boolean));
   close = popover(anchor, list, opts);
   return close;
 }

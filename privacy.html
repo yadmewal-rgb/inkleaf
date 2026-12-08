@@ -19,17 +19,17 @@
 <body>
 <main>
   <h1>Inkleaf privacy</h1>
-  <p class="muted">Inkleaf is a personal notes and PDF annotation app, used by its developer and a few invited friends. Last updated 16 November 2026.</p>
+  <p class="muted">Inkleaf is a personal notes and PDF annotation app, used by its developer and a few invited friends. Last updated 8 December 2026.</p>
 
   <h2>What Inkleaf keeps, and where</h2>
   <ul>
     <li><b>On your device:</b> all your notebooks, writing, PDFs and pictures, in the browser's own storage.</li>
     <li><b>Inkleaf's sync service</b> (run on Cloudflare): your notebooks and writing, so they appear on your other devices. Each person's data is kept separately and only their own signed-in devices can reach it.</li>
-    <li><b>Your own Google Drive:</b> your PDFs and pictures, and a daily copy of your notebooks, in Inkleaf's private app folder. This folder is hidden in Drive and only Inkleaf can read it.</li>
+    <li><b>Your own Google Drive:</b> your PDFs, pictures, and a daily copy of your notebooks in Inkleaf's private app folder (hidden in Drive), plus annotated PDF copies in a visible <b>Inkleaf</b> folder that only Inkleaf creates and manages.</li>
   </ul>
 
   <h2>What Inkleaf asks Google for</h2>
-  <p>When you sign in with Google, Inkleaf asks for your email address (to know who you are and whether your account is allowed to use the service) and for access to its own app folder in your Google Drive (<code>drive.appdata</code>). It cannot see any other files in your Drive.</p>
+  <p>When you sign in with Google, Inkleaf asks for your email address (to know who you are and whether your account is allowed to use the service), access to its own hidden app folder in your Google Drive (<code>drive.appdata</code>), and permission to manage the files and folders Inkleaf itself creates in your Drive (<code>drive.file</code>). It cannot see or read your other Drive files.</p>
 
   <h2>What Inkleaf does not do</h2>
   <ul>

@@ -193,7 +193,7 @@ export async function promptImportPdf(file, currentFolderId = null) {
 
   const [allFolders, allDocs] = await Promise.all([db.all('folders'), db.all('docs')]);
   const liveFolders = allFolders.filter(f => !f.deleted && !f.trashed);
-  const existingDocs = allDocs.filter(d => !d.deleted && !d.trashed && !d.sys);
+  const existingDocs = allDocs.filter(d => !d.deleted && !d.trashed && !d.sys && !isGuestDoc(d));
 
   const baseName = file.name.replace(/\.pdf$/i, '') || 'Imported PDF';
   let mode = 'new';
@@ -205,11 +205,11 @@ export async function promptImportPdf(file, currentFolderId = null) {
       type: 'text',
       value: baseName,
       placeholder: 'Notebook title',
-      style: 'width: 100%; box-sizing: border-box; margin-top: 6px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface-1); color: var(--text); font-size: 14px;'
+      style: 'width: 100%; box-sizing: border-box; margin-top: 6px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 14px;'
     });
 
     const folderSelect = h('select', {
-      style: 'flex: 1; min-width: 0; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface-1); color: var(--text); font-size: 14px;',
+      style: 'flex: 1; min-width: 0; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 14px;',
       onchange: async e => {
         if (e.target.value === '__new__') {
           folderSelect.value = selectedFolder;
@@ -251,7 +251,7 @@ export async function promptImportPdf(file, currentFolderId = null) {
     ]);
 
     const docSelect = h('select', {
-      style: 'width: 100%; box-sizing: border-box; margin-top: 6px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface-1); color: var(--text); font-size: 14px;',
+      style: 'width: 100%; box-sizing: border-box; margin-top: 6px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 14px;',
       onchange: e => { selectedDoc = e.target.value; }
     }, existingDocs.map(d => h('option', { value: d.id }, '📓 ' + d.title)));
 

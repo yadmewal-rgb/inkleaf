@@ -64,13 +64,14 @@ async function bigSource(pages) {
   return best;
 }
 async function appendBuild(L, doc, pages, progress, a) {
-  const { readPdf, startNumbers, writeUpdate } = await import('./pdfappend.js');
+  const { readPdf, startNumbers, writeUpdate, isPlainPage } = await import('./pdfappend.js');
   const data = a.data instanceof Blob ? await a.data.arrayBuffer() : a.data;
   const src = readPdf(L, new Uint8Array(data));
   const out = await L.PDFDocument.create();
   const first = startNumbers(out, src);
   const onBase = pg => !!pg.pdf && pg.pdf.a === a.id && pg.pdf.i < src.pages.length;
-  const pageOut = await fillPdf(L, out, pages, progress, null, onBase);
+  const needAnnotOverlay = pg => !isPlainPage(src, pg.pdf.i, R.pdfBox(pg));
+  const pageOut = await fillPdf(L, out, pages, progress, null, onBase, needAnnotOverlay);
   const list = pages.map(pg => ({ leaf: pageOut.get(pg.id), base: onBase(pg) ? pg.pdf.i : null, w: pg.w, h: pg.h, box: R.pdfBox(pg), bg: R.paperOf(pg).bg }));
   const tail = await writeUpdate(out, src, list, first);
   return new Blob([data, tail], { type: 'application/pdf' });
@@ -78,7 +79,7 @@ async function appendBuild(L, doc, pages, progress, a) {
 
 // Draws the notebook into `out`. onBase(pg): pages of the big book (appendBuild), for which only the writing is
 // drawn here (the book's page goes under it later). Returns page.id -> pdf-lib page.
-async function fillPdf(L, out, pages, progress, front, onBase) {
+async function fillPdf(L, out, pages, progress, front, onBase, needAnnotOverlay) {
   const { PDFDocument, LineCapStyle, LineJoinStyle, BlendMode } = L;
   const hex = c => {
     const m = /^#?([0-9a-f]{6})$/i.exec(c || '');
@@ -174,7 +175,14 @@ async function fillPdf(L, out, pages, progress, front, onBase) {
     if (!base) page.drawRectangle({ x: 0, y: 0, width: pg.w, height: H, color: hex(pap.bg) });
 
     if (base) {
-      // the big book's own page goes under the writing (pdfappend.js)
+      // the big book's own page goes under the writing (pdfappend.js); if rotated/resized, external PDF annotations are drawn here
+      if (needAnnotOverlay && needAnnotOverlay(pg)) {
+        try {
+          const pb = R.pdfBox(pg), at = { x: pb.x, y: H - pb.y - pb.h, width: pb.w, height: pb.h };
+          const ov = await annotOverlay(pg);
+          if (ov) page.drawImage(await out.embedPng(ov), at);
+        } catch (err) { console.warn('Annotations of the original PDF were skipped on a page', err); }
+      }
     } else if (pg.pdf) {
       const e = embedded.get(pg.id);
       const pb = R.pdfBox(pg), at = { x: pb.x, y: H - pb.y - pb.h, width: pb.w, height: pb.h }; // margins added or borders trimmed

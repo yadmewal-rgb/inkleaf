@@ -179,12 +179,8 @@ const rgb = c => {
   return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255].map(f).join(' ');
 };
 
-// list: the notebook's pages in order: { leaf (pdf-lib page in `out` with the writing), base (page index in the book,
-// or null for a page made wholly in `out`), w, h, box ({x, y, w, h}: where the book's page sits, as R.pdfBox), bg }.
-// Returns the bytes to add after the book.
-export async function writeUpdate(out, src, list, firstNew) {
-  const { L, resolve, num } = src, C = out.context, n = s => N(L, s);
-  const pagesRef = C.nextRef(), kids = [], replace = [], skip = new Set(), used = new Set();
+function pageTransform(src, sp, b, H) {
+  const { L, resolve, num } = src;
   const box = v => {
     v = resolve(v);
     if (!(v instanceof L.PDFArray) || v.size() < 4) return null;
@@ -192,52 +188,101 @@ export async function writeUpdate(out, src, list, firstNew) {
     if (a.some(x => typeof x !== 'number' || !isFinite(x))) return null;
     return [Math.min(a[0], a[2]), Math.min(a[1], a[3]), Math.max(a[0], a[2]), Math.max(a[1], a[3])];
   };
+  const mb = box(sp.inh.MediaBox) || [0, 0, 612, 792];
+  let cb = box(sp.inh.CropBox) || mb;
+  cb = [Math.max(cb[0], mb[0]), Math.max(cb[1], mb[1]), Math.min(cb[2], mb[2]), Math.min(cb[3], mb[3])];
+  if (cb[2] <= cb[0] || cb[3] <= cb[1]) cb = mb;
+  const rot = (((num(sp.inh.Rotate) || 0) % 360) + 360) % 360;
+  const w0 = cb[2] - cb[0], h0 = cb[3] - cb[1], visW = rot % 180 ? h0 : w0, visH = rot % 180 ? w0 : h0;
+  const R = { 0: [1, 0, 0, 1, 0, 0], 90: [0, -1, 1, 0, 0, w0], 180: [-1, 0, 0, -1, w0, h0], 270: [0, 1, -1, 0, h0, 0] }[rot] || [1, 0, 0, 1, 0, 0];
+  const sx = b.w / visW, sy = b.h / visH, tx = b.x, ty = H - b.y - b.h;
+  const m = [sx * R[0], sy * R[1], sx * R[2], sy * R[3], sx * (R[4] - R[0] * cb[0] - R[2] * cb[1]) + tx, sy * (R[5] - R[1] * cb[0] - R[3] * cb[1]) + ty];
+  const plain = rot === 0 && Math.abs(sx - 1) < 1e-4 && Math.abs(sy - 1) < 1e-4;
+  return { cb, w0, h0, m, plain };
+}
+
+export function isPlainPage(src, baseIdx, boxArg) {
+  const sp = src && src.pages ? src.pages[baseIdx] : null;
+  return !!(sp && pageTransform(src, sp, boxArg, boxArg.h).plain);
+}
+
+// list: the notebook's pages in order: { leaf (pdf-lib page in `out` with the writing), base (page index in the book,
+// or null for a page made wholly in `out`), w, h, box ({x, y, w, h}: where the book's page sits, as R.pdfBox), bg }.
+// Returns the bytes to add after the book.
+export async function writeUpdate(out, src, list, firstNew) {
+  const { L, resolve } = src, C = out.context, n = s => N(L, s);
+  const pagesRef = C.nextRef(), kids = [], replace = [], skip = new Set(), used = new Set();
   const listOf = v => { // a page's content streams: one, or an array of them
     if (v instanceof L.PDFArray) return v.asArray().filter(x => x instanceof L.PDFRef);
     if (v instanceof L.PDFRef) { const r = resolve(v); return r instanceof L.PDFArray ? listOf(r) : [v]; }
     return [];
   };
   const stream = s => C.register(C.stream(s));
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rewriteInk = (refs, renames) => {
+    if (!renames.size) return refs;
+    const keys = [...renames.keys()].sort((a, b) => b.length - a.length).map(esc);
+    const re = new RegExp(`/(${keys.join('|')})(?=[\\s/\\[\\]<>(){}%]|$)`, 'g');
+    return refs.map(ref => {
+      const st = C.lookup(ref);
+      let raw = null;
+      if (st && typeof st.getUnencodedContents === 'function') raw = st.getUnencodedContents();
+      else if (st && st.contents) raw = st.contents;
+      if (!raw) return ref;
+      let txt = '';
+      for (let i = 0; i < raw.length; i++) txt += String.fromCharCode(raw[i]);
+      const next = txt.replace(re, (_, k) => '/' + renames.get(k));
+      if (next === txt) return ref;
+      const bytes = new Uint8Array(next.length);
+      for (let i = 0; i < next.length; i++) bytes[i] = next.charCodeAt(i) & 255;
+      return C.register(typeof C.flateStream === 'function' ? C.flateStream(bytes) : C.stream(bytes));
+    });
+  };
 
   for (const it of list) {
     const sp = it.base != null ? src.pages[it.base] : null;
     if (!sp) { it.leaf.node.set(n('Parent'), pagesRef); kids.push(it.leaf.ref); continue; }
     skip.add(it.leaf.ref);
-    const mb = box(sp.inh.MediaBox) || [0, 0, 612, 792];
-    let cb = box(sp.inh.CropBox) || mb;
-    cb = [Math.max(cb[0], mb[0]), Math.max(cb[1], mb[1]), Math.min(cb[2], mb[2]), Math.min(cb[3], mb[3])];
-    if (cb[2] <= cb[0] || cb[3] <= cb[1]) cb = mb;
-    const rot = (((num(sp.inh.Rotate) || 0) % 360) + 360) % 360;
-    const w0 = cb[2] - cb[0], h0 = cb[3] - cb[1], visW = rot % 180 ? h0 : w0, visH = rot % 180 ? w0 : h0;
-    const R = { 0: [1, 0, 0, 1, 0, 0], 90: [0, -1, 1, 0, 0, w0], 180: [-1, 0, 0, -1, w0, h0], 270: [0, 1, -1, 0, h0, 0] }[rot] || [1, 0, 0, 1, 0, 0];
-    const H = it.h, b = it.box, sx = b.w / visW, sy = b.h / visH, tx = b.x, ty = H - b.y - b.h;
-    // book page -> notebook page: move the crop box to 0,0, turn it as the PDF says, size it, put it in place
-    const m = [sx * R[0], sy * R[1], sx * R[2], sy * R[3], sx * (R[4] - R[0] * cb[0] - R[2] * cb[1]) + tx, sy * (R[5] - R[1] * cb[0] - R[3] * cb[1]) + ty];
+    const H = it.h, b = it.box;
+    const { cb, w0, h0, m, plain } = pageTransform(src, sp, b, H);
     // Not turned and not resized: keep the book's own coordinates (its links and notes stay in place) and move the
     // page's frame instead; the writing is moved the other way.
-    const plain = rot === 0 && Math.abs(sx - 1) < 1e-4 && Math.abs(sy - 1) < 1e-4;
     const fr = plain ? [-m[4], -m[5], it.w - m[4], H - m[5]] : [0, 0, it.w, H];
     const clip = `${f(cb[0])} ${f(cb[1])} ${f(w0)} ${f(h0)} re W n`;
     const pre = stream(`q ${rgb(it.bg)} rg ${f(fr[0])} ${f(fr[1])} ${f(it.w)} ${f(H)} re f Q\nq ${plain ? '' : m.map(f).join(' ') + ' cm '}${clip}\n`);
     const mid = stream(plain ? `\nQ\nq 1 0 0 1 ${f(fr[0])} ${f(fr[1])} cm\n` : '\nQ\nq\n');
     const end = stream('\nQ\n');
-    const ink = listOf(it.leaf.node.get(n('Contents')));
+    const inkRaw = listOf(it.leaf.node.get(n('Contents')));
 
     // resources: the book page's own, plus what the writing uses (pictures, see-through settings)
+    // Rename any colliding key in `iv` so original /ExtGState, /XObject, /Font etc. are never overwritten.
     const res = C.obj({}), oRes = resolve(sp.inh.Resources), iRes = it.leaf.node.get(n('Resources'));
+    const renames = new Map();
+    let rSeq = 0;
     if (oRes instanceof L.PDFDict) for (const [k, v] of oRes.entries()) res.set(k, v);
     if (iRes instanceof L.PDFDict) {
       for (const [k, v] of iRes.entries()) {
         if (k === n('ProcSet')) { if (!res.has(k)) res.set(k, v); continue; }
         const ov = resolve(res.get(k)), iv = resolve(v);
         if (ov instanceof L.PDFDict && iv instanceof L.PDFDict) {
-          const mm = C.obj({});
-          for (const [a, c] of ov.entries()) mm.set(a, c);
-          for (const [a, c] of iv.entries()) mm.set(a, c);
+          const mm = C.obj({}), taken = new Set();
+          for (const [a, c] of ov.entries()) { mm.set(a, c); taken.add(a.decodeText ? a.decodeText() : a.asString().slice(1)); }
+          for (const [a] of iv.entries()) taken.add(a.decodeText ? a.decodeText() : a.asString().slice(1));
+          for (const [a, c] of iv.entries()) {
+            const oldK = a.decodeText ? a.decodeText() : a.asString().slice(1);
+            if (ov.has(a)) {
+              let nk;
+              do { nk = 'InkR' + (rSeq++); } while (taken.has(nk));
+              taken.add(nk);
+              renames.set(oldK, nk);
+              mm.set(n(nk), c);
+            } else mm.set(a, c);
+          }
           res.set(k, mm);
         } else res.set(k, v);
       }
     }
+    const ink = rewriteInk(inkRaw, renames);
     const d = C.obj({});
     d.set(n('Type'), n('Page'));
     d.set(n('Parent'), pagesRef);

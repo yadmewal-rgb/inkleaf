@@ -40,6 +40,7 @@ export const TM = {
   t0: 0,
   acc: 0,
   dur: 20 * 60000,
+  focusDur: 20 * 60000,
   breakDur: 2 * 60000,
   mode: 'focus',
   type: 'pomodoro',

@@ -334,6 +334,9 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
     ok('a guest who may write can', ws.got.some(m => m.delta && m.docId === 'doc1'));
     ink('otherdoc'); await sleep(400);
     ok('but only in the shared notebook', !ws.got.some(m => m.docId === 'otherdoc'));
+    g.send(JSON.stringify({ live: true, type: 'cursor', docId: 'doc1', pageId: 'pg0', x: 120, y: 240, cid: 'gcur1' }));
+    await sleep(300);
+    ok('a guest cursor position reaches the owner live with their name', ws.got.some(m => m.type === 'cursor' && m.docId === 'doc1' && m.cid === 'gcur1' && m.who === 'friend'));
   } else ok('a guest connects', false);
   // vB15 (owner: "save their writing on the sync server, so it reaches you even if your devices are off")
   const sOf = async id => (await js(await call(own.token, `/meta/p/${id}`))).s;
@@ -370,12 +373,15 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
   for (let n = 0; n < 2; n++) await call(own.token, `/part/up1/${n}`, { method: 'PUT', body: new Uint8Array(1000) });
   ok('big files arrive in pieces', (await call(own.token, '/commit/a/big1?size=2000', { method: 'POST', body: JSON.stringify({ up: 'up1', parts: 2 }) })).status === 200);
   ok('files can be deleted', (await call(own.token, '/blob/a/big1', { method: 'DELETE' })).status === 200);
-  // vB20/vB21: the AI explain route (meaning, translate, search) exists for signed-in people only (no Gemini key in the test service: it says so)
+  // vB20/vB21/vB22: the AI explain route (meaning, translate, search, ask) exists for signed-in people only (no Gemini key in the test service: it says so)
   const ax = await call(own.token, '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'meaning', text: 'mens rea' }) });
   const axSearch = await call(own.token, '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'search', text: 'Mudumalai Tiger Reserve' }) });
+  const axAsk = await call(own.token, '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'ask', text: 'Article 21', question: 'Summarize' }) });
   const axPhoto = await call(own.token, '/ocr', { method: 'POST', body: JSON.stringify({ mode: 'photo', image: 'AAAA' }) });
   const axOut = await call('22222.fake', '/ai/explain', { method: 'POST', body: JSON.stringify({ kind: 'meaning', text: 'x' }) });
-  ok('the AI meaning/translation/search/photo-OCR routes answer signed-in people only', ax.status === 501 && axSearch.status === 501 && axPhoto.status === 501 && /no-gemini-key/.test(await ax.text()) && axOut.status === 401, { in: ax.status, search: axSearch.status, photo: axPhoto.status, out: axOut.status });
+  ok('the AI meaning/translation/search/ask/photo-OCR routes answer signed-in people only', ax.status === 501 && axSearch.status === 501 && axAsk.status === 501 && axPhoto.status === 501 && /no-gemini-key/.test(await ax.text()) && axOut.status === 401, { in: ax.status, search: axSearch.status, ask: axAsk.status, photo: axPhoto.status, out: axOut.status });
+  const meBeforeOcr = await js(await call(own.token, '/me'));
+  ok('failed/unconfigured AI calls do not increment the AI usage counter', (meBeforeOcr.ocrCallsToday || 0) === 0, meBeforeOcr);
   const me = await call(own.token, '/me', { headers: { Origin: WEB } });
   const meBody = await js(me);
   ok('the app can read the usage count', /X-CF-Calls/i.test(me.headers.get('access-control-expose-headers') || '') && !!me.headers.get('x-cf-calls-today') && !!me.headers.get('x-cf-total-today'));
@@ -493,7 +499,8 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       localStorage.setItem('inkleaf.folderColors',JSON.stringify({[fs[1].id]:'yellow'}));
       location.hash='#/x';await new Promise(r=>setTimeout(r,200));location.hash='#/';
       for(let t=0;t<40&&localStorage.getItem('inkleaf.folderColors')!==null;t++)await new Promise(r=>setTimeout(r,100));
-      await new Promise(r=>setTimeout(r,300));
+      for(let t=0;t<40&&!document.querySelector('.side-btn[data-sync-folder="'+fs[0].id+'"] .folder-ic');t++)await new Promise(r=>setTimeout(r,100));
+      await new Promise(r=>setTimeout(r,100));
       const a=await D.db.get('folders',fs[0].id),b=await D.db.get('folders',fs[1].id);
       const side=id=>{const e=document.querySelector('.side-btn[data-sync-folder="'+id+'"] .folder-ic');return e?[...e.classList].find(x=>x.startsWith('fc-')):'';};
       return {a:a.color,b:b.color,left:localStorage.getItem('inkleaf.folderColors'),sideA:side(a.id),sideB:side(b.id)};`);
@@ -892,6 +899,46 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
       }`);
     ok('holding on a pasted photo or PDF photo selects words in blue, copies them, and caches OCR for instant reuse', imRes.ocrCalls === 1 && imRes.firstClip === 'Photosynthesis converts light' && imRes.hasSecond && pdfImRes.pdfOcrCalls === 1 && pdfImRes.pdfPhotoHit, { imRes, pdfImRes });
+    // vB22: Ask AI on selected text + Ask AI about a page + AI usage counter
+    const askRes = await c.ev(`${E.D}const H=await import('/js/hwsearch.js');
+      const pg=(await D.db.byDoc('${imDoc.imDoc}'))[0];
+      const pr=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50)[0],k=pr.width/595;
+      const x=pr.left+(595*0.18)*k,y=pr.top+(842*0.20)*k,v=document.querySelector('.vp');
+      const o=(t,X,Y)=>({pointerId:17,pointerType:'pen',pressure:.5,clientX:X,clientY:Y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true});
+      const realFetch=window.fetch,oldKey=localStorage.getItem('inkleaf.geminiKey');
+      const beforeCalls=H.getHwUsage().calls||0;
+      localStorage.setItem('inkleaf.geminiKey','test-key-vB22');
+      window.fetch=async(u,op)=>{u=String(u);
+        if(/generativelanguage\\.googleapis/.test(u)){
+          return new Response(JSON.stringify({candidates:[{content:{parts:[{text:'Mock AI study answer'}]}}]}),{status:200,headers:{'Content-Type':'application/json'}});
+        }
+        return realFetch(u,op);
+      };
+      const wait=async f=>{for(let i=0;i<30;i++){const r=f();if(r)return r;await new Promise(r=>setTimeout(r,100));}return null;};
+      try{
+        v.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown',x,y)));await wait(()=>document.querySelector('.tsel-run'));
+        v.dispatchEvent(new PointerEvent('pointerup',o('pointerup',x,y)));await new Promise(r=>setTimeout(r,150));
+        [...document.querySelectorAll('.tsel-btns .btn')].find(b=>b.textContent.trim()==='Ask AI')?.click();
+        await wait(()=>document.querySelector('.tsel-ask-out .tsel-text'));
+        const selAns=document.querySelector('.tsel-ask-out .tsel-text')?.textContent||'';
+        const hasChips=document.querySelectorAll('.tsel-ask-chips .btn').length>=4;
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+        [...document.querySelectorAll('.bar button')].find(b=>/More/.test(b.title))?.click();
+        await wait(()=>[...document.querySelectorAll('.menu .mi')].find(m=>/Ask AI/.test(m.textContent)));
+        const menuQuick=document.querySelectorAll('.menu .menu-quick .menu-q').length;
+        const menuHds=document.querySelectorAll('.menu .menu-hd').length;
+        const menuW=document.querySelector('.menu')?.getBoundingClientRect().width||0;
+        [...document.querySelectorAll('.menu .mi')].find(m=>/Ask AI/.test(m.textContent))?.click();
+        await wait(()=>document.querySelector('.ask-page-ans')&&!/Thinking/.test(document.querySelector('.ask-page-ans').textContent));
+        const pageAns=document.querySelector('.ask-page-ans')?.textContent||'';
+        document.querySelector('dialog .modal-x, dialog button')?.click();
+        return {selAns,hasChips,menuQuick,menuHds,menuW,pageAns,afterCalls:H.getHwUsage().calls||0,beforeCalls};
+      }finally{
+        window.fetch=realFetch;
+        if(oldKey===null)localStorage.removeItem('inkleaf.geminiKey');else localStorage.setItem('inkleaf.geminiKey',oldKey);
+        document.querySelectorAll('dialog').forEach(d=>d.remove());
+      }`);
+    ok('Ask AI works for selected text and whole pages and updates the AI usage meter', askRes.hasChips && askRes.menuQuick === 3 && askRes.menuHds >= 4 && askRes.menuW > 0 && askRes.menuW <= 310 && askRes.selAns === 'Mock AI study answer' && askRes.pageAns === 'Mock AI study answer' && askRes.afterCalls >= askRes.beforeCalls + 2, askRes);
     const ml = await c.ev(`const S=await import('/js/spellcheck.js');const e=S.findSpellingErrorsOnPage({id:'x',items:[{id:'t3',t:'tx',x:50,y:100,w:400,s:'Hello there\\nThe goverment',fs:20,c:'#000'}]});return e.map(m=>Math.round(m.box.y0))`);
     ok('a mark on the second line of a typed box sits on that line', ml.length === 1 && ml[0] === 126, ml);
     // vB16 (owner: "keep making dark every time i highlight same part"): the same colour over itself is not darker
@@ -1141,8 +1188,17 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         let bad=0,inked=0;for(let i=0;i<a.d.length;i+=4){const e=Math.abs(a.d[i]-b.d[i])+Math.abs(a.d[i+1]-b.d[i+1])+Math.abs(a.d[i+2]-b.d[i+2]);if(e>90)bad++;if(a.d[i]+a.d[i+1]+a.d[i+2]<600)inked++;}
         diffs.push(+(100*bad/(a.w*a.h)).toFixed(2)+'% differ, '+(100*inked/(a.w*a.h)).toFixed(0)+'% inked');}
       const links=(await (await A.getPage(1)).getAnnotations()).filter(x=>x.subtype==='Link').length;
-      return {kept,added,pages:[A.numPages,B.numPages],diffs,links};`);
-    ok('a big book gets its writing added to the end of its own file (the book\'s bytes untouched)', ap.kept && ap.added > 0 && ap.added < 200000, ap);
+      // vB22: pdfappend must not overwrite colliding ExtGState/XObject keys in the source PDF
+      const dCol=await L.PDFDocument.create();const pCol=dCol.addPage([400,600]);
+      pCol.drawRectangle({x:20,y:20,width:100,height:100,color:L.rgb(.2,.4,.8),opacity:0.4});
+      const colBytes=await dCol.save(),colAid='col'+Date.now();
+      await db.put('assets',{id:colAid,mime:'application/pdf',name:'col.pdf',data:colBytes.buffer.slice(0),modified:Date.now()});
+      E._setAppendMin(1);
+      const colOut=await E.buildPdf({title:'Col'},[{id:'cp1',w:400,h:600,pdf:{a:colAid,i:0},items:ink('c1',80)}]);
+      E._setAppendMin(40*1048576);
+      const colPdf=await openPdf(new Uint8Array(await colOut.arrayBuffer()));
+      return {kept,added,pages:[A.numPages,B.numPages],diffs,links,colPages:colPdf.numPages};`);
+    ok('a big book gets its writing added to the end of its own file (the book\'s bytes untouched)', ap.kept && ap.added > 0 && ap.added < 200000 && ap.colPages === 1, ap);
     ok('...and it looks the same as the usual way on every page (turned, cut, with margins, repeated, journal page between)',
       ap.pages[0] === 5 && ap.pages[1] === 5 && ap.diffs.length === 5 && ap.diffs.every(x => /^[0-9.]+% differ/.test(x) && parseFloat(x) < 1.5 && !/ 0% inked/.test(x)), ap);
     ok('...and the book\'s own link still works on its page', ap.links === 1, ap);
@@ -1203,8 +1259,18 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       const txt=document.querySelector('dialog .modal-body').textContent;await shut();localStorage.removeItem('inkleaf.setOpen');
       return {first,again,grew:h2-h1,nul:/null|NaN|undefined/.test(txt)};`);
     ok('Settings parts fold open and shut: only Live sync open at first, and what you open stays open next time',
-      Object.keys(fold.first).length >= 7 && fold.first.sync === true && fold.first.devices === false && fold.first.device === false && fold.first.allowed === false
+      Object.keys(fold.first).length >= 7 && fold.first.sync === true && fold.first.look === false && fold.first.devices === false && fold.first.device === false && fold.first.allowed === false
       && fold.grew > 100 && fold.again.device === true && fold.again.backup === false && !fold.nul, fold);
+    const lookRes = await c.ev(`const S=await import('/js/sync.js'),U=await import('/js/util.js');
+      await S.openSettings();await new Promise(r=>setTimeout(r,200));
+      document.querySelector('dialog details[data-sec="look"] summary')?.click();await new Promise(r=>setTimeout(r,80));
+      [...document.querySelectorAll('dialog .look-box .chip')].find(b=>b.textContent.trim()==='Dark')?.click();
+      [...document.querySelectorAll('dialog .look-box .chip')].find(b=>b.textContent.trim()==='Ocean')?.click();
+      const dark={t:document.documentElement.dataset.theme,a:document.documentElement.dataset.accent};
+      U.applyAppearance({theme:'auto',accent:'forest'});
+      document.querySelector('dialog .modal-head .ic')?.click();
+      return {dark,reset:{t:document.documentElement.dataset.theme||'',a:document.documentElement.dataset.accent||''}};`);
+    ok('Settings > Appearance switches theme and accent colour live', lookRes.dark.t === 'dark' && lookRes.dark.a === 'ocean' && !lookRes.reset.t && !lookRes.reset.a, lookRes);
     ok('the small on-screen meter shows the figures and lets taps and the pen through', /^Data today ↑/.test(mtr.badge.text) && /Pages /.test(mtr.badge.text) && mtr.badge.pe === 'none' && mtr.badge.gone, mtr.badge);
     ok('a big file goes to Drive in pieces, and after a break only the rest is sent', pc.id === 'big1' && pc.same && pc.dropped && pc.busy && pc.asked === 2 && pc.puts <= 9 && pc.name === 'a_big', pc);
     // v101 bug: each device pushed its own model choice, so "Auto" (or any choice) made on one device was undone by the next.
@@ -1446,7 +1512,10 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await meterAt(85);
     const forced = await on('a', `${S_}S.setSyncSpeed('live');const r=S.syncRoute();const o=JSON.parse(localStorage.getItem('inkleaf.syncSpeed'));return JSON.stringify({route:r.route,untilOk:o.until>Date.now()&&o.until<=Date.now()+864e5})`).then(JSON.parse);
     ok('"Real time" can be forced on above 80%, until the limits start again', forced.route === 'live' && forced.untilOk, forced);
-    const offNow = await on('a', `${S_}S.setSyncSpeed('off');await new Promise(r=>setTimeout(r,100));return S.syncRoute().route+'|'+S.syncStatus().state+'|'+(document.querySelector('.side-sync-status')?.textContent||'')`);
+    const offNow = await until(async () => {
+      const s = await on('a', `${S_}S.setSyncSpeed('off');return S.syncRoute().route+'|'+S.syncStatus().state+'|'+(document.querySelector('.side-sync-status')?.textContent||'')`);
+      return s.startsWith('paused|paused') ? s : null;
+    }, 5000) || await on('a', `${S_}return S.syncRoute().route+'|'+S.syncStatus().state+'|'+(document.querySelector('.side-sync-status')?.textContent||'')`);
     ok('"Off" pauses sync, and the library says Paused', offNow.startsWith('paused|paused'), offNow);
     await on('a', `${S_}S.setSyncSpeed('live');await S.openSettings();await new Promise(r=>setTimeout(r,300));`);
     const box = await on('a', `const b=document.querySelector('dialog .sync-speed');return JSON.stringify({text:b?b.textContent:'',choices:[...(b?b.querySelectorAll('[data-speed]'):[])].map(x=>x.dataset.speed).join(','),on:b?.querySelector('[aria-pressed=true]')?.dataset.speed||'',parts:b?b.querySelectorAll('.cf-parts > div').length:0,note:b?.closest('details')?.querySelector('.set-note')?.textContent||''})`).then(JSON.parse);

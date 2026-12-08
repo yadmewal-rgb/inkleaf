@@ -10,11 +10,13 @@ import { pageLinks, resolveDest, pdfOutline, generatePdfOutline, pageText, textM
 import { I } from './icons.js';
 import { popMenu, popover, confirmBox, promptText, toast, modal, chipGroup, templatePicker, PAPER_OPTS, busy } from './ui.js';
 import { exportFlow, pdfAsPictures } from './export.js';
-import { syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta, sendGuestLiveDelta, guestTookIn } from './sync.js';
+import { syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta, sendGuestLiveDelta, sendLiveCursor, guestTookIn } from './sync.js';
 import { matchPage, matchSync, hwOn, pageIndex, warmDocIndexes, queuePages, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { findSpellingErrorsOnPage, addToUserDict, ignoreWord, loadDictionary } from './spellcheck.js';
 import { pageGroups, wordAt, nearestWord, lineRuns, selText } from './textsel.js';
-import { LANGS, translate, meaning, wiki, askAi, webSearch, imagePngBlob, ocrPhotoLines } from './lookup.js';
+import { createPomodoro } from './pomodoro.js';
+import { createFlashcards } from './flashcards.js';
+import { LANGS, translate, meaning, wiki, askAi, webSearch, askQuestion, imagePngBlob, ocrPhotoLines } from './lookup.js';
 import {
   GAP, MIN_S, MAX_S, COARSE, MAXPX, REGION_PX, REGION_PAD, PULL_PX, PALM_MS, INK, INK_ON_DARK, PEN_COLORS, HL_COLORS, SHAPES,
   MM, mmToPt, TAPE_COLORS, LASER_COLORS, RULER_L, RULER_W, ZOOM_TOOLS, NOTE_COLORS, FILL_COLORS, HIST_GAP, HIST_MAX, HIST_DAYS,
@@ -186,6 +188,53 @@ export async function mountEditor(root, docId, opts = {}) {
   const zgrip = h('div', { class: 'zgrip', title: 'Move', html: I.grip }), zsize = h('div', { class: 'handle', title: 'Resize' });
   const zframe = h('div', { class: 'zframe', hidden: true }, zgrip, zsize);
   overlay.append(eraserCur, penHoverCur, selBox, selBar, zframe, laserCv, pullHint, findBar);
+  const cursorLayer = h('div', { class: 'live-cursors' });
+  overlay.append(cursorLayer);
+  const CURSOR_COLORS = ['#2f6f5e', '#d9480f', '#1c7ed6', '#7048e8', '#c2255c', '#0ca678'];
+  const liveCursors = new Map(); // cid -> { pageId, x, y, who, el, timer }
+  const cursorColor = cid => {
+    let n = 0;
+    for (let i = 0; i < cid.length; i++) n = (n * 31 + cid.charCodeAt(i)) | 0;
+    return CURSOR_COLORS[Math.abs(n) % CURSOR_COLORS.length];
+  };
+  function positionLiveCursors() {
+    for (const c of liveCursors.values()) {
+      const pv = pvs.find(v => v.page.id === c.pageId);
+      if (!pv || !inRange(pv, 0)) { c.el.hidden = true; continue; }
+      const [sx, sy] = toScreen(pv, c.x, c.y);
+      c.el.hidden = false;
+      c.el.style.transform = `translate(${Math.round(sx)}px,${Math.round(sy)}px)`;
+    }
+  }
+  function showRemoteCursor(m) {
+    if (!m || !m.cid || !m.pageId || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return;
+    let c = liveCursors.get(m.cid);
+    if (!c) {
+      const col = cursorColor(m.cid);
+      const lbl = h('span', { class: 'live-cur-lbl', style: { background: col } }, m.who || 'Friend');
+      const el = h('div', { class: 'live-cur', hidden: true }, h('span', { class: 'live-cur-dot', style: { background: col } }), lbl);
+      cursorLayer.append(el);
+      c = { pageId: m.pageId, x: m.x, y: m.y, who: m.who || 'Friend', el, lbl, timer: 0 };
+      liveCursors.set(m.cid, c);
+    } else if (m.who && m.who !== c.who) {
+      c.who = m.who;
+      c.lbl.textContent = m.who;
+    }
+    c.pageId = m.pageId;
+    c.x = m.x;
+    c.y = m.y;
+    clearTimeout(c.timer);
+    c.timer = setTimeout(() => { c.el.remove(); liveCursors.delete(m.cid); }, 3500);
+    positionLiveCursors();
+  }
+  function pingCursor(clientX, clientY, pvOpt) {
+    if (readOnly || !(doc.shared || opts.liveShare)) return;
+    const pv = pvOpt || pvAt(clientX, clientY);
+    if (!pv || !pv.page) return;
+    const [px, py] = toPage(pv, clientX, clientY);
+    if (px < 0 || py < 0 || px > pv.page.w || py > pv.page.h) return;
+    sendLiveCursor(doc.id, pv.page.id, px, py, !!opts.liveShare);
+  }
   // Top row: home and the open notebooks as tabs. Second row: sidebar, search and read-only on the left, the
   // tools in the middle, and timer / bookmark / full screen / add page / share / more on the right.
   const tabsEl = h('div', { class: 'tabs' });
@@ -1673,6 +1722,9 @@ export async function mountEditor(root, docId, opts = {}) {
     } else if (prefs.tool !== 'eraser') {
       vp.style.cursor = '';
     }
+    if (e.pointerType !== 'touch' && (prefs.tool === 'pen' || prefs.tool === 'hl' || prefs.tool === 'eraser' || prefs.tool === 'laser')) {
+      pingCursor(e.clientX, e.clientY);
+    }
   }
 
   function showPenHoverCur(e) {
@@ -1949,12 +2001,12 @@ export async function mountEditor(root, docId, opts = {}) {
   function actionMove(e) {
     const a = action;
     if (!a.far && Math.hypot(e.clientX - a.cx0, e.clientY - a.cy0) > 4) a.far = true;
-    if (a.tool === 'pen' || a.tool === 'hl') moveStroke(e);
-    else if (a.tool === 'eraser') moveErase(e);
+    if (a.tool === 'pen' || a.tool === 'hl') { moveStroke(e); pingCursor(e.clientX, e.clientY, a.pv); }
+    else if (a.tool === 'eraser') { moveErase(e); pingCursor(e.clientX, e.clientY, a.pv); }
     else if (a.tool === 'lasso') moveLasso(e);
     else if (a.tool === 'shape') moveShape(e);
     else if (a.tool === 'tape') moveTape(e);
-    else if (a.tool === 'laser') moveLaser(e);
+    else if (a.tool === 'laser') { moveLaser(e); pingCursor(e.clientX, e.clientY, a.pv); }
     else if (a.tool === 'excerpt') {
       [a.x1, a.y1] = toPage(a.pv, e.clientX, e.clientY);
       nextLive(() => {
@@ -3133,6 +3185,7 @@ export async function mountEditor(root, docId, opts = {}) {
       b('Translate', I.translate, () => tselAnswer('tr'), 'tr'),
       b('Meaning', I.book, () => tselAnswer('mean'), 'mean'),
       b('Search', I.search, () => tselAnswer('search'), 'search'),
+      b('Ask AI', I.sparkle, () => tselAnswer('ask'), 'ask'),
       'speechSynthesis' in window ? b('Read aloud', I.play, () => speak(t)) : null,
       navigator.share ? b('Share', I.share, () => { navigator.share({ text: t }).catch(() => {}); }) : null,
       !all ? b('Select all', I.lasso, () => { tsel.a = 0; tsel.b = tsel.group.words.length - 1; drawTextSel(); showTselBar(); }) : null
@@ -3242,6 +3295,47 @@ export async function mountEditor(root, docId, opts = {}) {
         };
         if (engine === 'wiki') {
           await showWiki(false);
+        } else if (kind === 'ask') {
+          const presets = [
+            ['Explain simply', 'Explain this simply for a student.'],
+            ['Summarize', 'Summarize this clearly in 2 to 4 short sentences.'],
+            ['Key points', 'List the main key points clearly.'],
+            ['Quiz me', 'Create 2 short study quiz questions with answers based on this.']
+          ];
+          let activeQ = opts.question || presets[0][1];
+          const inp = h('input', { class: 'inp sm tsel-q', type: 'text', placeholder: 'Ask anything about this…', value: opts.custom || '' });
+          const ansOut = h('div', { class: 'tsel-ask-out' }, h('span', { class: 'tsel-wait' }, 'Thinking…'));
+          const chipEls = presets.map(([lbl, q]) => h('button', {
+            class: 'btn sm tsel-tab' + (activeQ === q ? ' on' : ''), type: 'button',
+            onclick: () => { inp.value = ''; runAsk(q); }
+          }, lbl));
+          head.replaceChildren(h('b', null, 'Ask AI'), h('div', { class: 'tsel-ask-chips' }, chipEls));
+          const form = h('form', {
+            class: 'tsel-ask-form',
+            onsubmit: e => { e.preventDefault(); const q = inp.value.trim(); if (q) runAsk(q); }
+          }, inp, h('button', { class: 'btn sm', type: 'submit' }, 'Ask'));
+          body.replaceChildren(form, ansOut);
+          const runAsk = async q => {
+            const qJob = ++ansJob;
+            activeQ = q;
+            chipEls.forEach((el, idx) => el.classList.toggle('on', presets[idx][1] === q));
+            ansOut.replaceChildren(h('span', { class: 'tsel-wait' }, 'Thinking…'));
+            foot.replaceChildren();
+            rePlaceTsel();
+            try {
+              const r = await askQuestion(t, q, { context: ctx() });
+              if (qJob !== ansJob) return;
+              ansOut.replaceChildren(h('div', { class: 'tsel-text' }, r.text));
+              foot.replaceChildren(by(r.by), copy(r.text), 'speechSynthesis' in window ? btn('Read aloud', () => speak(r.text)) : '');
+            } catch (err) {
+              if (qJob !== ansJob) return;
+              const off = !navigator.onLine || (err && err.message === 'offline');
+              ansOut.replaceChildren(h('span', { class: 'tsel-err' }, off ? 'No internet. Ask AI needs a connection.' : 'Could not get an answer just now.'));
+              foot.replaceChildren(btn('Try again', () => runAsk(q)));
+            }
+            rePlaceTsel();
+          };
+          await runAsk(activeQ);
         } else {
           setTabs('google');
           try {
@@ -3373,6 +3467,11 @@ export async function mountEditor(root, docId, opts = {}) {
           pendingInsertPos = { pv, x: px, y: py };
           fileInp.click();
         }
+      },
+      {
+        label: 'Ask AI about this page',
+        icon: I.sparkle,
+        onClick: () => askPageAiDialog(pv)
       }
     );
 
@@ -3689,6 +3788,7 @@ export async function mountEditor(root, docId, opts = {}) {
     if (ruler) positionRuler();
     positionSpellMarks();
     positionTextSel();
+    positionLiveCursors();
   }
 
   // --- tape: a strip that hides what is under it until it is tapped
@@ -5742,443 +5842,8 @@ export async function mountEditor(root, docId, opts = {}) {
     if (!quiet) toast(on ? 'Read-only: nothing you touch will draw. Tap the eye to write again.' : 'Writing is on again', 2600);
   }
 
-  // --- Retro Flip Pomodoro & Clock: study countdown with round tracking and tap-to-peek real time.
-  let timerEl = null, timerInt = 0, peekTimeout = 0;
-  const tmNow = () => TM.acc + (TM.running ? Date.now() - TM.t0 : 0);
-
-  function toggleTimer(open = !TM.open) {
-    TM.open = open;
-    timerBtn.classList.toggle('on', open);
-    clearInterval(timerInt);
-    clearTimeout(peekTimeout);
-    if (timerEl) { timerEl.remove(); timerEl = null; }
-    if (!open) return;
-
-    if (!TM.dur) TM.dur = 25 * 60000;
-    if (!TM.mode) TM.mode = 'focus';
-    if (!TM.round) TM.round = 1;
-
-    let lastTap = 0;
-
-    const leftDigits = h('span', { class: 'flip-digits' }, '25');
-    const rightDigits = h('span', { class: 'flip-digits' }, '00');
-    const roundTag = h('span', { class: 'flip-round-tag' }, String(TM.round).padStart(2, '0'));
-    const statusTag = h('span', { class: 'flip-status-tag' }, TM.mode === 'focus' ? 'FOCUS' : 'BREAK');
-
-    const leftCard = h('div', { class: 'flip-card' }, statusTag, leftDigits, roundTag);
-    const rightCard = h('div', { class: 'flip-card' }, rightDigits);
-    const cards = h('div', { class: 'flip-cards', title: 'Tap: Peek Clock (1.5s) · Double-tap: Toggle Size' }, leftCard, rightCard);
-
-    // Top Tag Pill
-    const tagDot = h('span', { class: 'pomo-tag-dot', style: `background: ${TM.activeColor || '#e03131'};` });
-    const tagText = h('span', { class: 'pomo-tag-text' }, TM.activeTag || 'Focus');
-    const tagArrow = h('span', { class: 'pomo-tag-arrow' }, '›');
-    const tagPill = h('button', {
-      class: 'pomo-tag-pill',
-      type: 'button',
-      title: 'Select Tag / Preset',
-      onclick: e => {
-        e.stopPropagation();
-        openPresetPicker(tagPill);
-      }
-    }, tagDot, tagText, tagArrow);
-
-    const leftCol = h('div', { class: 'pomo-left-col' }, tagPill, cards);
-
-    // Side Peek Clock (shown beside widget, not replacing card digits)
-    const peekClockEl = h('div', { class: 'pomo-peek-clock', style: 'display: none;' });
-
-    const showPeekClock = () => {
-      clearTimeout(peekTimeout);
-      const now = new Date();
-      let hours = now.getHours();
-      const minutes = now.getMinutes();
-      const ampm = hours >= 12 ? 'PM' : 'AM';
-      hours = hours % 12 || 12;
-
-      peekClockEl.textContent = `⏰ ${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${ampm}`;
-      const leftPos = timerEl ? timerEl.offsetLeft : 0;
-      peekClockEl.classList.toggle('on-right', leftPos < 130);
-      peekClockEl.style.display = 'flex';
-
-      peekTimeout = setTimeout(() => {
-        peekClockEl.style.display = 'none';
-      }, 1500);
-    };
-
-    const selectPreset = (p) => {
-      TM.activeTag = p.name;
-      TM.activeColor = p.color || '#e03131';
-      TM.dur = TM.focusDur = (p.dur || 25) * 60000;
-      TM.breakDur = (p.breakDur || 5) * 60000;
-      TM.loops = p.loops || 4;
-      TM.autoStart = p.autoStart !== false;
-      TM.type = p.type || 'pomodoro';
-      TM.mode = 'focus';
-      TM.round = 1;
-      TM.acc = 0;
-      TM.running = false;
-      tagDot.style.background = TM.activeColor;
-      tagText.textContent = TM.activeTag;
-      if (timerEl) timerEl.classList.remove('done');
-      tick();
-    };
-
-    const openPresetPicker = (anchor) => {
-      let closePop = null;
-      const items = (TM.presets || []).map(p => {
-        const isActive = p.name === TM.activeTag;
-        const dot = h('span', { class: 'pomo-preset-dot', style: `background: ${p.color || '#e03131'};` });
-        const title = h('span', { class: 'pomo-preset-title' }, p.name);
-        const dur = h('span', { class: 'pomo-preset-dur' }, `${p.dur}:00`);
-        const check = isActive ? h('span', { class: 'pomo-preset-check' }, '✓') : null;
-        const left = h('div', { class: 'pomo-preset-left' }, dot, title);
-        const right = h('div', { class: 'pomo-preset-right' }, dur, check);
-        return h('div', { class: 'pomo-preset-item' + (isActive ? ' active' : ''), onclick: () => {
-          selectPreset(p);
-          if (closePop) closePop();
-        }}, left, right);
-      });
-
-      const addBtn = h('button', { class: 'pomo-add-btn', type: 'button', onclick: () => {
-        if (closePop) closePop();
-        openSettingsModal(null);
-      }}, '+ Add New Preset');
-
-      const head = h('div', { class: 'pomo-preset-head' }, 'Select Tag');
-      const list = h('div', { class: 'pomo-preset-list' }, ...items);
-      const content = h('div', { class: 'pomo-preset-pop' }, head, list, addBtn);
-
-      closePop = popover(anchor, content);
-    };
-
-    const openSettingsModal = (initPreset = null) => {
-      let selMode = (initPreset && initPreset.type) || TM.type || 'pomodoro';
-      let selColor = (initPreset && initPreset.color) || TM.activeColor || '#e03131';
-      let selAutoStart = (initPreset && initPreset.autoStart !== undefined) ? initPreset.autoStart : (TM.autoStart !== false);
-
-      const modeField = chipGroup('Timer mode', [
-        { v: 'pomodoro', label: 'Pomodoro' },
-        { v: 'stopwatch', label: 'Stopwatch' }
-      ], selMode, v => { selMode = v; });
-
-      const nameInp = h('input', {
-        class: 'inp',
-        type: 'text',
-        value: initPreset ? initPreset.name : (TM.activeTag || 'Focus'),
-        placeholder: 'e.g. Focus, pre ans reading, Study'
-      });
-      const nameField = h('div', { class: 'field' }, h('label', null, 'Tag name'), nameInp);
-
-      const colorField = chipGroup('Tag color', SEC_COLORS.map(c => ({
-        v: c,
-        label: '',
-        swatch: c
-      })), selColor, c => { selColor = c; });
-
-      const durVal = initPreset ? initPreset.dur : Math.round((TM.dur || 25 * 60000) / 60000);
-      const breakVal = initPreset ? initPreset.breakDur : Math.round((TM.breakDur || 5 * 60000) / 60000);
-      const loopsVal = initPreset ? initPreset.loops : (TM.loops || 4);
-
-      const durInp = h('input', { class: 'inp', type: 'number', min: '1', max: '180', value: String(durVal) });
-      const breakInp = h('input', { class: 'inp', type: 'number', min: '1', max: '60', value: String(breakVal) });
-      const loopsInp = h('input', { class: 'inp', type: 'number', min: '1', max: '12', value: String(loopsVal) });
-
-      const durField = h('div', { class: 'field' }, h('label', null, 'Focus duration (min)'), durInp);
-      const breakField = h('div', { class: 'field' }, h('label', null, 'Break duration (min)'), breakInp);
-      const loopsField = h('div', { class: 'field' }, h('label', null, 'Number of rounds / loops'), loopsInp);
-
-      const autoStartField = chipGroup('Next round', [
-        { v: true, label: 'Auto-start next round' },
-        { v: false, label: 'Pause after each round' }
-      ], selAutoStart, v => { selAutoStart = v; });
-
-      const form = h('div', { class: 'pomo-settings-form' },
-        modeField,
-        nameField,
-        colorField,
-        h('div', { class: 'row two' }, durField, breakField),
-        loopsField,
-        autoStartField
-      );
-
-      modal({
-        title: 'Timer Settings',
-        body: form,
-        actions: [
-          { label: 'Cancel' },
-          {
-            label: 'Save',
-            primary: true,
-            onClick: () => {
-              const name = nameInp.value.trim() || 'Focus';
-              const dur = Math.max(1, parseInt(durInp.value, 10) || 25);
-              const breakDur = Math.max(1, parseInt(breakInp.value, 10) || 5);
-              const loops = Math.max(1, parseInt(loopsInp.value, 10) || 4);
-
-              TM.type = selMode;
-              TM.activeTag = name;
-              TM.activeColor = selColor;
-              TM.dur = TM.focusDur = dur * 60000;
-              TM.breakDur = breakDur * 60000;
-              TM.loops = loops;
-              TM.autoStart = selAutoStart;
-              TM.mode = 'focus';
-              TM.round = 1;
-              TM.acc = 0;
-              TM.running = false;
-
-              if (!TM.presets) TM.presets = [];
-              const existing = TM.presets.find(p => p.name.toLowerCase() === name.toLowerCase());
-              if (existing) {
-                existing.name = name;
-                existing.dur = dur;
-                existing.breakDur = breakDur;
-                existing.color = selColor;
-                existing.loops = loops;
-                existing.type = selMode;
-                existing.autoStart = selAutoStart;
-              } else {
-                TM.presets.push({ id: uid(), name, dur, breakDur, color: selColor, loops, type: selMode, autoStart: selAutoStart });
-              }
-
-              tagDot.style.background = selColor;
-              tagText.textContent = name;
-              if (timerEl) timerEl.classList.remove('done');
-              tick();
-            }
-          }
-        ]
-      });
-    };
-
-    const onPlayPause = () => {
-      if (TM.running) {
-        TM.acc = tmNow();
-        TM.running = false;
-      } else {
-        if (TM.dur && TM.acc >= TM.dur && TM.type !== 'stopwatch') TM.acc = 0;
-        TM.t0 = Date.now();
-        TM.running = true;
-      }
-      tick();
-    };
-
-    const onSkip = () => {
-      if (TM.type === 'stopwatch') return;
-      const maxRounds = TM.loops || 4;
-      const curPreset = (TM.presets || []).find(p => p.name === TM.activeTag);
-      const focusMs = TM.focusDur || (curPreset ? curPreset.dur : 25) * 60000; // the lengths in use (a custom one was lost on Skip)
-      const breakMs = TM.breakDur || (curPreset ? curPreset.breakDur : 5) * 60000;
-
-      if (TM.mode === 'focus') {
-        const isLast = (TM.round || 1) >= maxRounds;
-        TM.mode = isLast ? 'long' : 'break';
-        TM.dur = isLast ? (breakMs * 3) : breakMs;
-        toast(`Skipped to ${isLast ? 'Long break' : 'Break'}.`, 3000);
-      } else {
-        const wasLast = TM.mode === 'long' || (TM.round || 1) >= maxRounds;
-        if (wasLast) {
-          TM.running = false;
-          TM.round = 1;
-          TM.mode = 'focus';
-          TM.dur = focusMs;
-          TM.acc = 0;
-          toast(`All ${maxRounds} rounds completed!`, 4000);
-          tick();
-          return;
-        } else {
-          TM.round = (TM.round || 1) + 1;
-          TM.mode = 'focus';
-          TM.dur = focusMs;
-          toast(`Skipped to Focus round ${TM.round}.`, 3000);
-        }
-      }
-      TM.acc = 0;
-      TM.t0 = Date.now();
-      if (timerEl) timerEl.classList.remove('done');
-      tick();
-    };
-
-    const onReset = () => {
-      TM.acc = 0;
-      TM.t0 = Date.now();
-      TM.running = false;
-      if (timerEl) timerEl.classList.remove('done');
-      tick();
-    };
-
-    const closeBtn = h('button', { class: 'flip-btn close', type: 'button', title: 'Close timer', html: I.close, onclick: () => toggleTimer(false) });
-    const setBtn = h('button', { class: 'flip-btn', type: 'button', title: 'Timer Settings', html: I.settings, onclick: () => openSettingsModal() });
-    const skipBtn = h('button', { class: 'flip-btn', type: 'button', title: 'Skip to next stage', html: I.skip, onclick: onSkip });
-    const playBtn = h('button', { class: 'flip-btn', type: 'button', title: 'Start / Pause', html: TM.running ? I.pause : I.play, onclick: onPlayPause });
-    const stopBtn = h('button', { class: 'flip-btn', type: 'button', title: 'Reset', html: I.stop, onclick: onReset });
-
-    const actions = h('div', { class: 'flip-actions' }, closeBtn, setBtn, skipBtn, playBtn, stopBtn);
-
-    timerEl = h('div', { class: 'timer' + (TM.compact !== false ? '' : ' standard'), title: 'Drag to move · Tap to peek clock' }, leftCol, actions, peekClockEl);
-    if (TM.pos) {
-      timerEl.style.left = TM.pos.left + 'px';
-      timerEl.style.top = TM.pos.top + 'px';
-      timerEl.style.right = 'auto';
-    }
-
-    // Unified Dragging & Tapping on the widget
-    let isDown = false, hasMoved = false;
-    let startX = 0, startY = 0;
-    let elemLeft = 0, elemTop = 0;
-
-    timerEl.addEventListener('pointerdown', e => {
-      if (e.target.closest('button')) return; // buttons handle their own clicks
-      isDown = true;
-      hasMoved = false;
-      startX = e.clientX;
-      startY = e.clientY;
-      elemLeft = timerEl.offsetLeft;
-      elemTop = timerEl.offsetTop;
-      try { timerEl.setPointerCapture(e.pointerId); } catch {}
-    });
-
-    timerEl.addEventListener('pointermove', e => {
-      if (!isDown) return;
-      const dx = e.clientX - startX;
-      const dy = e.clientY - startY;
-      if (!hasMoved && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) {
-        hasMoved = true;
-      }
-      if (hasMoved) {
-        const pad = 6;
-        const maxW = (overlay.clientWidth || window.innerWidth) - timerEl.offsetWidth - pad;
-        const maxH = (overlay.clientHeight || window.innerHeight) - timerEl.offsetHeight - pad;
-        const newLeft = Math.max(pad, Math.min(maxW, elemLeft + dx));
-        const newTop = Math.max(pad, Math.min(maxH, elemTop + dy));
-        timerEl.style.left = newLeft + 'px';
-        timerEl.style.top = newTop + 'px';
-        timerEl.style.right = 'auto';
-        TM.pos = { left: newLeft, top: newTop };
-      }
-    });
-
-    const onPointerEnd = e => {
-      if (!isDown) return;
-      isDown = false;
-      try { timerEl.releasePointerCapture(e.pointerId); } catch {}
-
-      // If user tapped without dragging, peek clock or double-tap toggle size
-      if (!hasMoved && !e.target.closest('button')) {
-        const now = Date.now();
-        if (now - lastTap < 350) {
-          TM.compact = !TM.compact;
-          timerEl.classList.toggle('standard', !TM.compact);
-          lastTap = 0;
-          clearTimeout(peekTimeout);
-          peekClockEl.style.display = 'none';
-          tick();
-        } else {
-          lastTap = now;
-          showPeekClock();
-        }
-      }
-    };
-
-    timerEl.addEventListener('pointerup', onPointerEnd);
-    timerEl.addEventListener('pointercancel', onPointerEnd);
-
-    const tick = () => {
-      if (!timerEl) return;
-      const isStopwatch = TM.type === 'stopwatch';
-
-      if (isStopwatch) {
-        const ms = tmNow();
-        const s = Math.floor(ms / 1000);
-        const mm = Math.floor(s / 60);
-        const ss = s % 60;
-        leftDigits.textContent = String(mm).padStart(2, '0');
-        rightDigits.textContent = String(ss).padStart(2, '0');
-        roundTag.style.display = 'none';
-        statusTag.textContent = 'STOPWATCH';
-        statusTag.className = 'flip-status-tag';
-      } else {
-        let ms = tmNow();
-        let rem = Math.max(0, (TM.dur || 25 * 60000) - ms);
-
-        if (TM.running && rem <= 0) {
-          beep();
-          timerEl.classList.add('done');
-          setTimeout(() => { if (timerEl) timerEl.classList.remove('done'); }, 3500);
-
-          const maxRounds = TM.loops || 4;
-          const curPreset = (TM.presets || []).find(p => p.name === TM.activeTag);
-          const focusMs = TM.focusDur || (curPreset ? curPreset.dur : 25) * 60000;
-          const breakMs = TM.breakDur || (curPreset ? curPreset.breakDur : 5) * 60000;
-          const shouldAutoStart = TM.autoStart !== false;
-
-          if (TM.mode === 'focus') {
-            const isLast = (TM.round || 1) >= maxRounds;
-            TM.mode = isLast ? 'long' : 'break';
-            TM.dur = isLast ? (breakMs * 3) : breakMs;
-            toast(`Focus round ${TM.round || 1} completed! ${isLast ? 'Long break' : 'Break'} started.`, 5000);
-          } else {
-            const wasLast = TM.mode === 'long' || (TM.round || 1) >= maxRounds;
-            if (wasLast) {
-              TM.running = false;
-              TM.round = 1;
-              TM.mode = 'focus';
-              TM.dur = focusMs;
-              TM.acc = 0;
-              toast(`🎉 All ${maxRounds} rounds completed! Great work!`, 8000);
-              tick();
-              return;
-            } else {
-              TM.round = (TM.round || 1) + 1;
-              TM.mode = 'focus';
-              TM.dur = focusMs;
-              toast(`Break finished! Focus round ${TM.round} started.`, 5000);
-            }
-          }
-
-          TM.acc = 0;
-          TM.t0 = Date.now();
-          TM.running = shouldAutoStart;
-          rem = TM.dur;
-        }
-
-        const s = Math.round(rem / 1000);
-        const mm = Math.floor(s / 60);
-        const ss = s % 60;
-        leftDigits.textContent = String(mm).padStart(2, '0');
-        rightDigits.textContent = String(ss).padStart(2, '0');
-        roundTag.textContent = String(TM.round || 1).padStart(2, '0');
-        roundTag.style.display = 'block';
-        statusTag.textContent = TM.mode === 'focus' ? 'FOCUS' : (TM.mode === 'long' ? 'LONG BREAK' : 'BREAK');
-        statusTag.className = 'flip-status-tag' + (TM.mode !== 'focus' ? ' break-mode' : '');
-      }
-
-      playBtn.innerHTML = TM.running ? I.pause : I.play;
-      playBtn.classList.toggle('active', TM.running);
-      if (TM.running) timerEl.classList.remove('done');
-    };
-
-    overlay.append(timerEl);
-    tick();
-    timerInt = setInterval(tick, 250);
-  }
-
-  function beep() {
-    try {
-      const A = new (window.AudioContext || window.webkitAudioContext)();
-      for (let i = 0; i < 3; i++) {
-        const o = A.createOscillator(), g = A.createGain();
-        o.frequency.value = 880;
-        o.connect(g); g.connect(A.destination);
-        g.gain.setValueAtTime(0.25, A.currentTime + i * 0.35);
-        g.gain.setValueAtTime(0, A.currentTime + i * 0.35 + 0.2);
-        o.start(A.currentTime + i * 0.35);
-        o.stop(A.currentTime + i * 0.35 + 0.22);
-      }
-      setTimeout(() => A.close(), 1500);
-    } catch { /* no sound available */ }
-  }
+  // --- Retro Flip Pomodoro & Clock (extracted to js/pomodoro.js)
+  const { toggleTimer, destroy: destroyTimer } = createPomodoro({ overlay, timerBtn });
 
   // --- notebook versions: how the notebook stood at the start of each writing session (kept on this device).
   // A session is one stretch of work; opening the notebook again within 20 minutes continues the same one.
@@ -6648,17 +6313,16 @@ export async function mountEditor(root, docId, opts = {}) {
     return b;
   }
 
-  // Where a card's question and answer are on its page now (null = its page or its highlight is gone).
-  function cardArea(c) {
-    const pg = pages.find(p => p.id === c.p);
-    if (!pg) return null;
-    if (!c.h) return c.r ? { pg, r: c.r, mk: c.mk } : null;
-    const hs = new Set(c.h), its = pg.items.filter(it => hs.has(it.id));
-    if (!its.length) return null;
-    const u = R.unionBounds(its), w = Math.max(...its.map(it => it.w || 12)); // bounds carry a stroke width of margin
-    const mk = boxOf({ x: u.x + w * 0.4, y: u.y + w * 0.45, w: Math.max(4, u.w - w * 0.8), h: Math.max(4, u.h - w * 0.9) });
-    return { pg, mk, r: clozeRegion(pg, mk), its };
-  }
+  // --- flashcards (extracted to js/flashcards.js)
+  const { cardArea, dueCards, saveCards, cardFromSel, cardsDialog, studyCards } = createFlashcards({
+    getDoc: () => doc,
+    getPages: () => pages,
+    getSel: () => sel,
+    goToRect,
+    queueTray,
+    onSaveCards: () => { docDirty = true; saveSoon(250); },
+    canEdit: () => !readOnly
+  });
 
   // --- the tray along the bottom
   let trayT = 0;
@@ -6867,116 +6531,74 @@ export async function mountEditor(root, docId, opts = {}) {
     }
   }
 
-  // --- flashcards: no AI involved. A card is a question (typed, or a picture with a covered patch) and an answer
-  // that is always a live piece of a page, so it follows later edits. They are scheduled in five boxes.
-  const CARD_DAYS = [0, 1, 3, 7, 16, 35];
-  const boxOf = b => ({ x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h) });
-  // The surroundings shown with a covered highlight: the full width of the page, a few lines above and below.
-  const clozeRegion = (pg, b) => { const y = clamp(b.y - 34, 0, pg.h); return { x: 0, y: Math.round(y), w: pg.w, h: Math.round(Math.min(pg.h, b.y + b.h + 34) - y) }; };
-  const dueCards = () => (doc.cards || []).filter(c => (c.due || 0) <= Date.now() && cardArea(c));
+  // --- flashcards handled by createFlashcards() above
 
-  // Every changed card is stamped (m) and every removed one noted in cardDels, so sync can merge the cards
-  // of two devices one by one (see mergeCards in sync.js).
-  function saveCards(cards) {
-    const now = Date.now(), before = new Map((doc.cards || []).map(c => [c.id, c])), keep = new Set(cards.map(c => c.id));
-    const dels = { ...(doc.cardDels || {}) };
-    for (const id of before.keys()) if (!keep.has(id)) dels[id] = now;
-    for (const id in dels) if (now - dels[id] > 120 * 864e5) delete dels[id];
-    doc.cards = cards.map(c => (before.get(c.id) === c ? c : { ...c, m: now }));
-    doc.cardDels = dels;
-    queueTray();
-    docDirty = true;
-    saveSoon(250);
-  }
-
-  function addCard(c, quiet) {
-    saveCards([...(doc.cards || []), { id: uid(), box: 0, due: 0, ...c }]);
-    if (!quiet) toast('Flashcard added. Study them from More > Flashcards.', 2600);
-  }
-
-  async function cardFromSel() {
-    if (!sel) return;
-    const pg = sel.pv.page, r = boxOf(sel.b);
-    const q = await promptText('Question for this flashcard (the selection is the answer)', '', 'For example: State Newton\'s second law');
-    if (q == null) return;
-    if (q) addCard({ p: pg.id, r, q });
-    else addCard({ p: pg.id, r: clozeRegion(pg, r), mk: r }); // no question typed: hide the selection instead
-  }
-
-  function cardsDialog() {
-    const cards = (doc.cards || []).filter(c => cardArea(c));
-    if (!cards.length) {
-      toast('No flashcards yet. Select something and choose More > Make a flashcard, or make them from More > Highlights.', 5000);
-      return;
+  // --- Ask AI about a full page (uses extracted PDF/typed/handwriting text, or a page snapshot if none yet)
+  async function askPageAiDialog(pv) {
+    if (!pv || !pv.page) return;
+    commitText();
+    const pg = pv.page;
+    const pNum = pages.indexOf(pg) + 1;
+    let cachedText = null, cachedImg = null;
+    async function pagePayload() {
+      if (cachedText !== null || cachedImg !== null) return { text: cachedText || '', image: cachedImg || '' };
+      let t = null, hw = pg.hw || null;
+      if (pg.pdf && !pg.tpl) { try { t = await pageText(pg.pdf.a, pg.pdf.i); } catch {} }
+      try { hw = (await pageIndex(pg.id, pg)) || hw; } catch {}
+      const targets = pageOcrTargets(pg), imgOcr = [];
+      for (const tg of targets) {
+        const lines = await cachedOcr(tg.key);
+        if (lines && lines.length) imgOcr.push({ box: tg.box, lines, bg: tg.bg });
+      }
+      const groups = pageGroups(pg, t, hw, imgOcr);
+      const joined = groups.map(g => g.words.map(w => w.t).join(' ')).join('\n').trim();
+      if (joined.length >= 12) { cachedText = joined; return { text: cachedText, image: '' }; }
+      const c = document.createElement('canvas');
+      await R.renderPageTo(pg, c, Math.min(1100, Math.round(pg.w * 1.6)));
+      const b64 = c.toDataURL('image/jpeg', 0.82).split(',')[1] || '';
+      c.width = c.height = 0;
+      cachedImg = b64;
+      return { text: joined, image: b64 };
     }
-    const due = dueCards();
-    let m = null;
-    m = modal({
-      title: 'Flashcards',
-      body: h('div', null,
-        h('p', { class: 'modal-text' }, `${cards.length} card${cards.length === 1 ? '' : 's'} in this notebook, ${due.length} to review now.`),
-        h('p', { class: 'modal-text small' }, 'Cards you get right come back after 1, 3, 7, 16 and then 35 days. Cards you miss come back the same day.'),
-        h('div', { class: 'row' },
-          h('button', { class: 'btn', type: 'button', onclick: async () => {
-            if (!await confirmBox('Delete all flashcards', `Delete all ${cards.length} flashcards of this notebook? Your pages are not affected.`, 'Delete', true)) return;
-            saveCards([]);
-            m.close();
-          } }, 'Delete all'))),
-      actions: [
-        { label: 'Close' },
-        { label: 'Review all', onClick: () => { studyCards(cards.slice()); } },
-        due.length ? { label: `Study ${due.length} due`, primary: true, onClick: () => { studyCards(due); } } : null
-      ].filter(Boolean)
-    });
-  }
-
-  function studyCards(queue) {
-    let i = 0, shown = false, right = 0, m = null;
-    const body = h('div', { class: 'card-view' });
-    const foot = h('div', { class: 'card-foot' });
-    const grade = g => {
-      const c = queue[i], all = (doc.cards || []).slice(), k = all.findIndex(x => x.id === c.id);
-      if (k >= 0) {
-        const box = g === 0 ? 0 : clamp((c.box || 0) + g, 1, CARD_DAYS.length - 1);
-        all[k] = { ...c, box, due: g === 0 ? Date.now() + 10 * 60e3 : Date.now() + CARD_DAYS[box] * 864e5 };
-        saveCards(all);
+    const presets = [
+      ['Summarize page', 'Summarize this page clearly in 3 to 5 short sentences.'],
+      ['Key points', 'List the main key points from this page clearly.'],
+      ['Explain simply', 'Explain the main concepts on this page in simple words for a student.'],
+      ['Quiz me', 'Create 3 short study quiz questions with answers from this page.']
+    ];
+    let job = 0, lastAns = '';
+    const ansEl = h('div', { class: 'ask-page-ans' }, h('span', { class: 'tsel-wait' }, 'Thinking…'));
+    const inp = h('input', { class: 'inp', type: 'text', placeholder: 'Ask a question about this page…' });
+    const copyBtn = h('button', { class: 'btn sm', type: 'button', disabled: true, onclick: async () => { try { await navigator.clipboard.writeText(lastAns); toast('Copied', 1400); } catch { toast('Could not copy.'); } } }, 'Copy');
+    const chipEls = presets.map(([lbl, q]) => h('button', { class: 'btn sm tsel-tab', type: 'button', onclick: () => { inp.value = ''; run(q); } }, lbl));
+    const form = h('form', { class: 'tsel-ask-form', onsubmit: e => { e.preventDefault(); const q = inp.value.trim(); if (q) run(q); } }, inp, h('button', { class: 'btn sm primary', type: 'submit' }, 'Ask'));
+    async function run(q) {
+      const my = ++job;
+      chipEls.forEach((el, idx) => el.classList.toggle('on', presets[idx][1] === q));
+      ansEl.replaceChildren(h('span', { class: 'tsel-wait' }, 'Thinking…'));
+      copyBtn.disabled = true;
+      try {
+        const pay = await pagePayload();
+        if (my !== job) return;
+        const r = await askQuestion(pay.text, q, pay.image ? { image: pay.image, mimeType: 'image/jpeg' } : {});
+        if (my !== job) return;
+        lastAns = r.text;
+        copyBtn.disabled = false;
+        ansEl.textContent = r.text;
+      } catch (err) {
+        if (my !== job) return;
+        const off = !navigator.onLine || (err && err.message === 'offline');
+        ansEl.replaceChildren(h('span', { class: 'tsel-err' }, off ? 'No internet. Ask AI needs a connection.' : 'Could not get an answer just now.'));
       }
-      if (g) right++;
-      i++;
-      shown = false;
-      draw();
-    };
-    const draw = async () => {
-      if (i >= queue.length) {
-        fill(body, h('p', { class: 'card-done' }, `Done. ${right} of ${queue.length} right.`));
-        fill(foot, h('button', { class: 'btn primary', type: 'button', onclick: () => m.close() }, 'Close'));
-        return;
-      }
-      const c0 = queue[i], A = cardArea(c0);
-      if (!A) { queue.splice(i, 1); draw(); return; } // its highlight was erased since
-      const c = { ...c0, r: A.r, mk: A.mk }, pg = A.pg;
-      const head = h('div', { class: 'card-head' }, `Card ${i + 1} of ${queue.length}`,
-        h('button', { class: 'ic sm danger', type: 'button', title: 'Delete this card', html: I.trash, onclick: () => { saveCards((doc.cards || []).filter(x => x.id !== c.id)); queue.splice(i, 1); shown = false; draw(); } }));
-      const pic = h('canvas', { class: 'card-c' });
-      const k = Math.min(3, 1500 / Math.max(c.r.w, 1));
-      const put = src => { pic.width = src.width; pic.height = src.height; pic.getContext('2d').drawImage(src, 0, 0); };
-      if (!shown) {
-        if (c.q) fill(body, head, h('p', { class: 'card-q' }, c.q));
-        else { fill(body, head, pic); (A.its ? hlShot(pg, A.its, c.mk) : regionCanvas(pg, c.r, k, 0, c.mk)).then(put).catch(() => {}); }
-        fill(foot, h('button', { class: 'btn primary', type: 'button', onclick: () => { shown = true; draw(); } }, 'Show the answer'));
-      } else {
-        fill(body, head, c.q ? h('p', { class: 'card-q' }, c.q) : null, pic);
-        (A.its ? hlShot(pg, A.its) : regionCanvas(pg, c.r, k, c.q ? 6 : 0)).then(put).catch(() => {});
-        fill(foot,
-          h('button', { class: 'btn', type: 'button', onclick: () => { m.close(); goToRect(pg, c.mk || c.r); } }, 'Open the page'),
-          h('button', { class: 'btn danger', type: 'button', onclick: () => grade(0) }, 'Missed'),
-          h('button', { class: 'btn', type: 'button', onclick: () => grade(1) }, 'Got it'),
-          h('button', { class: 'btn primary', type: 'button', onclick: () => grade(2) }, 'Easy'));
-      }
-    };
-    m = modal({ title: 'Study', wide: true, body: h('div', null, body, foot) });
-    m.el.classList.add('xl');
-    draw();
+    }
+    const body = h('div', { class: 'ask-page-body' },
+      h('div', { class: 'tsel-ask-chips' }, chipEls),
+      form,
+      ansEl,
+      h('div', { class: 'tsel-ans-foot' }, h('span', { class: 'tsel-by' }, `Page ${pNum} · Gemini`), copyBtn)
+    );
+    modal({ title: `Ask AI · Page ${pNum}`, wide: true, body });
+    run(presets[0][1]);
   }
 
   // --- replay: watch a page being written again, stroke by stroke
@@ -7884,40 +7506,44 @@ export async function mountEditor(root, docId, opts = {}) {
     const label = prefs.applePencilOnly
       ? 'Finger drawing: off (Apple Pencil only is on)'
       : fd === true ? 'Finger drawing: on' : fd === false ? 'Finger drawing: off' : `Finger drawing: auto (${fingerDraws() ? 'on' : 'off'})`;
+    const hasPdf = pages.some(p => p.pdf && !p.tpl);
     popMenu(anchor, [
-      { label: 'Add a page', icon: I.addPage, onClick: () => addPageAfter(currentPv()) },
-      '-',
-      { label: 'Export as PDF', icon: I.pdf, onClick: exportPdf },
+      {
+        row: [
+          { label: 'Add page', icon: I.addPage, onClick: () => addPageAfter(currentPv()) },
+          { label: 'Export PDF', icon: I.pdf, onClick: exportPdf },
+          { label: 'Ask AI', icon: I.sparkle, onClick: () => askPageAiDialog(currentPv()) }
+        ]
+      },
+      { heading: 'Share & print' },
       !opts.liveShare ? { label: 'Send a copy to a friend', icon: I.send, onClick: async () => { commitText(); await flush().catch(saveFailed); shareNotebook(doc.id); } } : null,
       { label: 'This page as a picture', icon: I.image, onClick: pagePicture },
       { label: 'Print', icon: I.print, onClick: printDialog },
-      '-',
-      // On a wide screen these three have their own buttons in the tool row; a phone has no room for them there.
-      full ? { label: readOnly ? 'Read-only: on' : 'Read-only: off', icon: I.eye, onClick: () => setReadOnly(!readOnly) } : null, // has its own button except in full screen
-      narrow ? { label: 'Timer', icon: I.timer, onClick: () => toggleTimer() } : null,
-      narrow ? { label: 'Find text', icon: I.search, onClick: openFind } : null,
-      narrow ? '-' : null,
-      pages.some(p => p.pdf && !p.tpl) ? { label: 'PDF contents', icon: I.list, onClick: outlineDialog } : null,
-      { label: 'Earlier versions of this notebook', icon: I.history, onClick: versionsDialog },
-      { label: 'History of this page', icon: I.history, onClick: historyDialog },
-      { label: 'Notebook details', icon: I.info, onClick: async () => { commitText(); await flush().catch(saveFailed); detailsDialog('d', doc.id); } },
-      '-',
-      { label: 'Replay this page', icon: I.play, onClick: replayDialog },
+      { heading: 'Study & history' },
+      hasPdf ? { label: 'PDF contents', icon: I.list, onClick: outlineDialog } : null,
       { label: 'Highlights', icon: I.hl, onClick: () => highlightsDialog() },
       { label: 'Tagged items', icon: I.tag, onClick: tagsDialog },
       { label: 'Flashcards' + ((doc.cards || []).length ? ` (${dueCards().length} due)` : ''), icon: I.cards, onClick: cardsDialog },
-      pages.some(p => p.pdf && !p.tpl) ? { label: 'PDF margins and crop', icon: I.crop, onClick: marginDialog } : null,
-      pages.some(p => p.pdf && !p.tpl) ? { label: 'Make the PDF smaller', icon: I.pdf, onClick: shrinkDialog } : null,
-      { label: split ? 'Show another notebook beside' : 'Open another notebook beside', icon: I.split, onClick: openBeside },
-      split ? { label: 'Close the other notebook', icon: I.close, onClick: () => { location.hash = '#/d/' + doc.id; } } : null,
-      '-',
+      { label: 'Replay this page', icon: I.play, onClick: replayDialog },
+      { label: 'Earlier versions of this notebook', icon: I.history, onClick: versionsDialog },
+      { label: 'History of this page', icon: I.history, onClick: historyDialog },
+      { label: 'Notebook details', icon: I.info, onClick: async () => { commitText(); await flush().catch(saveFailed); detailsDialog('d', doc.id); } },
+      { heading: 'Page & view' },
+      // On a wide screen these three have their own buttons in the tool row; a phone has no room for them there.
+      full ? { label: readOnly ? 'Read-only: on' : 'Read-only: off', icon: I.eye, onClick: () => setReadOnly(!readOnly) } : null,
+      narrow ? { label: 'Timer', icon: I.timer, onClick: () => toggleTimer() } : null,
+      narrow ? { label: 'Find text', icon: I.search, onClick: openFind } : null,
+      { label: 'Page template', icon: I.template, onClick: templateDialog },
       { label: ruler ? 'Put the ruler away' : 'Ruler', icon: I.ruler, onClick: toggleRuler },
       { label: zw ? 'Close the zoom window' : 'Zoom window', icon: I.zoomwin, onClick: () => toggleZoom() },
       { label: hz ? 'Pages: side by side' : 'Pages: down the screen', icon: I.flow, onClick: () => setFlow(hz ? 'v' : 'h') },
-      '-',
-      { label: 'Page template', icon: I.template, onClick: templateDialog },
       { label: hz ? 'Fit whole page' : 'Fit page width', icon: I.fit, onClick: fitWidth },
-      { label: full ? 'Leave full screen' : 'Full screen', icon: full ? I.fullExit : I.full, onClick: () => setFull(!full) },
+      narrow ? { label: full ? 'Leave full screen' : 'Full screen', icon: full ? I.fullExit : I.full, onClick: () => setFull(!full) } : null,
+      { label: split ? 'Show another notebook beside' : 'Open another notebook beside', icon: I.split, onClick: openBeside },
+      split ? { label: 'Close the other notebook', icon: I.close, onClick: () => { location.hash = '#/d/' + doc.id; } } : null,
+      hasPdf ? { label: 'PDF margins and crop', icon: I.crop, onClick: marginDialog } : null,
+      hasPdf ? { label: 'Make the PDF smaller', icon: I.pdf, onClick: shrinkDialog } : null,
+      { heading: 'Writing & pencil' },
       {
         label: 'Scribble to erase: ' + (prefs.scribble !== false ? 'on' : 'off'), icon: I.eraser, onClick: () => {
           prefs.scribble = prefs.scribble === false;
@@ -8228,9 +7854,11 @@ export async function mountEditor(root, docId, opts = {}) {
     clearTimeout(sbFadeTimer);
     clearTimeout(spellTimer);
     clearTimeout(posT);
+    for (const c of liveCursors.values()) clearTimeout(c.timer);
+    liveCursors.clear();
     ro.disconnect();
     if (thumbObs) thumbObs.disconnect();
-    clearInterval(timerInt);
+    destroyTimer();
     window.removeEventListener('keydown', onKey);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('paste', onNativePaste);
@@ -8284,6 +7912,10 @@ export async function mountEditor(root, docId, opts = {}) {
     }
     if (m.type === 'revoked') {
       toast('Live share was ended by the owner.', 3500);
+      return;
+    }
+    if (m.type === 'cursor') {
+      showRemoteCursor(m);
       return;
     }
     if (m.delta && m.pageId) {

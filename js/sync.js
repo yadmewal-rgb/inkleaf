@@ -10,15 +10,15 @@
 //   device asks for what changed. A page edited on two devices is merged stroke by stroke, so nothing is lost.
 // - Sign-in: Google, once per device. The service then gives this device its own key, which does not expire.
 import { db, assetIdsOf, loadPages } from './db.js';
-import { h, uid, bus, loadScript, downloadBlob, bufToB64, b64ToBuf, editedAt } from './util.js';
-import { modal, toast, confirmBox, busy } from './ui.js';
+import { h, uid, bus, loadScript, downloadBlob, bufToB64, b64ToBuf, editedAt, ACCENTS, applyAppearance, getAppearance } from './util.js';
+import { modal, toast, confirmBox, busy, chipGroup } from './ui.js';
 import { I } from './icons.js';
 import { countedFetch, countSocket, driveTrack, trackDownload, dataNow, speedNow, memoryNow, driveNow, resetData, badgeOn, setBadgeOn, fmtBytes, fmtSpeed, fmtAgo, fmtLeft } from './meters.js';
-import { hwOn, setHwOn, status as hwStatus, setCloudOcr, setDirectOcrReport, getHwUsage, setHwLimit, setHwModel, getHwModelConfig, getActiveHwModel, formatModelName, updateHwUsageFromServer } from './hwsearch.js';
+import { hwOn, setHwOn, status as hwStatus, setCloudOcr, setDirectOcrReport, setGuestCheck, getHwUsage, setHwLimit, setHwModel, getHwModelConfig, getActiveHwModel, formatModelName, updateHwUsageFromServer } from './hwsearch.js';
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB21';
+export const APP_VER = 'vB22';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -571,6 +571,7 @@ async function annWork(opts) {
     const todo = [];
     let all = 0, fresh = 0;
     for (const doc of docs) {
+      if (isGuestDoc(doc)) continue;
       const copies = remote.get(doc.id) || [];
       if (annBinned(doc, folders)) {
         for (const c of copies) await drive(`/drive/v3/files/${c.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) });
@@ -1117,6 +1118,32 @@ async function drivePull() {
   return changed;
 }
 
+// Quietly remove stale Drive sync files (`r_`) once Cloudflare is active and they are over 30 days old
+// (or permanently deleted records already synced). Runs at most once a day, max 20 deletes per pass.
+async function cleanDriveRecords() {
+  if (viaDrive() || bridge || !ready() || !(await driveToken().catch(() => null))) return;
+  const last = (await db.getMeta('driveCleanAt')) || 0;
+  if (Date.now() - last < 864e5) return;
+  await db.setMeta('driveCleanAt', Date.now());
+  const cutoff = Date.now() - 30 * 864e5;
+  const q = encodeURIComponent(`appProperties has { key='ink' and value='r' } and trashed = false and modifiedTime < '${new Date(cutoff).toISOString()}'`);
+  const j = await (await drive(`/drive/v3/files?spaces=appDataFolder&pageSize=40&q=${q}&fields=files(id,modifiedTime,appProperties)`)).json();
+  let removed = 0;
+  for (const f of (j.files || [])) {
+    if (removed >= 20) break;
+    const p = f.appProperties || {};
+    if (!p.k || !p.id || !STORES[p.k]) continue;
+    const L = await db.get(STORES[p.k], p.id);
+    const name = p.k + '_' + p.id;
+    const synced = !L || L.deleted || (st[name] && st[name].lm >= (L.modified || 0));
+    if (!synced) continue;
+    await drive('/drive/v3/files/' + f.id, { method: 'DELETE' }).catch(() => {});
+    delete dst[name];
+    removed++;
+  }
+  if (removed) saveDriveState();
+}
+
 // A look at Drive every 5 minutes, quietly: has another device chosen (or left) "Google Drive only"? And, while sync
 // goes through Cloudflare, anything that came by Drive.
 function driveLook() {
@@ -1126,6 +1153,7 @@ function driveLook() {
     try {
       await readSharedSpeed();
       if (!viaDrive() && await drivePull()) bus.emit('synced');
+      if (!viaDrive() && !bridge) await cleanDriveRecords();
     } catch (e) { console.warn('Looking at Google Drive failed', e); }
   });
 }
@@ -1303,6 +1331,7 @@ setCloudOcr(syncOcr);
 setDirectOcrReport(() => {
   if (session && !off && navigator.onLine) call('/usage-ocr', { method: 'POST' }).catch(() => {});
 });
+setGuestCheck(isGuestDoc);
 
 // ---------------------------------------------------------------- blobs on the service
 const canZip = typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
@@ -1841,8 +1870,12 @@ async function fullPass() {
     }
     await pool(6, locals, async L => { if ((kind === 'd' ? guests.has(L.id) : kind === 'p' && guests.has(L.docId)) || !unsent(kind, L)) return; await pushRecord(kind, L); });
   }
+  const allPages = await db.all('pages');
+  const guestAssetIds = assetIdsOf(allPages.filter(p => guests.has(p.docId)));
+  const ownAssetIds = assetIdsOf(allPages.filter(p => !guests.has(p.docId)));
+  const guestOnlyAsset = id => guestAssetIds.has(id) && !ownAssetIds.has(id);
   if (viaDrive()) { // removed files wait for Cloudflare; new ones go to Drive
-    for (const id of await db.keys('assets')) if (!st['a_' + id] && !dst['a_' + id]) queueAsset(id, 'up');
+    for (const id of await db.keys('assets')) if (!guestOnlyAsset(id) && !st['a_' + id] && !dst['a_' + id]) queueAsset(id, 'up');
     if (serviceOk('share')) for (const d of await db.all('docs')) { // friends read shared notebooks from Cloudflare (vB13)
       if (d.deleted || guests.has(d.id) || !(await isSharedDoc(d.id))) continue;
       try { await sendSharedToCf(d.id); } catch (e) { if (!e.quota) console.warn('A shared notebook did not reach Cloudflare now', e); }
@@ -1862,7 +1895,7 @@ async function fullPass() {
   // Every file here goes to Drive once it is linked (files older versions put on the sync service move across);
   // files the pages use but this device lacks are fetched.
   const linked = !!(await driveToken().catch(() => null));
-  for (const id of await db.keys('assets')) if (!assetPlaced(st['a_' + id], linked)) queueAsset(id, 'up');
+  for (const id of await db.keys('assets')) if (!guestOnlyAsset(id) && !assetPlaced(st['a_' + id], linked)) queueAsset(id, 'up');
   if (bridge && linked) { // vB11: pictures on pages changed lately reach the devices on Drive too
     const ids = new Set();
     for (const p of await db.all('pages')) if (!p.deleted && (p.modified || 0) > driveSince) {
@@ -2253,7 +2286,13 @@ export async function pushUserSettings({ geminiKey, geminiModel }) {
 export async function exportBackup() {
   const b = busy('Building backup...');
   try {
-    const [folders, docs, pages, assets] = await Promise.all(['folders', 'docs', 'pages', 'assets'].map(s => db.all(s)));
+    const [folders, allDocs, allPages, allAssets] = await Promise.all(['folders', 'docs', 'pages', 'assets'].map(s => db.all(s)));
+    const guestIds = new Set(allDocs.filter(isGuestDoc).map(d => d.id));
+    const docs = allDocs.filter(d => !guestIds.has(d.id));
+    const pages = allPages.filter(p => !guestIds.has(p.docId));
+    const guestOnlyAssets = assetIdsOf(allPages.filter(p => guestIds.has(p.docId)));
+    const ownAssets = assetIdsOf(pages);
+    const assets = allAssets.filter(a => !guestOnlyAssets.has(a.id) || ownAssets.has(a.id));
     const data = {
       app: 'inkleaf', version: 1, exported: Date.now(), folders, docs, pages,
       assets: assets.map(a => (a.data ? { ...a, data: bufToB64(a.data) } : a))
@@ -2430,6 +2469,20 @@ export function sendLiveDelta(docId, pageId, delta) {
       ws.send(JSON.stringify({ live: true, docId, pageId, delta }));
     } catch {}
   }
+}
+
+const cursorId = uid();
+let lastCursorSent = 0;
+export function sendLiveCursor(docId, pageId, x, y, isGuest = false) {
+  const now = performance.now();
+  if (now - lastCursorSent < 120) return;
+  const sock = isGuest ? guestWs : ws;
+  if (!sock || sock.readyState !== WebSocket.OPEN) return;
+  if (!isGuest && !liveShared.has(docId)) return;
+  lastCursorSent = now;
+  try {
+    sock.send(JSON.stringify({ live: true, type: 'cursor', docId, pageId, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, cid: cursorId }));
+  } catch {}
 }
 
 function joinBuffers(bufs) {
@@ -4051,6 +4104,22 @@ export async function openSettings() {
   syncSecRef = syncSec;
   speedKey = '';
   drawSpeed();
+
+  const lookBox = h('div', { class: 'look-box' });
+  const lookSec = sec('look', 'Appearance', false, lookBox);
+  const drawLook = () => {
+    const cur = getAppearance();
+    lookSec.setNote(`${cur.theme[0].toUpperCase() + cur.theme.slice(1)} · ${(ACCENTS.find(a => a.id === cur.accent) || ACCENTS[0]).label}`);
+    lookBox.replaceChildren(
+      chipGroup('Theme', [
+        { v: 'auto', label: 'Auto (System)' },
+        { v: 'light', label: 'Light' },
+        { v: 'dark', label: 'Dark' }
+      ], cur.theme, v => { applyAppearance({ theme: v }); drawLook(); }),
+      chipGroup('Accent colour', ACCENTS.map(a => ({ v: a.id, label: a.label, swatch: a.swatch })), cur.accent, v => { applyAppearance({ accent: v }); drawLook(); })
+    );
+  };
+  drawLook();
   const m = modal({
     title: 'Settings (' + APP_VER + ')',
     wide: true,
@@ -4078,6 +4147,7 @@ export async function openSettings() {
         }, 'Check for updates')
       ),
       accountCard,
+      lookSec,
       syncSec,
       devicesSec,
       allowedSec,
@@ -4135,12 +4205,14 @@ export async function autoBackup(force) {
     if (force || Date.now() - last >= BK_EVERY) {
       const [folders, docs, pages] = await Promise.all(['folders', 'docs', 'pages'].map(s => db.all(s)));
       const live = r => !r.deleted;
-      const D = docs.filter(live);
+      const guestIds = new Set(docs.filter(isGuestDoc).map(d => d.id));
+      const D = docs.filter(d => live(d) && !guestIds.has(d.id));
+      const P = pages.filter(p => live(p) && !guestIds.has(p.docId));
       if (D.some(d => !d.sys)) {
         const t = Date.now();
         const text = JSON.stringify({
           app: 'inkleaf', version: 1, kind: 'auto', exported: t,
-          folders: folders.filter(live), docs: D.map(({ thumb, ...d }) => d), pages: pages.filter(live)
+          folders: folders.filter(live), docs: D.map(({ thumb, ...d }) => d), pages: P
         });
         await db.setMeta('autobk:' + t, text);
         // The service name gets a random tail, so two devices backing up in the same millisecond do not overwrite each other.
@@ -4185,10 +4257,13 @@ async function driveDaily(force) {
   const last = (await db.getMeta('driveCopy')) || 0;
   if (!force && Date.now() - last < DRIVE_EVERY) return;
   const [folders, docs, pages] = await Promise.all(['folders', 'docs', 'pages'].map(s => db.all(s)));
-  const live = r => !r.deleted, D = docs.filter(live);
+  const live = r => !r.deleted;
+  const guestIds = new Set(docs.filter(isGuestDoc).map(d => d.id));
+  const D = docs.filter(d => live(d) && !guestIds.has(d.id));
+  const P = pages.filter(p => live(p) && !guestIds.has(p.docId));
   if (!D.some(d => !d.sys)) return;
   const t = Date.now();
-  const text = JSON.stringify({ app: 'inkleaf', version: 1, kind: 'auto', exported: t, folders: folders.filter(live), docs: D.map(({ thumb, ...d }) => d), pages: pages.filter(live) });
+  const text = JSON.stringify({ app: 'inkleaf', version: 1, kind: 'auto', exported: t, folders: folders.filter(live), docs: D.map(({ thumb, ...d }) => d), pages: P });
   await driveUpload(null, new Blob([text]), 'application/json', String(D.filter(d => !d.sys && !d.trashed).length), `zbackup-${t}.json`);
   for (const f of (await driveBackups()).slice(DRIVE_KEEP)) await drive('/drive/v3/files/' + f.id, { method: 'DELETE' }).catch(() => {});
   await db.setMeta('driveCopy', t);

@@ -6,7 +6,7 @@
 // - search:    Google Search via Gemini grounding (with clickable source links), or Wikipedia summary + picture
 import { countedFetch } from './meters.js';
 import { call } from './sync.js';
-import { MODEL_CASCADE, getActiveHwModel } from './hwsearch.js';
+import { MODEL_CASCADE, getActiveHwModel, reportDirectAi } from './hwsearch.js';
 
 export const LANGS = [
   ['hi', 'Hindi'], ['en', 'English'], ['mr', 'Marathi'], ['bn', 'Bengali'], ['gu', 'Gujarati'], ['pa', 'Punjabi'],
@@ -23,9 +23,13 @@ async function getJson(url) {
 }
 
 // The words Gemini is asked about (the same wording as the server's /ai/explain).
-export function aiPrompt(kind, text, { to = 'hi', context = '' } = {}) {
+export function aiPrompt(kind, text, { to = 'hi', context = '', question = '' } = {}) {
   if (kind === 'translate') return `Translate the following text into ${langName(to)}. Return ONLY the translation, with no notes or quotes.\n\n${text}`;
   if (kind === 'search') return `Search Google for: "${text}"${context ? ` (from this passage: "${context}")` : ''}. Give a clear, accurate summary for a student in 2 to 4 short sentences. Plain text only, no markdown or asterisks.`;
+  if (kind === 'ask') {
+    const q = String(question || 'Explain this simply for a student.').slice(0, 400).trim();
+    return `You are a helpful study assistant. Answer the student's question clearly in plain text (no markdown or asterisks, 3 to 6 short sentences or numbered points). Question: "${q}"${text ? `\n\nNotes / Passage:\n${text}` : ''}${context ? `\n\nSurrounding context:\n${context}` : ''}`;
+  }
   return `Explain the meaning of the text below in simple English for a student, in at most 80 words.${context ? ` It comes from this passage, so give the meaning it has there (for a legal or technical term, its meaning in that field): "${context}"` : ''} Plain text only, no markdown.\n\nText: ${text}`;
 }
 
@@ -50,7 +54,9 @@ function extractSources(j) {
 }
 
 function geminiPayload(kind, text, opts) {
-  const body = { contents: [{ parts: [{ text: aiPrompt(kind, text, opts) }] }], generationConfig: { temperature: 0.2 } };
+  const parts = [{ text: aiPrompt(kind, text, opts) }];
+  if (opts && opts.image) parts.push({ inline_data: { mime_type: opts.mimeType || 'image/jpeg', data: opts.image } });
+  const body = { contents: [{ parts }], generationConfig: { temperature: 0.2 } };
   if (kind === 'search') body.tools = [{ google_search: {} }];
   return body;
 }
@@ -71,7 +77,7 @@ async function askAiRaw(kind, text, opts = {}) {
         if (r.ok) {
           const j = await r.json();
           const out = cleanPlain(j?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join(''));
-          if (out) return { text: out, sources: kind === 'search' ? extractSources(j) : [] };
+          if (out) { reportDirectAi(); return { text: out, sources: kind === 'search' ? extractSources(j) : [] }; }
         }
         if (r.status !== 400 && r.status !== 404 && r.status !== 429 && r.status !== 503) break;
       } catch { break; }
@@ -80,7 +86,15 @@ async function askAiRaw(kind, text, opts = {}) {
   const r = await call('/ai/explain', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind, text: text.slice(0, 2000), to: opts.to || 'hi', context: (opts.context || '').slice(0, 600) })
+    body: JSON.stringify({
+      kind,
+      text: String(text || '').slice(0, kind === 'ask' ? 12000 : 2000),
+      to: opts.to || 'hi',
+      context: (opts.context || '').slice(0, 600),
+      question: opts.question ? String(opts.question).slice(0, 400) : undefined,
+      image: opts.image || undefined,
+      mimeType: opts.mimeType || undefined
+    })
   });
   const j = await r.json().catch(() => null);
   if (!r.ok || !j || !j.text) {
@@ -101,6 +115,12 @@ export async function askAi(kind, text, opts = {}) {
 export async function webSearch(text, context = '') {
   const r = await askAiRaw('search', text, { context });
   return { text: r.text, sources: r.sources, by: 'Google Search' };
+}
+
+// Ask AI any study question about selected text or a full page (text or image fallback).
+export async function askQuestion(text, question, opts = {}) {
+  const r = await askAiRaw('ask', text, { ...opts, question });
+  return { text: r.text, by: 'Gemini' };
 }
 
 export async function translate(text, to = 'hi') {
@@ -220,6 +240,7 @@ export async function ocrPhotoLines(b64, mimeType = 'image/jpeg') {
         if (r.ok) {
           const j = await r.json();
           const raw = (j?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+          reportDirectAi();
           return parseOcrLines(raw);
         }
         if (r.status !== 400 && r.status !== 404 && r.status !== 429 && r.status !== 503) break;

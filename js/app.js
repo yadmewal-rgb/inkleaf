@@ -4,7 +4,9 @@ import { initSync, openSettings, fetchLiveDoc, liveLocal, dropLiveCopy, openLive
 import { promptScanPhotos, isImageFile } from './scan.js';
 import { toast } from './ui.js';
 import { db } from './db.js';
-import { h, bus } from './util.js';
+import { h, bus, applyAppearance } from './util.js';
+
+applyAppearance();
 
 const root = document.getElementById('app');
 let current = null;

@@ -490,6 +490,16 @@ export class User extends DurableObject {
     return this._dailyUsage;
   }
 
+  recordOcr(count = 1) {
+    if (!count) return this.trackUsage(false, 0, false);
+    const u = this.trackUsage(false, 0, false);
+    u.ocrCalls = (u.ocrCalls || 0) + count;
+    this._usageUnsaved = 0;
+    try { this.kvSet('usage_' + u.date, JSON.stringify(u)); } catch { /* rows written used up: the count waits */ }
+    this._geminiUsed = true;
+    return u;
+  }
+
   usageHeaders() {
     const today = new Date().toISOString().slice(0, 10);
     const u = this._dailyUsage && this._dailyUsage.date === today ? this._dailyUsage : { cfCalls: 0, ocrCalls: 0 };
@@ -543,10 +553,12 @@ export class User extends DurableObject {
       const isInternal = p[0] === 'registry' || p[0] === 'config' || p[0] === 'usage';
       if (isInternal) return await this._fetch(req);
 
-      const isGemini = p[0] === 'ocr' || (p[0] === 'ai' && p[1] === 'outline') || p[0] === 'usage-ocr';
-      const u = this.trackUsage(isGemini, 1);
+      this._geminiUsed = false;
+      const u = this.trackUsage(false, 0);
 
       const resp = await this._fetch(req);
+      const isGemini = !!this._geminiUsed;
+      this._geminiUsed = false;
       const isStrongMutation = (p[0] === 'blob' && (req.method === 'DELETE' || p[1] === 'a')) || p[0] === 'commit';
       if (isGemini || isStrongMutation || !this._lastGlobalDate || this._lastGlobalDate !== u.date || (u.cfCalls - (this._lastGlobalCf || 0) >= 10)) {
         this.ctx.waitUntil(this.syncGlobalUsage(isGemini || isStrongMutation));
@@ -1174,6 +1186,7 @@ export class User extends DurableObject {
         return json({ error: 'gemini-failed', detail: err.slice(0, 200) }, 502);
       }
 
+      this.recordOcr(1);
       const data = await res.json();
       const raw = (data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
       if (isPhoto) {
@@ -1245,6 +1258,7 @@ Return ONLY the valid JSON array without commentary or code fences.`;
           });
         }
         if (res.ok) {
+          this.recordOcr(1);
           const j = await res.json();
           const raw = (j?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
           const parsed = JSON.parse(raw);
@@ -1258,24 +1272,32 @@ Return ONLY the valid JSON array without commentary or code fences.`;
       return json({ ok: true, outline: [] });
     }
 
-    // POST /ai/explain : words chosen by holding on them (vB20/vB21): translation, meaning, or Google Search.
+    // POST /ai/explain : words/pages chosen by holding on them (vB20/vB21/vB22): translation, meaning, search, or Ask AI.
     if (p[0] === 'ai' && p[1] === 'explain' && req.method === 'POST') {
       const apiKey = this.kvGet('geminiKey') || this.env.GEMINI_KEY;
       if (!apiKey) return json({ error: 'no-gemini-key' }, 501);
       const body = await req.json().catch(() => ({}));
-      const text = String(body.text || '').slice(0, 2000).trim();
-      if (!text) return json({ error: 'no-text' }, 400);
+      const isAsk = body.kind === 'ask';
+      const text = String(body.text || '').slice(0, isAsk ? 12000 : 2000).trim();
+      const image = isAsk && typeof body.image === 'string' ? body.image : '';
+      const mimeType = body.mimeType || 'image/jpeg';
+      if (!text && !image) return json({ error: 'no-text' }, 400);
       const LANG = { hi: 'Hindi', en: 'English', mr: 'Marathi', bn: 'Bengali', gu: 'Gujarati', pa: 'Punjabi', ta: 'Tamil', te: 'Telugu', kn: 'Kannada', ml: 'Malayalam', or: 'Odia', ur: 'Urdu', ne: 'Nepali', sa: 'Sanskrit', fr: 'French', de: 'German', es: 'Spanish', ar: 'Arabic', ru: 'Russian', ja: 'Japanese', 'zh-CN': 'Chinese' };
       const to = LANG[body.to] || 'Hindi', context = String(body.context || '').slice(0, 600).replace(/"/g, "'");
+      const question = String(body.question || 'Explain this simply for a student.').slice(0, 400).trim();
       const isSearch = body.kind === 'search';
       const prompt = body.kind === 'translate'
         ? `Translate the following text into ${to}. Return ONLY the translation, with no notes or quotes.\n\n${text}`
         : isSearch
           ? `Search Google for: "${text}"${context ? ` (from this passage: "${context}")` : ''}. Give a clear, accurate summary for a student in 2 to 4 short sentences. Plain text only, no markdown or asterisks.`
-          : `Explain the meaning of the text below in simple English for a student, in at most 80 words.${context ? ` It comes from this passage, so give the meaning it has there (for a legal or technical term, its meaning in that field): "${context}"` : ''} Plain text only, no markdown.\n\nText: ${text}`;
+          : isAsk
+            ? `You are a helpful study assistant. Answer the student's question clearly in plain text (no markdown or asterisks, 3 to 6 short sentences or numbered points). Question: "${question}"${text ? `\n\nNotes / Passage:\n${text}` : ''}${context ? `\n\nSurrounding context:\n${context}` : ''}`
+            : `Explain the meaning of the text below in simple English for a student, in at most 80 words.${context ? ` It comes from this passage, so give the meaning it has there (for a legal or technical term, its meaning in that field): "${context}"` : ''} Plain text only, no markdown.\n\nText: ${text}`;
       const reqModel = this.kvGet('geminiModel') || 'gemini-4-hydrogen';
       const model = GEMINI_MODELS.has(reqModel) ? reqModel : 'gemini-4-hydrogen';
-      const payload = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2 } };
+      const parts = [{ text: prompt }];
+      if (image) parts.push({ inline_data: { mime_type: mimeType, data: image } });
+      const payload = { contents: [{ parts }], generationConfig: { temperature: 0.2 } };
       if (isSearch) payload.tools = [{ google_search: {} }];
       const ask = m => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
         method: 'POST',
@@ -1286,6 +1308,7 @@ Return ONLY the valid JSON array without commentary or code fences.`;
         let res = await ask(model);
         if (!res.ok && model !== 'gemini-3.5-flash-lite') res = await ask('gemini-3.5-flash-lite');
         if (!res.ok) return json({ error: 'gemini-failed', detail: (await res.text().catch(() => '')).slice(0, 200) }, 502);
+        this.recordOcr(1);
         const j = await res.json();
         const out = (j?.candidates?.[0]?.content?.parts?.map(x => x.text || '').join('') || '').trim();
         if (!out) return json({ error: 'empty' }, 502);
@@ -1410,7 +1433,7 @@ Return ONLY the valid JSON array without commentary or code fences.`;
     }
 
     if (p[0] === 'usage-ocr' && req.method === 'POST') {
-      const u = this.trackUsage(false, 0, false);
+      const u = this.recordOcr(1);
       return json({ ok: true, ocrCallsToday: u?.ocrCalls || 0 });
     }
 
@@ -1536,14 +1559,25 @@ Return ONLY the valid JSON array without commentary or code fences.`;
       let h = m.token ? await this.session(m.token) : null;
       if (h && !(await this.allowedNow())) { this.revokeAll(); h = null; }
       if (h) {
-        ws.serializeAttachment({ ok: true, h });
+        ws.serializeAttachment({ ok: true, h, email: String(this.kvGet('email') || '') });
         ws.send(JSON.stringify({ hello: true, s: this.seq() }));
       } else ws.close(4001, 'signin');
       return;
     }
     if (m.ping) { ws.send(JSON.stringify({ pong: true, s: this.seq() })); return; }
-    // Live ink streaming across the share room
+    // Live ink & cursor streaming across the share room
     if (m.live && m.docId) {
+      if (m.type === 'cursor') {
+        if (a.guest && (!a.canWrite || m.docId !== a.docId)) return;
+        const rawWho = String(a.email || (a.guest ? 'Friend' : 'Owner')).split('@')[0] || (a.guest ? 'Friend' : 'Owner');
+        this.broadcastLive(m.docId, {
+          live: true, type: 'cursor', docId: m.docId, pageId: m.pageId,
+          x: Number(m.x), y: Number(m.y),
+          cid: String(m.cid || 'peer').slice(0, 32),
+          who: rawWho.slice(0, 24)
+        }, ws);
+        return;
+      }
       if (a.guest && (!a.canWrite || m.docId !== a.docId || !m.delta)) return; // guests: edits only, and only to the shared notebook
       this.broadcastLive(m.docId, m, ws);
     }

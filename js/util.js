@@ -152,3 +152,40 @@ export function b64ToBuf(b64) {
   for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
   return u.buffer;
 }
+
+export const ACCENTS = [
+  { id: 'forest', label: 'Forest', swatch: '#2f6f5e' },
+  { id: 'ocean', label: 'Ocean', swatch: '#1c7ed6' },
+  { id: 'indigo', label: 'Indigo', swatch: '#5c4ae4' },
+  { id: 'coral', label: 'Coral', swatch: '#d9480f' },
+  { id: 'plum', label: 'Plum', swatch: '#9c36b5' }
+];
+
+export function getAppearance() {
+  let theme = 'auto', accent = 'forest';
+  try {
+    const t = localStorage.getItem('inkleaf.theme');
+    if (t === 'light' || t === 'dark' || t === 'auto') theme = t;
+    const a = localStorage.getItem('inkleaf.accent');
+    if (ACCENTS.some(x => x.id === a)) accent = a;
+  } catch {}
+  return { theme, accent };
+}
+
+export function applyAppearance(next) {
+  const cur = getAppearance();
+  const theme = next && next.theme ? next.theme : cur.theme;
+  const accent = next && next.accent ? next.accent : cur.accent;
+  try {
+    if (theme === 'auto') localStorage.removeItem('inkleaf.theme');
+    else localStorage.setItem('inkleaf.theme', theme);
+    if (accent === 'forest') localStorage.removeItem('inkleaf.accent');
+    else localStorage.setItem('inkleaf.accent', accent);
+  } catch {}
+  const root = document.documentElement;
+  if (theme === 'light' || theme === 'dark') root.dataset.theme = theme;
+  else delete root.dataset.theme;
+  if (accent && accent !== 'forest') root.dataset.accent = accent;
+  else delete root.dataset.accent;
+  return { theme, accent };
+}

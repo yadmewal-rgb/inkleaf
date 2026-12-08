@@ -194,6 +194,12 @@ let cloudOcrFn = null;
 export const setCloudOcr = fn => { cloudOcrFn = fn; };
 let directOcrReportFn = null;
 export const setDirectOcrReport = fn => { directOcrReportFn = fn; };
+export function reportDirectAi() {
+  recordHwCall(0);
+  if (directOcrReportFn) directOcrReportFn();
+}
+let guestCheckFn = null;
+export const setGuestCheck = fn => { guestCheckFn = fn; };
 
 function imgToBase64(img) {
   if (!img) return '';
@@ -874,7 +880,7 @@ async function run() {
 export async function indexAll() {
   if (!hwOn()) return;
   const [docs, pages] = await Promise.all([db.all('docs'), db.all('pages')]);
-  const live = new Set(docs.filter(d => !d.deleted && !d.trashed).map(d => d.id));
+  const live = new Set(docs.filter(d => !d.deleted && !d.trashed && !(guestCheckFn && guestCheckFn(d))).map(d => d.id));
   const todo = [];
   for (const pg of pages) {
     if (pg.deleted || pg.trashed || !live.has(pg.docId)) continue;
