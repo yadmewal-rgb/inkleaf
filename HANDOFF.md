@@ -1,6 +1,29 @@
 # Handoff
 
-**Written:** 2026-12-08 22:46 IST, by agy (Antigravity). **State:** **vB23 BUILT LOCALLY (NOT PUSHED — `HEAD` at `b1bfd81`, 9 commits ahead of live `vB22` at `72f7d4a`)**.
+**Written:** 2026-12-08 night, by Claude Code. **State:** vB23 still LOCAL only (not pushed); live is vB22 (72f7d4a).
+- Owner asked Claude to review agy's vB23, then "yes fix 1 to 4". Commit a3699f4 (local):
+  1. Cap: indexing may use **30%** of the day's Gemini limit during the day (`DAY_CAP`), up to **95%** only in the
+     last 3.5 h before Google's reset (`BOOST_CAP`, switch "Use what is left ..."). Was 80% at any hour (used the day
+     up at once; owner's idea was the leftover before the reset, 1:30 PM IST in winter).
+  2. One device at a time: turn file `ai_lock.json` in the Drive app folder `{dev, on, at, day, calls}`; written about
+     once a minute while indexing (`claimTurn`), fresh = 3 min; another device waits ("Your other device is
+     indexing now"), and a device taking over adopts the day's call count. No Drive (not signed in) = works alone.
+     Test switches `_setDeepDev`, `_setLockWait`, `_claimTurn`, `_releaseTurn`.
+  3. A page whose PDF/picture is not on this device: skipped (status `skipped`), tried again next run; was saved as
+     an empty record for good. An unreadable OCR answer is no longer cached as `[]`.
+  4. Cap/rate limit in the middle of a page: waits (guards) and redoes the same page; was: the run ended. Rate limit
+     waits 10 min, then the model cascade starts from the top again (`resetSessionActiveModel`).
+- Checks: `--quick` 101/101 (one earlier run hit the known Miniflare "fetch failed" flake; rerun passed). New
+  browser checks (writing: wait at cap + missing file; devices: turn file) **NOT RUN YET**: they need the owner's
+  Chrome tab (`tests/check.cmd`, ask first).
+- Not fixed (owner chose 1-4 only): Studio re-reads the whole library after every page (may be slow on iPad); the
+  "0 Cloudflare calls" badge (Drive pass comes from Cloudflare about once an hour); Translate / one-word Meaning were
+  already free, so the index mostly spends Gemini calls (gain: offline, speed, search).
+- Next: owner OK -> `tests/check.cmd`; then owner decides on "push"; after a push `tests/after-publish.cmd`.
+
+---
+
+**Earlier, 2026-12-08 22:46 IST, by agy (Antigravity).** **State:** **vB23 BUILT LOCALLY (NOT PUSHED — `HEAD` at `b1bfd81`, 9 commits ahead of live `vB22` at `72f7d4a`)**.
 - **What the owner asked:** "is it possible to indexing any pdf or notebooks deeply with AI with remaining free AI usage limit after midnight before the limit resets so that features like translate , meaning and other can work fast and better and daily limit wont exhaust ? . tell me if it can be done and what are options abailable to us ?" + `/plan /grill-me /swarm` -> chose: **Inside Inkleaf (PWA) with Deep Indexing mode + Wake Lock**, **Full Study Index (OCR + Page Glossary meanings & translations + Summary)**, **Smart Reserve (80%) + Pre-Reset Boost (95% 5m–3.5h before 00:00 PT / 1:30 PM IST) using direct Gemini key + Google Drive sync (0 Cloudflare limits)**, **Smart Priority + Manual Pinning**, and **"work every thing but do not publish, first i check with claude then i will decide"** + **"save handoff"**.
 - **Done (committed locally on `main`, NOT pushed):**
   - **Core Deep Indexing Engine & Quota Scheduler (`js/deepindex.js`, commits `c5e02e3`, `36527a5`):**
