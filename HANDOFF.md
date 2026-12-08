@@ -19,7 +19,19 @@
 - Not fixed (owner chose 1-4 only): Studio re-reads the whole library after every page (may be slow on iPad); the
   "0 Cloudflare calls" badge (Drive pass comes from Cloudflare about once an hour); Translate / one-word Meaning were
   already free, so the index mostly spends Gemini calls (gain: offline, speed, search).
-- Next: owner OK -> `tests/check.cmd`; then owner decides on "push"; after a push `tests/after-publish.cmd`.
+- Then the owner asked Claude's opinion; Claude suggested 4 additions, owner: "build all". Commit 87ab9ea (local):
+  study guide of a notebook (js/studyguide.js; library notebook menu + editor More > Study & history: summary,
+  topics, key words with Hindi, "N of M pages not indexed" + "Index this notebook first", Open page, Copy as text,
+  Print / Save as PDF through #print-root), **Topics** (library sidebar once `inkleaf.deepSeen`; topics + key words
+  of all notebooks, `groupTopics`), **starts by itself** in the last 3.5 h before the reset while on screen and
+  charging (`autoStartBlock`, `initDeepAuto` in app.js, once a PT day, ends with its window; iPad gives no battery
+  state = never by itself there; checks set `window.__noDeepAuto` in tests/lib.mjs INJECT), Studio counts a done
+  page in place (was a full library re-read per page).
+- **FULL CHECK 328/328 "ready to publish"** (owner's Chrome tab, 2026-12-08 night). The "server tests -> fetch
+  failed" flake: 2 of ~15 runs, never when run alone (11 clean runs); check.mjs now prints the cause and line if
+  it comes back. Pictures of the 3 windows taken in a hidden Chrome with made-up notes (scratch pics.mjs pattern).
+- Next: owner says "push" -> push main, run `tests/after-publish.cmd`. Then the owner tries it for real with their
+  Gemini key (start indexing; study guide; Topics; on the laptop leave Inkleaf open and plugged in before 1:30 PM).
 
 ---
 
