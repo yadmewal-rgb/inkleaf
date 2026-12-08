@@ -1,6 +1,31 @@
 # Handoff
 
-**Written:** 2026-12-08 23:44 IST, by Claude Code. **State:** **vB23 LIVE** (a3be0ba, pushed on the owner's "push";
+**Written:** 2026-12-09 ~00:40 IST, by Claude Code. **State:** **vB24 LIVE** (792d9d3, FULL CHECK 329/329,
+`after-publish` ALL GOOD). Owner's words: screenshot of Deep AI Indexing Studio "not working" ("Google says the Gemini
+limit is used up", 1/1,500 used) + "not on Ipad mean ?" -> "yes run check and push".
+
+**Cause (asked Google with the owner's key in a tab):** the free plan gives each bigger Flash model (4 Hydrogen, 3.8,
+3.7, 3.6, 3.5 Flash) only **20 calls a day** (429 quotaId `GenerateRequestsPerDayPerProjectPerModel-FreeTier`=20);
+3.6/3.7/3.8 *flash-lite* do not exist (404). Indexing walked the whole cascade from the top, so every model refused
+and the run waited 10 min; it also moved the app-wide Ask AI model down to 3.5 Flash Lite (`stepDownModel`).
+3.5-flash-lite and 3.1-flash-lite answered fine. The Lite models' daily limit is still unknown.
+
+**vB24 (js/deepindex.js):** `DEEP_MODELS` = 3.5-flash-lite, 3.1-flash-lite, flash-lite-latest only; a 429 is read
+(`readLimitAnswer`): per day -> model marked used up for the PT day (`inkleaf.deepSpent`) and Google's figure kept
+(`inkleaf.deepLimits`, shown as the meter's limit unless `inkleaf.hwLimit` is set); per minute -> waits Google's
+retryDelay (min 20 s, test switch `_setMinRateWait`) and redoes the page; 500/503 -> wait 60 s; all Lite used up ->
+pause `day-used` until the reset. Calls 4.5 s apart (`CALL_GAP`; checks set `window.__deepGap = 0` in tests/lib.mjs).
+Studio pill shows the indexing model; iPad auto-start line reworded. New check in check.mjs ("only the Lite models").
+The "server tests -> fetch failed (ECONNRESET)" flake happened again in the first full run (server part alone 61/61,
+second full run 329/329).
+
+**Next:** owner reloads (vB24 toast) and presses Start. Watch the meter: after Google's first "used up" for a Lite
+model it shows Google's real daily figure. 2,190 pages are waiting; if the Lite limit is small, suggest indexing
+only pinned notebooks.
+
+---
+
+**Earlier, 2026-12-08 23:44 IST, by Claude Code.** **State:** **vB23 LIVE** (a3be0ba, pushed on the owner's "push";
 `after-publish` ALL GOOD incl. Cloudflare build; FULL CHECK 328/328 just before the last small change, which had the
 code check 43/43 and the app loaded in a hidden Chrome). Working tree clean; handoff commits after a3be0ba are local only.
 
