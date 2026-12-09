@@ -1,6 +1,18 @@
 # Handoff
 
-**Written:** 2026-12-09 ~00:40 IST, by Claude Code. **State:** **vB24 LIVE** (792d9d3, FULL CHECK 329/329,
+**Written:** 2026-12-09 ~01:30 IST, by Claude Code. **State:** **vB25 LIVE** (3b55a34, FULL CHECK 330/330,
+`after-publish` ALL GOOD). Owner: screenshot of Ask AI working ("then how this is working ?") -> "yes build it and push".
+Ask AI worked because the old indexer had moved the session model to 3.5 Flash Lite (and the server's /ai/explain
+falls back to 3.5 Flash Lite by itself). vB25: "used up today" (429 PerDay) is remembered per Pacific day in
+hwsearch.js (`inkleaf.geminiSpent`, Google's figure in `inkleaf.geminiLimits`; `isModelUsable`, `noteGeminiRefusal`,
+`nextUsableModel`, `readLimitAnswer`) and shared by lookup.js (`geminiTry`: Ask AI/Meaning/Translate/Search/photo
+OCR), handwriting search and deepindex.js. `getActiveHwModel` skips used-up models and resets on Google's new day.
+MODEL_CASCADE ends with 3.1-flash-lite + flash-lite-latest (also in server GEMINI_MODELS). Don't use the word "busy"
+in js (code rule). The check tab must stay in front: one run gave up after 10 min out of sight.
+
+---
+
+**Earlier, 2026-12-09 ~00:40 IST, by Claude Code.** **State:** **vB24 LIVE** (792d9d3, FULL CHECK 329/329,
 `after-publish` ALL GOOD). Owner's words: screenshot of Deep AI Indexing Studio "not working" ("Google says the Gemini
 limit is used up", 1/1,500 used) + "not on Ipad mean ?" -> "yes run check and push".
 
