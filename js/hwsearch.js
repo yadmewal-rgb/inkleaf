@@ -110,11 +110,72 @@ export const MODEL_CASCADE = [
   'gemini-3.6-flash',
   'gemini-3.6-flash-lite',
   'gemini-3.5-flash',
-  'gemini-3.5-flash-lite'
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest'
 ];
 
-// In-memory active model for this session: resets to top available model (gemini-4-hydrogen) on every fresh load!
+// ---------- Models Google said are used up today (vB25). Google's free plan gives each bigger Flash model only 20
+// calls a day (seen 2026-12-09). Ask AI, Meaning, Translate, Search, handwriting search and Deep Indexing all remember
+// a "used up for today" answer and go straight to a model that still works; Google's next day (00:00 Pacific) starts
+// from the best model again. A model this key does not have (404) is skipped for the session.
+const SPENT_KEY = 'inkleaf.geminiSpent'; // { day, m: { model: true } }
+const LIMITS_KEY = 'inkleaf.geminiLimits'; // { model: calls a day } as Google states it
+const absentModels = new Set();
+const ptDayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' });
+const ptDay = () => ptDayFmt.format(new Date());
+
+function readSpent() {
+  const day = ptDay();
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(SPENT_KEY) || 'null'); } catch {}
+  return s && s.day === day && s.m ? s : { day, m: {} };
+}
+export function isModelUsable(m) { return !!m && !absentModels.has(m) && !readSpent().m[m]; }
+export function markModelSpent(m, dayLimit = 0) {
+  const s = readSpent();
+  s.m[m] = true;
+  try { localStorage.setItem(SPENT_KEY, JSON.stringify(s)); } catch {}
+  if (dayLimit > 0) {
+    const l = geminiLimits();
+    l[m] = dayLimit;
+    try { localStorage.setItem(LIMITS_KEY, JSON.stringify(l)); } catch {}
+  }
+}
+export function geminiLimits() {
+  try { return JSON.parse(localStorage.getItem(LIMITS_KEY) || '{}') || {}; } catch { return {}; }
+}
+// What a refusal from Google means: { perDay, dayLimit, waitMs } (its answer names the limit and how long to wait).
+export async function readLimitAnswer(res) {
+  const j = await res.json().catch(() => null);
+  const det = (j && j.error && Array.isArray(j.error.details)) ? j.error.details : [];
+  const viol = det.flatMap(d => (d && Array.isArray(d.violations)) ? d.violations : []);
+  const day = viol.find(v => /PerDay/i.test(String(v.quotaId || v.quotaMetric || '')));
+  const rd = det.find(d => d && d.retryDelay);
+  const waitMs = rd ? Math.ceil(parseFloat(String(rd.retryDelay)) * 1000) || 0 : 0;
+  return { perDay: !!day, dayLimit: day ? Number(day.quotaValue) || 0 : 0, waitMs };
+}
+// Notes a Gemini answer that was not OK. 'day' = used up today (remembered), 'absent' = no such model on this key,
+// 'later' = too many this minute / overloaded (try another model now, this one later), '' = something else (key, request).
+export async function noteGeminiRefusal(model, res) {
+  if (res.status === 404) { absentModels.add(model); return 'absent'; }
+  if (res.status === 429) {
+    const a = await readLimitAnswer(res);
+    if (a.perDay) { markModelSpent(model, a.dayLimit); return 'day'; }
+    return 'later';
+  }
+  return res.status === 500 || res.status === 503 ? 'later' : '';
+}
+// The next model after `m` that may still answer today ('' = none left).
+export function nextUsableModel(m) {
+  const i = MODEL_CASCADE.indexOf(m);
+  return MODEL_CASCADE.slice(i + 1).find(isModelUsable) || '';
+}
+
+// In-memory active model for this session: resets to top available model (gemini-4-hydrogen) on every fresh load
+// and on Google's new day.
 let sessionActiveModel = null;
+let sessionDay = ptDay();
 
 export function getHwModelConfig() {
   return localStorage.getItem('inkleaf.geminiModel') || 'auto';
@@ -122,13 +183,14 @@ export function getHwModelConfig() {
 
 export function getActiveHwModel() {
   const cfg = getHwModelConfig();
-  if (cfg !== 'auto' && MODEL_CASCADE.includes(cfg)) {
-    return sessionActiveModel || cfg;
-  }
-  if (!sessionActiveModel) {
-    sessionActiveModel = MODEL_CASCADE[0];
-  }
-  return sessionActiveModel;
+  if (sessionDay !== ptDay()) { sessionDay = ptDay(); sessionActiveModel = null; } // Google's new day: best model again
+  let m;
+  if (cfg !== 'auto' && MODEL_CASCADE.includes(cfg)) m = sessionActiveModel || cfg;
+  else m = sessionActiveModel || (sessionActiveModel = MODEL_CASCADE[0]);
+  if (isModelUsable(m)) return m;
+  const next = nextUsableModel(m); // Google said this one is used up today: go straight to one that still works
+  if (next) { sessionActiveModel = next; return next; }
+  return m;
 }
 
 export function resetSessionActiveModel() {
@@ -145,7 +207,8 @@ export function stepDownModel(failedModel) {
   const cur = sessionActiveModel || failedModel || MODEL_CASCADE[0];
   const idx = MODEL_CASCADE.indexOf(cur);
   if (idx >= 0 && idx < MODEL_CASCADE.length - 1) {
-    const nextModel = MODEL_CASCADE[idx + 1];
+    const nextModel = nextUsableModel(cur);
+    if (!nextModel) return null;
     sessionActiveModel = nextModel;
     console.warn(`[AI Waterfall] Model ${cur} unavailable or limit hit -> stepping down to ${nextModel}`);
     bus.emit('hw-model-changed', { model: sessionActiveModel, fallbackFrom: cur, pref: getHwModelConfig() });
@@ -342,10 +405,9 @@ async function readBatch(runs) {
 
           // If direct call was not successful:
           if (!res.ok) {
-            const errBody = await res.text().catch(() => '');
-            console.warn(`[Direct Gemini] Model ${currentModel} returned HTTP ${res.status}: ${errBody.slice(0, 100)}`);
-            // Model not found (404), rate limit/quota (429), or temporary overload (503) -> step down to next model
-            if (res.status === 404 || res.status === 429 || res.status === 503) {
+            console.warn(`[Direct Gemini] Model ${currentModel} returned HTTP ${res.status}`);
+            // Model not found (404), used up today / too many (429), or overloaded (500/503) -> the next model
+            if (await noteGeminiRefusal(currentModel, res)) {
               currentModel = stepDownModel(currentModel);
               continue;
             } else {
@@ -430,7 +492,7 @@ async function read(img) {
                   return txt;
                 }
               }
-              if (res.status === 404 || res.status === 429 || res.status === 503) {
+              if (!res.ok && await noteGeminiRefusal(currentModel, res)) {
                 currentModel = stepDownModel(currentModel);
                 continue;
               }

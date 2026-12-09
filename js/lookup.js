@@ -6,7 +6,7 @@
 // - search:    Google Search via Gemini grounding (with clickable source links), or Wikipedia summary + picture
 import { countedFetch } from './meters.js';
 import { call } from './sync.js';
-import { MODEL_CASCADE, getActiveHwModel, reportDirectAi } from './hwsearch.js';
+import { getActiveHwModel, reportDirectAi, noteGeminiRefusal, nextUsableModel } from './hwsearch.js';
 import { lookupDeepTerm, getDeepPage } from './deepindex.js';
 
 export function getDeepPageContext(pageId) {
@@ -66,27 +66,41 @@ function geminiPayload(kind, text, opts) {
   return body;
 }
 
+// Asks Gemini with the key on this device. Starts at the app's model and goes down the list past every model Google
+// says is used up today (remembered, so the next question goes straight to one that works: vB25). At most 3 "later"
+// answers (too many this minute / overloaded / a model that cannot do this request) before giving up.
+// Returns { out, j } or null (then the sync server is asked).
+async function geminiTry(key, payload, pick) {
+  let tries = 0;
+  for (let model = getActiveHwModel(); model; model = nextUsableModel(model)) {
+    let r;
+    try {
+      r = await countedFetch(fetch, `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    } catch { return null; }
+    if (r.ok) {
+      const j = await r.json().catch(() => null);
+      const out = j && pick(j);
+      if (out) return { out, j };
+      if (++tries >= 3) return null;
+      continue;
+    }
+    let why = await noteGeminiRefusal(model, r);
+    if (!why && r.status === 400) why = 'later';
+    if (!why || (why === 'later' && ++tries >= 3)) return null;
+  }
+  return null;
+}
+
 async function askAiRaw(kind, text, opts = {}) {
   if (!navigator.onLine) throw new Error('offline');
   const key = (() => { try { return localStorage.getItem('inkleaf.geminiKey'); } catch { return null; } })();
   if (key) {
-    const first = getActiveHwModel();
-    const tries = [first, ...MODEL_CASCADE.filter(m => m !== first && (m.includes('flash') || m.includes('hydrogen')))].slice(0, 3);
-    for (const model of tries) {
-      try {
-        const r = await countedFetch(fetch, `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(geminiPayload(kind, text, opts))
-        });
-        if (r.ok) {
-          const j = await r.json();
-          const out = cleanPlain(j?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join(''));
-          if (out) { reportDirectAi(); return { text: out, sources: kind === 'search' ? extractSources(j) : [] }; }
-        }
-        if (r.status !== 400 && r.status !== 404 && r.status !== 429 && r.status !== 503) break;
-      } catch { break; }
-    }
+    const j = await geminiTry(key, geminiPayload(kind, text, opts), j => cleanPlain(j?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('')));
+    if (j) { reportDirectAi(); return { text: j.out, sources: kind === 'search' ? extractSources(j.j) : [] }; }
   }
   const r = await call('/ai/explain', {
     method: 'POST',
@@ -242,27 +256,11 @@ export async function ocrPhotoLines(b64, mimeType = 'image/jpeg') {
   const prompt = 'Read all printed or handwritten text lines in this image in reading order. Return ONLY a valid JSON array of objects, each with "t" (exact text on that line) and "b" ([ymin, xmin, ymax, xmax] bounding box normalized from 0 to 1000). Return [] if there is no readable text.';
   const key = (() => { try { return localStorage.getItem('inkleaf.geminiKey'); } catch { return null; } })();
   if (key) {
-    const first = getActiveHwModel();
-    const tries = [first, ...MODEL_CASCADE.filter(m => m !== first && (m.includes('flash') || m.includes('hydrogen')))].slice(0, 3);
-    for (const model of tries) {
-      try {
-        const r = await countedFetch(fetch, `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: b64 } }] }],
-            generationConfig: { temperature: 0, responseMimeType: 'application/json' }
-          })
-        });
-        if (r.ok) {
-          const j = await r.json();
-          const raw = (j?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-          reportDirectAi();
-          return parseOcrLines(raw);
-        }
-        if (r.status !== 400 && r.status !== 404 && r.status !== 429 && r.status !== 503) break;
-      } catch { break; }
-    }
+    const j = await geminiTry(key, {
+      contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: b64 } }] }],
+      generationConfig: { temperature: 0, responseMimeType: 'application/json' }
+    }, j => (j?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim() || '[]');
+    if (j) { reportDirectAi(); return parseOcrLines(j.out); }
   }
   const r = await call('/ocr', {
     method: 'POST',

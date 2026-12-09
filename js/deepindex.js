@@ -5,7 +5,7 @@ import { db } from './db.js';
 import { bus, editedAt } from './util.js';
 import { countedFetch } from './meters.js';
 import {
-  getHwUsage, recordHwCall, pageIndex
+  getHwUsage, recordHwCall, pageIndex, isModelUsable, markModelSpent, geminiLimits, readLimitAnswer, noteGeminiRefusal
 } from './hwsearch.js';
 import { renderPdfPage } from './pdfrender.js';
 import * as R from './render.js';
@@ -25,47 +25,17 @@ const DEFAULT_LIMIT = 1500;
 // Flash model only 20 calls a day, and indexing walked the whole list from the top model down, spent them, and stopped
 // with "limit used up". It now uses only the Lite models and leaves the others for Ask AI, Search and Translate.
 export const DEEP_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
-const SPENT_KEY = 'inkleaf.deepSpent'; // { day, m: { model: true } }: models whose daily limit Google said is used up
-const LIMITS_KEY = 'inkleaf.deepLimits'; // { model: calls a day } as Google states it in its "used up" answer
 const CALL_GAP = 4500; // at most ~13 calls a minute: the free plan also limits calls per minute
-const absentModels = new Set(); // 404 on this key: not tried again in this session
+// "Used up today" is remembered in hwsearch.js (vB25), shared with Ask AI, Meaning, Translate and Search.
 
-function readSpent(day = geminiDayKey()) {
-  let s = null;
-  try { s = JSON.parse(localStorage.getItem(SPENT_KEY) || 'null'); } catch {}
-  return s && s.day === day && s.m ? s : { day, m: {} };
-}
-function markSpent(model, dayLimit) {
-  const s = readSpent();
-  s.m[model] = true;
-  try { localStorage.setItem(SPENT_KEY, JSON.stringify(s)); } catch {}
-  if (dayLimit > 0) {
-    let l = {};
-    try { l = JSON.parse(localStorage.getItem(LIMITS_KEY) || '{}') || {}; } catch {}
-    l[model] = dayLimit;
-    try { localStorage.setItem(LIMITS_KEY, JSON.stringify(l)); } catch {}
-  }
-}
 // The model indexing uses next; '' = every Lite model's daily limit is used up (until Google's reset).
 export function deepModel() {
-  const s = readSpent();
-  return DEEP_MODELS.find(m => !s.m[m] && !absentModels.has(m)) || '';
+  return DEEP_MODELS.find(isModelUsable) || '';
 }
 // Google's own daily figure for the Lite models, once it has told us (sum of the ones it named).
 function learnedLimit() {
-  let l = {};
-  try { l = JSON.parse(localStorage.getItem(LIMITS_KEY) || '{}') || {}; } catch {}
+  const l = geminiLimits();
   return DEEP_MODELS.reduce((n, m) => n + (Number(l[m]) || 0), 0);
-}
-// What a "429" from Google means: its answer names the limit (per day or per minute) and how long to wait.
-async function readLimitAnswer(res) {
-  const j = await res.json().catch(() => null);
-  const det = (j && j.error && Array.isArray(j.error.details)) ? j.error.details : [];
-  const viol = det.flatMap(d => (d && Array.isArray(d.violations)) ? d.violations : []);
-  const day = viol.find(v => /PerDay/i.test(String(v.quotaId || v.quotaMetric || '')));
-  const rd = det.find(d => d && d.retryDelay);
-  const waitMs = rd ? Math.ceil(parseFloat(String(rd.retryDelay)) * 1000) || 0 : 0;
-  return { perDay: !!day, dayLimit: day ? Number(day.quotaValue) || 0 : 0, waitMs };
 }
 let minRateWait = 20e3; // shortest wait after Google's "slow down"
 export function _setMinRateWait(ms) { minRateWait = ms; }
@@ -768,10 +738,10 @@ async function callGeminiDirect(payload) {
       throw Object.assign(new Error('Gemini gave an empty answer; this page is tried again next time.'), { code: 'bad-answer' });
     }
 
-    if (res.status === 404) { absentModels.add(currentModel); continue; }
+    if (res.status === 404) { await noteGeminiRefusal(currentModel, res); continue; } // no such model on this key
     if (res.status === 429) {
       const a = await readLimitAnswer(res);
-      if (a.perDay) { markSpent(currentModel, a.dayLimit); continue; } // this model is done for today: the next Lite one
+      if (a.perDay) { markModelSpent(currentModel, a.dayLimit); continue; } // done for today: the next Lite one
       const e = new Error('Google asks to slow down (too many calls in a minute).');
       e.code = 'rate-limit';
       e.waitMs = Math.min(10 * 60e3, Math.max(minRateWait, a.waitMs ? a.waitMs + 2000 : 60e3));

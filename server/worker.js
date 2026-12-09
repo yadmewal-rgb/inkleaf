@@ -23,7 +23,9 @@ const GEMINI_MODELS = new Set([
   'gemini-3.6-flash',
   'gemini-3.6-flash-lite',
   'gemini-3.5-flash',
-  'gemini-3.5-flash-lite'
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest'
 ]);
 
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', ...headers } });

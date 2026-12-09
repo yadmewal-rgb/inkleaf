@@ -1201,7 +1201,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       const d=await D.createDoc({title:'DeepLimits'});const pg=(await D.db.byDoc(d.id))[0];const now=Date.now();
       pg.modified=now;pg.items=[{id:'dlx1',t:'tx',x:40,y:40,w:320,s:'Mandamus is a writ issued to a public authority.',fs:16,c:'#000',z:1,m:now}];
       await D.db.put('pages',pg);
-      const keys=['inkleaf.geminiKey','inkleaf.deepUsage','inkleaf.hwUsage','inkleaf.hwLimit','inkleaf.deepPins','inkleaf.deepPrefs','inkleaf.deepSpent','inkleaf.deepLimits'],keep={};
+      const keys=['inkleaf.geminiKey','inkleaf.deepUsage','inkleaf.hwUsage','inkleaf.hwLimit','inkleaf.deepPins','inkleaf.deepPrefs','inkleaf.geminiSpent','inkleaf.geminiLimits'],keep={};
       for(const k of keys){keep[k]=localStorage.getItem(k);localStorage.removeItem(k);}
       localStorage.setItem('inkleaf.geminiKey','test-key-deep-limits');
       DI.setDeepPrefs({boost:false,batteryPause:false,wakeLock:false});DI._setMinRateWait(300);
@@ -1221,7 +1221,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         const done=await until(async()=>!!(await D.db.getMeta('deep:'+pg.id)),8000);
         await DI.stopDeepIndexing();await until(()=>!DI.getDeepStatus().running,5000);
         const rec=await D.db.getMeta('deep:'+pg.id);
-        return {seen,paused,slowErr,done,summary:rec?.summary||'',model:DI.deepModel(),spent:JSON.parse(localStorage.getItem('inkleaf.deepSpent')||'{}'),limit:DI.getDeepStatus().limit};
+        return {seen,paused,slowErr,done,summary:rec?.summary||'',model:DI.deepModel(),spent:JSON.parse(localStorage.getItem('inkleaf.geminiSpent')||'{}'),limit:DI.getDeepStatus().limit};
       }finally{
         window.fetch=realFetch;DI._setMinRateWait(20000);
         if(DI.isDocDeepPinned(d.id))DI.toggleDocDeepPin(d.id);
@@ -1231,6 +1231,34 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       deepLim.seen.every(m => /flash-lite/.test(m)) && deepLim.seen.filter(m => m === 'gemini-3.5-flash-lite').length === 1
       && deepLim.paused && /slow down/.test(deepLim.slowErr) && deepLim.done && /Mandamus/.test(deepLim.summary)
       && deepLim.model === 'gemini-3.1-flash-lite' && deepLim.spent?.m?.['gemini-3.5-flash-lite'] === true && deepLim.limit === 20, deepLim);
+    // vB25: Ask AI (and Meaning/Translate/Search) remember the models Google says are used up today and go straight to
+    // one that still answers, on this device's key, without the sync server.
+    const askLim = await c.ev(`const H=await import('/js/hwsearch.js'),LU=await import('/js/lookup.js');
+      const keys=['inkleaf.geminiKey','inkleaf.geminiSpent','inkleaf.geminiLimits','inkleaf.geminiModel'],keep={};
+      for(const k of keys){keep[k]=localStorage.getItem(k);localStorage.removeItem(k);}
+      localStorage.setItem('inkleaf.geminiKey','test-key-ask-limits');H.resetSessionActiveModel();
+      const seen=[];let server=0;const realFetch=window.fetch;
+      const day=()=>new Response(JSON.stringify({error:{code:429,status:'RESOURCE_EXHAUSTED',details:[{'@type':'type.googleapis.com/google.rpc.QuotaFailure',violations:[{quotaId:'GenerateRequestsPerDayPerProjectPerModel-FreeTier',quotaValue:'20'}]}]}}),{status:429,headers:{'Content-Type':'application/json'}});
+      window.fetch=async(u,op)=>{u=String(u);
+        if(/generativelanguage\\.googleapis/.test(u)){const m=(u.match(/models\\/([^:]+):/)||[])[1];seen.push(m);
+          if(m==='gemini-3.5-flash-lite')return new Response(JSON.stringify({candidates:[{content:{parts:[{text:'Lite answer'}]}}]}),{status:200});
+          if(/^gemini-3\\.[678]-flash-lite$/.test(m))return new Response('{}',{status:404});
+          return day();}
+        if(/ai\\/explain/.test(u)){server++;return new Response(JSON.stringify({text:'server answer'}),{status:200});}
+        return realFetch(u,op);};
+      try{
+        const a1=await LU.askAi('ask','Mandamus is a writ.',{question:'Explain simply'});const n1=seen.length;
+        const a2=await LU.askAi('ask','Certiorari is a writ.',{question:'Explain simply'});
+        return {a1,a2,first:seen.slice(0,n1),second:seen.slice(n1),server,active:H.getActiveHwModel()};
+      }finally{
+        window.fetch=realFetch;
+        for(const k of keys){if(keep[k]===null)localStorage.removeItem(k);else localStorage.setItem(k,keep[k]);}
+        H.resetSessionActiveModel();
+      }`);
+    ok('Ask AI skips models Google says are used up today and goes straight to one that answers (no sync server)',
+      askLim.a1 === 'Lite answer' && askLim.a2 === 'Lite answer' && askLim.server === 0 && askLim.first[0] === 'gemini-4-hydrogen'
+      && askLim.first.at(-1) === 'gemini-3.5-flash-lite' && askLim.second.length === 1 && askLim.second[0] === 'gemini-3.5-flash-lite'
+      && askLim.active === 'gemini-3.5-flash-lite', askLim);
     await c.ev(noPops + `location.hash='#/d/${deepGen.docId}'`);
     await until(() => c.ev(`return [...document.querySelectorAll('.world > *')].some(e=>e.getBoundingClientRect().width>50)`), 5000);
     const offUi = await c.ev(`const R=await import('/js/render.js');${E.D}
