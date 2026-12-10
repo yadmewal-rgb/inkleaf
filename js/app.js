@@ -5,6 +5,7 @@ import { promptScanPhotos, isImageFile } from './scan.js';
 import { toast } from './ui.js';
 import { db } from './db.js';
 import { initDeepAuto } from './deepindex.js';
+import { recoverRecordings } from './voice.js';
 import { h, bus, applyAppearance } from './util.js';
 
 applyAppearance();
@@ -261,6 +262,7 @@ window.addEventListener('hashchange', go);
   offlineCopy();
   await initSync().catch(e => console.error(e));
   go();
+  setTimeout(() => recoverRecordings().catch(e => console.warn('Cut-off recordings', e)), 5000); // vB28
   initDeepAuto(); // Deep AI Indexing may start by itself in the last hours before Google's reset (if charging)
   queue.then(() => performance.mark('inkleaf-ready')); // the first screen is up (the check measures opening time with it)
 

@@ -1379,6 +1379,50 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await c.ev(`const t=document.querySelector('textarea.boxed');t.value='Map';t.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));`);
     npUi.saved = await until(() => c.ev(`${E.D}const n=(await D.db.byDoc('${spDoc}'))[0].items.find(i=>i.t==='nt'&&i.s==='Map');return n?{ph:!!n.ph}:null`), 5000);
     ok('a sticky note is text only again (no photo buttons)', npUi.box && !npUi.strip && npUi.saved && !npUi.saved.ph, npUi);
+    // vB28 voice notes (owner: "add audio like sticky notes for a particular place"; a second one while recording = a marked part)
+    await c.ev(`const wav=new Uint8Array(44+8000*30).fill(128),v=new DataView(wav.buffer),tx=(o,s)=>[...s].forEach((ch,i)=>v.setUint8(o+i,ch.charCodeAt(0)));
+      tx(0,'RIFF');v.setUint32(4,36+240000,true);tx(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,8000,true);v.setUint16(32,1,true);v.setUint16(34,8,true);tx(36,'data');v.setUint32(40,240000,true);
+      window.__wav=wav;window.__real={MR:window.MediaRecorder,gum:navigator.mediaDevices.getUserMedia};
+      navigator.mediaDevices.getUserMedia=async()=>{const t={readyState:'live',muted:false,stop(){this.readyState='ended';window.__micOff=true;}};return {getAudioTracks:()=>[t],getTracks:()=>[t]};};
+      window.MediaRecorder=class{constructor(){this.state='inactive';this.mimeType='audio/wav';this.at=0;}static isTypeSupported(){return true;}
+        give(to){const b=new Blob([wav.slice(this.at,to)]);this.at=to;this.ondataavailable({data:b});}
+        start(){this.state='recording';setTimeout(()=>this.give(5000),30);}pause(){this.state='paused';}resume(){this.state='recording';}requestData(){}
+        stop(){this.state='inactive';setTimeout(()=>{this.give(wav.length);this.onstop();},30);}};`);
+    const vos = async want => (await until(async () => { const v = await c.ev(`${E.D}return (await D.db.byDoc('${spDoc}'))[0].items.filter(i=>i.t==='vo')`); return want(v) && v; }, 6000)) || [];
+    const recLeft = () => c.ev(`${E.D}return (await D.db.keys('meta')).filter(k=>/^rec:/.test(k)).length`);
+    const pressAt = (dx, dy) => c.ev(`${noPops}const v=document.querySelector('.vp'),q=v.getBoundingClientRect();const P=t=>v.dispatchEvent(new PointerEvent(t,{pointerId:9,pointerType:'mouse',clientX:q.left+q.width/2+${dx},clientY:q.top+${dy},button:0,buttons:t==='pointerup'?0:1,bubbles:true}));
+      P('pointerdown');await new Promise(r=>setTimeout(r,900));P('pointerup');await new Promise(r=>setTimeout(r,200));return [...document.querySelectorAll('.pop button')].map(b=>b.textContent.trim());`);
+    const pick = t => c.ev(`const b=[...document.querySelectorAll('.pop button,.vo-dock button')].find(b=>b.textContent.trim()==='${t}');if(b)b.click();return !!b`);
+    const vm1 = await pressAt(120, 420);
+    await pick('Record voice note');
+    const v1 = await vos(v => v.length === 1 && !v[0].a), left1 = await until(recLeft, 3000);
+    ok('a long press offers "Record voice note"; its sign is on the page while it records, and the sound is saved meanwhile', vm1.includes('Record voice note') && v1.length === 1 && left1 >= 1, { vm1, v1, left1 });
+    const vm2 = await pressAt(120, 560);
+    await pick('Mark this part');
+    const v2 = await vos(v => v.length === 2);
+    ok('while it records, a long press offers "Mark this part" and no second recording', vm2.includes('Mark this part') && !vm2.includes('Record voice note') && v2.some(i => i.from != null), { vm2, v2 });
+    await sleep(1300);
+    await pick('Stop');
+    const v3 = await vos(v => v.length === 2 && v.every(i => i.a)), whole3 = v3.find(i => i.from == null) || {}, part3 = v3.find(i => i.from != null) || {};
+    const v3a = await c.ev(`${E.D}const a=await D.db.get('assets','${whole3.a}');return {bytes:a&&a.data.byteLength,mime:a&&a.mime,used:[...D.assetIdsOf([{items:[${JSON.stringify(part3)}]}])]}`);
+    ok('Stop saves the whole sound once, with its real length; the part uses the same file (so it lives on without the long one)',
+      Math.round(whole3.d) === 30 && v3a.bytes === 240044 && v3a.mime === 'audio/wav' && part3.a === whole3.a && part3.to > part3.from && v3a.used[0] === whole3.a && await until(async () => await recLeft() === 0, 3000) && await c.ev('return !!window.__micOff'), { v3, v3a });
+    const drawn = await c.ev(`const t=document.querySelector('canvas.tape');if(!t)return 0;const d=t.getContext('2d').getImageData(0,0,t.width,t.height).data;let n=0;for(let i=0;i<d.length;i+=4)if(d[i+3]>200)n++;return n`);
+    ok('the signs of voice notes are drawn on a page', drawn > 300, drawn);
+    const pl = await c.ev(`const V=await import('/js/voice.js');const p=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){window.__played=this;return Promise.resolve();};
+      try{await V.openVoice({docId:'${spDoc}',pageId:'x',it:${JSON.stringify(part3)},edit:false});await new Promise(r=>setTimeout(r,500));const t1=document.querySelector('.vo-card .vo-time').textContent;[...document.querySelectorAll('.vo-card button')].find(b=>b.textContent==='Play on').click();await new Promise(r=>setTimeout(r,200));
+      const t2=document.querySelector('.vo-card .vo-time').textContent;return {t1,t2,played:!!window.__played};}finally{V.closePlayer();HTMLMediaElement.prototype.play=p;}`);
+    ok('a marked part shows only its own length; "Play on" opens the whole recording', pl.played && /\/ 0:0[1-3]$/.test(pl.t1) && /\/ 0:30$/.test(pl.t2) && !await c.ev(`return !!document.querySelector('.vo-card')`), pl);
+    // a crash in the middle: the saved pieces become the voice note at the next start, but not while another tab still records it
+    const cut = await c.ev(`${E.D}const V=await import('/js/voice.js');const p=(await D.db.byDoc('${spDoc}'))[0],mk=async(id,y)=>{await D.db.setMeta('rec:'+id+':0',window.__wav.slice(0,100000).buffer);await D.db.setMeta('rec:'+id+':1',window.__wav.slice(100000).buffer);
+        await D.db.setMeta('rec:'+id,{id,itemId:id+'i',docId:'${spDoc}',pageId:p.id,x:20,y,c:'#a5d8ff',type:'audio/wav',n:2,len:30,marks:[],at:Date.now(),beat:0});};
+      await mk('cutoff1',500);await mk('other1',560);let free;navigator.locks.request('inkleaf-rec-other1',()=>new Promise(r=>free=r));await new Promise(r=>setTimeout(r,100));
+      const n=await V.recoverRecordings(0),left=(await D.db.keys('meta')).filter(k=>/^rec:/.test(k)),a=await D.db.get('assets','cutoff1');free();await D.db.delMeta(left);return {n,left,bytes:a&&a.data.byteLength};`);
+    const v4 = await vos(v => v.some(i => i.id === 'cutoff1i' && i.a));
+    ok('a recording cut off by a crash is put together at the next start; one that another tab still records is left alone', cut.n === 1 && cut.bytes === 240044 && cut.left.length === 3 && cut.left.every(k => /other1/.test(k)) && v4.length === 3, { cut, v4 });
+    const far = await c.ev(`const V=await import('/js/voice.js');return [V.fitted({w:50},{x:500,w:158},595).x,V.fitted({w:158},{x:500,w:158},595).x]`);
+    ok('a long title does not push a voice note off the page', far[0] === 433 && far[1] === 500, far);
+    await c.ev(`window.MediaRecorder=window.__real.MR;navigator.mediaDevices.getUserMedia=window.__real.gum;delete window.__wav;${noPops}`);
     // vB18 (owner: a pasted photo shows its original size, a slider changes its resolution with the picture and the new
     // size shown at once; the original is kept only until Inkleaf closes; the picture can still be moved and resized)
     const spItems = async want => (await until(async () => { const v = await c.ev(`${E.D}return (await D.db.byDoc('${spDoc}'))[0].items`); return want(v) && v; }, 6000)) || [];
@@ -1770,6 +1814,11 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const inkOnB = () => on('b', `${E.D}return (await D.db.byDoc('${one}')).reduce((n,p)=>n+p.items.length,0)`);
     await until(async () => await inkOnB() === 1, 12000);
     ok('writing reaches the other device', await inkOnB() === 1);
+    // the sound of a voice note made on A reaches B (vB28)
+    await on('a', `${E.D}const p=(await D.db.byDoc('${two}'))[0],now=Date.now();await D.db.put('assets',{id:'vs'+now,mime:'audio/mp4',name:'Voice note',data:new Uint8Array(5000).fill(7).buffer,modified:now});p.items.push({id:'v1',t:'vo',x:20,y:20,w:52,h:24,c:'#a5d8ff',s:'',d:5,ra:'vs'+now,a:'vs'+now,z:1,m:now});p.modified=now;await D.db.put('pages',p);`);
+    const soundOnB = () => on('b', `${E.D}const it=(await D.db.byDoc('${two}')).flatMap(p=>p.items).find(i=>i.t==='vo');const a=it&&await D.db.get('assets',it.a);return a&&a.data?a.data.byteLength:0`);
+    await until(async () => await soundOnB() === 5000, 15000);
+    ok('a voice note and its sound reach the other device', await soundOnB() === 5000, await soundOnB());
     // a folder colour chosen on A shows on B (v100)
     await on('a', `${E.D}const L=await import('/js/library.js');await L.setFolderColor(await D.db.get('folders','${fold}'),'green');`);
     const colourOnB = () => on('b', `${E.D}return (await D.db.get('folders','${fold}'))?.color||''`);

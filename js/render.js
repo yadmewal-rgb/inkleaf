@@ -617,6 +617,51 @@ function drawNote(ctx, it) {
   ctx.restore();
 }
 
+// ---------- voice notes (vB28, voice.js) ----------
+// {t: 'vo', x, y, w, h, s (title), c, d (seconds), from/to (a marked part), a (the sound; none yet = being recorded)}
+export const VOICE_H = 24;
+const VOICE_FONT = 'system-ui, sans-serif', VOICE_MAX = 200;
+const voiceTime = it => {
+  const s = Math.round(it.d || 0);
+  return it.a || it.d ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : 'REC';
+};
+let voiceCtx = null;
+// Its size on the page, from its length and title.
+export function voiceSize(it) {
+  if (!voiceCtx) voiceCtx = document.createElement('canvas').getContext('2d');
+  voiceCtx.font = `600 11px ${VOICE_FONT}`;
+  let w = 22 + voiceCtx.measureText(voiceTime(it)).width + 8;
+  if (it.s) { voiceCtx.font = `11px ${VOICE_FONT}`; w += Math.min(VOICE_MAX - w, voiceCtx.measureText(it.s).width + 6); }
+  return { w: Math.ceil(w), h: VOICE_H };
+}
+function drawVoice(ctx, it) {
+  const k = Math.abs(ctx.getTransform().a) || 1, q = it.h / VOICE_H, H = VOICE_H, W = it.w / q;
+  ctx.save();
+  ctx.translate(it.x, it.y);
+  ctx.scale(q, q);
+  ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 3 * k; ctx.shadowOffsetY = 1 * k;
+  ctx.fillStyle = it.a || it.to != null ? it.c || '#a5d8ff' : '#ff8787'; // red while it is recorded
+  ctx.beginPath(); ctx.roundRect(0, 0, W, H, H / 2); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = ctx.fillStyle = '#26282c'; ctx.lineWidth = 1.2; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.roundRect(9.6, 5, 4.8, 8, 2.4); ctx.fill(); // the microphone
+  ctx.beginPath(); ctx.arc(12, 11, 4.6, 0.15, Math.PI - 0.15); ctx.moveTo(12, 15.6); ctx.lineTo(12, 18.5); ctx.moveTo(9.8, 18.5); ctx.lineTo(14.2, 18.5); ctx.stroke();
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  const t = voiceTime(it);
+  ctx.font = `600 11px ${VOICE_FONT}`;
+  const tw = ctx.measureText(t).width;
+  ctx.fillText(t, 22, H / 2 + 0.5);
+  if (it.from != null) ctx.fillRect(22, H - 5, tw, 1); // underlined: a part of a longer recording
+  if (it.s) {
+    const x = 22 + tw + 6, room = W - x - 8;
+    ctx.font = `11px ${VOICE_FONT}`;
+    let s = it.s;
+    if (ctx.measureText(s).width > room + 0.5) { while (s && ctx.measureText(s + '…').width > room) s = s.slice(0, -1); s += '…'; }
+    ctx.fillText(s, x, H / 2 + 0.5);
+  }
+  ctx.restore();
+}
+
 // ---------- tables ----------
 // {t: 'tb', x, y, w, h, r (rows), cl (columns), cells: [[text]], fs, c (line colour), hd: 1 = shaded first row}
 const cellTx = new WeakMap();
@@ -679,7 +724,7 @@ function drawTape(ctx, tp) {
 
 // Tape and sticky notes sit above everything else and are never blended with the paper, so callers draw them
 // as a last, separate step.
-const onTop = it => it.t === 'tp' || it.t === 'nt';
+const onTop = it => it.t === 'tp' || it.t === 'nt' || it.t === 'vo';
 export function drawTapes(ctx, items, skip, clip) {
   for (const it of items) if (onTop(it) && !(skip && skip.has(it.id)) && !outside(it, clip)) drawItem(ctx, it);
 }
@@ -756,6 +801,7 @@ export function drawItem(ctx, it) {
     case 'tx': drawText(ctx, it); break;
     case 'tp': drawTape(ctx, it); break;
     case 'nt': drawNote(ctx, it); break;
+    case 'vo': drawVoice(ctx, it); break;
     case 'tb': drawTable(ctx, it); break;
     case 'im': {
       const img = getImage(it.a);

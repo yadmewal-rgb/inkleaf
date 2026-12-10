@@ -367,7 +367,7 @@ const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many |
 
 // What a set of notebooks holds: pages, kinds of content, and the space it takes on this device.
 async function measure(docs) {
-  const st = { pages: 0, ink: 0, strokes: 0, hl: 0, text: 0, pics: 0, notes: 0, tables: 0, shapes: 0, tape: 0, bm: 0, assets: new Set(), files: [], fileBytes: 0, missing: 0 };
+  const st = { pages: 0, ink: 0, strokes: 0, hl: 0, text: 0, pics: 0, notes: 0, voice: 0, tables: 0, shapes: 0, tape: 0, bm: 0, assets: new Set(), files: [], fileBytes: 0, missing: 0 };
   for (const d of docs) {
     const pages = await loadPages(d);
     st.pages += pages.length;
@@ -379,6 +379,7 @@ async function measure(docs) {
         else if (it.t === 'tx') st.text++;
         else if (it.t === 'im') st.pics++;
         else if (it.t === 'nt') st.notes++;
+        else if (it.t === 'vo') st.voice++;
         else if (it.t === 'tb') st.tables++;
         else if (it.t === 'sh') st.shapes++;
         else if (it.t === 'tp') st.tape++;
@@ -398,7 +399,7 @@ async function measure(docs) {
 function contentsLine(st) {
   const parts = [
     st.strokes && plural(st.strokes, 'pen stroke'), st.hl && plural(st.hl, 'highlight'), st.text && plural(st.text, 'text box', 'text boxes'),
-    st.pics && plural(st.pics, 'picture'), st.shapes && plural(st.shapes, 'shape'), st.notes && plural(st.notes, 'sticky note'),
+    st.pics && plural(st.pics, 'picture'), st.shapes && plural(st.shapes, 'shape'), st.notes && plural(st.notes, 'sticky note'), st.voice && plural(st.voice, 'voice note'),
     st.tables && plural(st.tables, 'table'), st.tape && plural(st.tape, 'strip of tape', 'strips of tape')
   ].filter(Boolean);
   return parts.length ? parts.join(', ') : 'Nothing written yet';
@@ -417,7 +418,7 @@ export async function detailsDialog(kind, id) {
     };
     const sizeRows = st => [
       ['Size on this device', fmtSize(st.ink + st.fileBytes)],
-      ['', `Writing ${fmtSize(st.ink)} · PDFs and pictures ${fmtSize(st.fileBytes)}`],
+      ['', `Writing ${fmtSize(st.ink)} · PDFs, pictures and voice notes ${fmtSize(st.fileBytes)}`],
       st.missing ? ['', `${plural(st.missing, 'file')} not downloaded to this device yet`] : null
     ];
     if (kind === 'd') {
@@ -500,7 +501,7 @@ async function searchPages(q, docs, isStale) {
       if (pg.title && add('Page name', pg.title)) continue;
       let found = false;
       for (const it of pg.items) {
-        if (it.t === 'tx' || it.t === 'nt') found = add(it.t === 'nt' ? 'Sticky note' : 'Typed text', it.s || '');
+        if (it.t === 'tx' || it.t === 'nt' || it.t === 'vo') found = add(it.t === 'nt' ? 'Sticky note' : it.t === 'vo' ? 'Voice note' : 'Typed text', it.s || '');
         else if (it.t === 'tb') found = add('Table', (it.cells || []).map(r => r.join('  ')).join('  '));
         if (found) break;
       }

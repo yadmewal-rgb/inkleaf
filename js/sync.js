@@ -9,7 +9,7 @@
 // - Pulling: the service tells every open device about a change over a live connection (WebSocket), and the
 //   device asks for what changed. A page edited on two devices is merged stroke by stroke, so nothing is lost.
 // - Sign-in: Google, once per device. The service then gives this device its own key, which does not expire.
-import { db, assetIdsOf, loadPages } from './db.js';
+import { db, assetIdsOf, itemFiles, loadPages } from './db.js';
 import { h, uid, bus, loadScript, downloadBlob, bufToB64, b64ToBuf, editedAt, ACCENTS, applyAppearance, getAppearance } from './util.js';
 import { modal, toast, confirmBox, busy, chipGroup } from './ui.js';
 import { I } from './icons.js';
@@ -23,7 +23,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB27';
+export const APP_VER = 'vB28';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -1773,7 +1773,14 @@ async function fetchMissingFiles(pages, priority = false) {
   const ask = [...byAsset.keys()].filter(id => !readyAssets.has(id));
   if (!ask.length) return;
   const here = await db.filesHere(ask); // without loading the files (vB27)
-  for (const id of ask) if (here.has(id)) readyAssets.add(id); else queueAsset(id, 'pull', priority);
+  let guests = null; // a friend's notebook: its live link brings what friends get (no voice notes yet), nothing to fetch from this account
+  for (const id of ask) {
+    if (here.has(id)) { readyAssets.add(id); continue; }
+    if (!guests) guests = new Set((await db.all('docs')).filter(isGuestDoc).map(d => d.id));
+    const of = byAsset.get(id);
+    if (guests.size && of.size && [...of].every(d => guests.has(d))) continue;
+    queueAsset(id, 'pull', priority);
+  }
 }
 
 // Attached files (PDFs, pictures) can be large. Moved in parallel with up to 6 simultaneous transfers
@@ -2012,7 +2019,7 @@ async function fullPass() {
       const p = await db.get('pages', l.id);
       if (!p || p.deleted) continue;
       if (p.bg) ids.add(p.bg.a);
-      for (const it of p.items || []) if (it.t === 'im') ids.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) ids.add(q.a);
+      for (const it of p.items || []) for (const id of itemFiles(it)) ids.add(id);
     }
     for (const id of ids) if (id && !dst['a_' + id] && !(st['a_' + id] && st['a_' + id].drive)) await bridgeAsset(id);
   }
@@ -2036,7 +2043,7 @@ export async function pushDoc(docId, only) {
       if (p.deleted) continue;
       if (p.pdf && !st['a_' + p.pdf.a]) queueAsset(p.pdf.a, 'up', false, docId);
       if (p.bg && !st['a_' + p.bg.a]) queueAsset(p.bg.a, 'up', false, docId);
-      for (const it of p.items || []) if (it.t === 'im' && !st['a_' + it.a]) queueAsset(it.a, 'up', false, docId); else if (it.t === 'nt' && it.ph) for (const q of it.ph) if (!st['a_' + q.a]) queueAsset(q.a, 'up', false, docId);
+      for (const it of p.items || []) for (const id of itemFiles(it)) if (!st['a_' + id]) queueAsset(id, 'up', false, docId);
     }
     for (const p of pages) if (unsent('p', p)) await pushRecord('p', p);
     const doc = await db.get('docs', docId);

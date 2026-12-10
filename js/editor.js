@@ -10,13 +10,14 @@ import { pageLinks, resolveDest, pdfOutline, generatePdfOutline, pageText, textM
 import { I } from './icons.js';
 import { popMenu, popover, confirmBox, promptText, toast, modal, chipGroup, templatePicker, PAPER_OPTS, busy } from './ui.js';
 import { exportFlow, pdfAsPictures } from './export.js';
-import { syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta, sendGuestLiveDelta, sendLiveCursor, guestTookIn } from './sync.js';
+import { isGuestDoc, syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta, sendGuestLiveDelta, sendLiveCursor, guestTookIn } from './sync.js';
 import { matchPage, matchSync, hwOn, pageIndex, warmDocIndexes, queuePages, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { findSpellingErrorsOnPage, addToUserDict, ignoreWord, loadDictionary } from './spellcheck.js';
 import { pageGroups, wordAt, nearestWord, lineRuns, selText } from './textsel.js';
 import { createPomodoro } from './pomodoro.js';
 import { createFlashcards } from './flashcards.js';
 import { openStudyGuide } from './studyguide.js';
+import { addVoiceHost, fitted, openVoice, voiceMenu, startRecording, pauseRecording, resumeRecording, stopRecording, recState } from './voice.js';
 import { LANGS, translate, meaning, wiki, askAi, webSearch, askQuestion, imagePngBlob, ocrPhotoLines, getDeepPageContext } from './lookup.js';
 import {
   GAP, MIN_S, MAX_S, COARSE, MAXPX, REGION_PX, REGION_PAD, PULL_PX, PALM_MS, INK, INK_ON_DARK, PEN_COLORS, HL_COLORS, SHAPES,
@@ -241,6 +242,7 @@ export async function mountEditor(root, docId, opts = {}) {
   const tabsEl = h('div', { class: 'tabs' });
   const roBtn = h('button', { class: 'ic', type: 'button', onclick: () => setReadOnly(!readOnly), html: I.eye });
   const timerBtn = h('button', { class: 'ic wide', type: 'button', title: 'Timer', onclick: () => toggleTimer(), html: I.timer });
+  const micBtn = h('button', { class: 'ic wide mic-btn', type: 'button', title: 'Record sound', onclick: e => micTap(e), html: I.mic });
   const el = h('div', { class: 'ed' },
     h('div', { class: 'bar top' },
       h('button', { class: 'ic', type: 'button', title: split ? 'Close this side' : 'Library', onclick: exit, html: split ? I.back : I.home }),
@@ -259,7 +261,7 @@ export async function mountEditor(root, docId, opts = {}) {
           h('button', { class: 'ic', type: 'button', title: 'Journal calendar', onclick: () => calendarDialog(), html: I.calendar }),
           h('button', { class: 'ic', type: 'button', title: 'Next day', onclick: () => journalStepDay(1), html: I.fwd })
         ) : null,
-        timerBtn, bmBtn,
+        micBtn, timerBtn, bmBtn,
         h('button', { class: 'ic wide', type: 'button', title: 'Full screen (F)', onclick: () => setFull(true), html: I.full }),
         h('button', { class: 'ic', type: 'button', title: 'More', onclick: e => moreMenu(e.currentTarget), html: I.more })),
       fullTools),
@@ -690,7 +692,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   // Tape covers the ink, so it gets its own unblended layer above it (created only when the page has tape).
   function paintTape(pv) {
-    if (!pv.rs || !pv.page.items.some(it => it.t === 'tp' || it.t === 'nt')) {
+    if (!pv.rs || !pv.page.items.some(it => it.t === 'tp' || it.t === 'nt' || it.t === 'vo')) {
       if (pv.tape) { pv.tape.remove(); pv.tape = null; }
       return;
     }
@@ -2376,6 +2378,8 @@ export async function mountEditor(root, docId, opts = {}) {
     if (e && !a.far && !a.map && performance.now() - a.t0 < 350) {
       const lk = itemLinkAt(a.pv, a.x0, a.y0);
       if (lk) { clearLive(); followItemLink(lk); return; }
+      const vo = topItemAt(page, a.x0, a.y0, 'vo'); // a tap of the pen on a voice note plays it
+      if (vo) { clearLive(); playVoice(a.pv, vo); return; }
     }
     if (e && !a.line && !a.snap) {
       // Smoothing trails slightly behind the tip, so finish exactly where the pen lifted.
@@ -3188,6 +3192,7 @@ export async function mountEditor(root, docId, opts = {}) {
       b('Search', I.search, () => tselAnswer('search'), 'search'),
       b('Ask AI', I.sparkle, () => tselAnswer('ask'), 'ask'),
       'speechSynthesis' in window ? b('Read aloud', I.play, () => speak(t)) : null,
+      ...(mayRecord() ? voiceMenu(tselSpot).map(m => b(m.label === 'Record voice note' ? 'Record' : m.label, m.icon, () => { m.onClick(); clearTextSel(); })) : []),
       navigator.share ? b('Share', I.share, () => { navigator.share({ text: t }).catch(() => {}); }) : null,
       !all ? b('Select all', I.lasso, () => { tsel.a = 0; tsel.b = tsel.group.words.length - 1; drawTextSel(); showTselBar(); }) : null
     ].filter(Boolean));
@@ -3474,6 +3479,7 @@ export async function mountEditor(root, docId, opts = {}) {
           boxStart(pv, note, 'nt');
         }
       },
+      ...(mayRecord() ? voiceMenu(() => voiceSpot(pv, px, py)) : []),
       {
         label: 'Insert picture/photo',
         icon: I.image,
@@ -3666,7 +3672,7 @@ export async function mountEditor(root, docId, opts = {}) {
       selHwText = texts.join(' ').trim();
     }
     if (sel.items.some(it => it.t !== 'im')) {
-      const notes = sel.items.every(it => it.t === 'nt');
+      const notes = sel.items.every(it => it.t === 'nt' || it.t === 'vo');
       kids.push(h('button', {
         class: 'ic', type: 'button', title: 'Colour', html: I.palette,
         onclick: e => {
@@ -3688,6 +3694,7 @@ export async function mountEditor(root, docId, opts = {}) {
         onclick: () => { const pv = sel.pv; if (one.fo) { replaceSel([one], [(() => { const o = { ...one, m: Date.now() }; delete o.fo; return o; })()]); return; } clearSel(); boxStart(pv, one, 'nt'); }
       }));
     }
+    if (one && one.t === 'vo') kids.push(h('button', { class: 'ic', type: 'button', title: 'Play', html: I.play, onclick: () => { const pv = sel.pv; clearSel(); playVoice(pv, one); } }));
     if (one && one.t === 'tb') {
       kids.push(h('button', { class: 'ic', type: 'button', title: 'Type in the cells', html: I.edit, onclick: () => { const pv = sel.pv; clearSel(); boxStart(pv, one, 'tb', 0, 0); } }));
     }
@@ -3854,6 +3861,8 @@ export async function mountEditor(root, docId, opts = {}) {
   function tapThing(pv, x, y) {
     const lk = itemLinkAt(pv, x, y);
     if (lk) { followItemLink(lk); return true; }
+    const vo = topItemAt(pv.page, x, y, 'vo');
+    if (vo) { playVoice(pv, vo); return true; }
     const nt = topItemAt(pv.page, x, y, 'nt');
     if (nt) { if (sel && sel.ids.has(nt.id)) clearSel(); toggleFold(pv, nt); return true; }
     const tp = topItemAt(pv.page, x, y, 'tp');
@@ -3982,7 +3991,7 @@ export async function mountEditor(root, docId, opts = {}) {
       const pg = list[n];
       if ((pg.title || '').toLowerCase().includes(q)) hits.push({ pg, rects: [] });
       for (const it of pg.items) {
-        const s = it.t === 'tx' || it.t === 'nt' ? it.s || '' : it.t === 'tb' ? (it.cells || []).map(r => r.join(' ')).join(' ') : '';
+        const s = it.t === 'tx' || it.t === 'nt' || it.t === 'vo' ? it.s || '' : it.t === 'tb' ? (it.cells || []).map(r => r.join(' ')).join(' ') : '';
         if (s && s.toLowerCase().includes(q)) hits.push({ pg, rects: [R.bounds(it)] });
       }
       if (hwOn()) {
@@ -4574,6 +4583,8 @@ export async function mountEditor(root, docId, opts = {}) {
 
   // A tap with the Text tool: type into a sticky note or table cell under it, edit typed text, or start new text.
   function textTap(pv, x, y) {
+    const vo = topItemAt(pv.page, x, y, 'vo');
+    if (vo) { playVoice(pv, vo); return; }
     for (let i = pv.page.items.length - 1; i >= 0; i--) {
       const it = pv.page.items[i];
       if (it.t !== 'nt' && it.t !== 'tb') continue;
@@ -4585,6 +4596,52 @@ export async function mountEditor(root, docId, opts = {}) {
     }
     startText(pv, topItemAt(pv.page, x, y, 'tx'), x, y);
   }
+
+  // --- voice notes (voice.js)
+  const guestDoc = () => !!(opts.liveShare || isGuestDoc(doc));
+  const mayRecord = () => !readOnly && !guestDoc();
+  const playVoice = (pv, it) => openVoice({ docId: doc.id, pageId: pv.page.id, it, edit: !readOnly, guest: guestDoc() });
+  // A place for a new voice note: on the page, and not on top of another one.
+  function voiceSpot(pv, x0, y0) {
+    const pg = pv.page, W = 62, H = R.VOICE_H;
+    let x = Math.round(clamp(x0, 4, pg.w - W - 4)), y = Math.round(clamp(y0, 4, pg.h - H - 4));
+    const taken = () => pg.items.some(it => it.t === 'vo' && x < it.x + it.w && x + W > it.x && y < it.y + it.h && y + H > it.y);
+    for (let n = 0; n < 40 && taken(); n++) { y += H + 4; if (y > pg.h - H - 4) { y = 4; x = Math.round(clamp(x - W - 6, 4, pg.w)); } }
+    return { docId: doc.id, pageId: pg.id, x, y };
+  }
+  const voiceHost = {
+    docId: doc.id,
+    change(pageId, id, fn, undoable) {
+      const pg = pages.find(p => p.id === pageId);
+      if (!pg || destroyed || docGone) return false;
+      const old = pg.items.find(it => it.id === id) || null, nu = fitted(old, fn(old), pg.w);
+      if (!old && !nu) return true;
+      if (sel && sel.ids.has(id)) clearSel();
+      if (old) removeItems(pg, [old]);
+      if (nu) addItems(pg, [nu]);
+      if (undoable) pushUndo({ pageId, remove: old && old.a ? [old] : [], add: nu ? [nu] : [] }); // never back to "still recording"
+      const pv = pvs.find(v => v.page === pg);
+      if (pv) queueInk(pv);
+      dirty(pg);
+      return true;
+    }
+  };
+  // The microphone in the tool bar: a recording for the page on the screen, whatever is done meanwhile.
+  function voiceTop() { const pv = currentPv(); return voiceSpot(pv, pv.page.w, viewCentre(pv)[1]); }
+  // Beside the chosen words (hold-to-select opens its own bar on PDF text, so Record is there too).
+  function tselSpot() {
+    const pv = pvs.find(v => v.page === tsel.page) || currentPv(), l = tsel.runs[tsel.runs.length - 1];
+    return voiceSpot(pv, l.x + l.w + 6, l.y + l.h / 2 - R.VOICE_H / 2);
+  }
+  function micTap(e) {
+    const s = recState();
+    if (!s) { startRecording(voiceTop()); return; }
+    popMenu(e.currentTarget, [
+      s === 'on' ? { label: 'Pause the recording', icon: I.pause, onClick: pauseRecording } : { label: 'Go on recording', icon: I.mic, onClick: resumeRecording },
+      { label: 'Stop and save', icon: I.stop, onClick: () => stopRecording() }
+    ]);
+  }
+  function drawMic() { micBtn.classList.toggle('rec', recState() === 'on'); micBtn.hidden = !mayRecord() && !recState(); }
 
   function toggleFold(pv, it) {
     const nu = { ...it };
@@ -4796,6 +4853,7 @@ export async function mountEditor(root, docId, opts = {}) {
       { label: 'Scan with the camera', icon: I.scan, onClick: () => scanInp.click() },
       { label: 'Scan photos', icon: I.scan, onClick: () => scanMultiInp.click() },
       { label: 'Sticky note', icon: I.note, onClick: addNote },
+      ...(mayRecord() ? voiceMenu(() => { const pv = currentPv(), [cx, cy] = viewCentre(pv); return voiceSpot(pv, cx - 30, cy - 12); }) : []),
       { label: 'Table', icon: I.table, onClick: addTable },
       { label: 'Saved elements', icon: I.element, onClick: elementsDialog },
       { label: 'Excerpt: copy part of this page', icon: I.crop, onClick: () => { setOneShot('excerpt'); toast('Drag a box around the part you want. It is copied as a picture that links back to this page.', 4200); } }
@@ -5456,7 +5514,7 @@ export async function mountEditor(root, docId, opts = {}) {
     if ((pg.title || '').toLowerCase().includes(q)) return true;
     if (pg.pdf && (pdfText.get(pg.id) || '').includes(q)) return true;
     if (hwOn() && matchSync(pg, q).length > 0) return true;
-    return pg.items.some(it => ((it.t === 'tx' || it.t === 'nt') && (it.s || '').toLowerCase().includes(q))
+    return pg.items.some(it => ((it.t === 'tx' || it.t === 'nt' || it.t === 'vo') && (it.s || '').toLowerCase().includes(q))
       || (it.t === 'tb' && (it.cells || []).some(r => r.some(c => (c || '').toLowerCase().includes(q)))));
   }
 
@@ -5850,6 +5908,7 @@ export async function mountEditor(root, docId, opts = {}) {
     readOnly = on;
     try { if (!opts.liveShare) localStorage.setItem('inkleaf.ro.' + doc.id, on ? '1' : '0'); } catch { /* private mode */ }
     el.classList.toggle('ro', on);
+    drawMic();
     roBtn.classList.toggle('on', on);
     roBtn.title = on ? 'Read-only is on: tap to write again' : 'Read-only: look without leaving marks';
     eraserCur.hidden = true;
@@ -7568,6 +7627,7 @@ export async function mountEditor(root, docId, opts = {}) {
       { heading: 'Page & view' },
       // On a wide screen these three have their own buttons in the tool row; a phone has no room for them there.
       full ? { label: readOnly ? 'Read-only: on' : 'Read-only: off', icon: I.eye, onClick: () => setReadOnly(!readOnly) } : null,
+      narrow && (mayRecord() || recState()) ? { label: recState() ? 'Stop and save the recording' : 'Record sound', icon: I.mic, onClick: () => { if (recState()) stopRecording(); else startRecording(voiceTop()); } } : null,
       narrow ? { label: 'Timer', icon: I.timer, onClick: () => toggleTimer() } : null,
       narrow ? { label: 'Find text', icon: I.search, onClick: openFind } : null,
       { label: 'Page template', icon: I.template, onClick: templateDialog },
@@ -7924,6 +7984,8 @@ export async function mountEditor(root, docId, opts = {}) {
   if (prefs.spellcheck !== false) loadDictionary(); // read once per app start; marks appear when it is ready
   const offs = [
     ...badgeOffs,
+    addVoiceHost(voiceHost),
+    (drawMic(), bus.on('voice', drawMic)),
     bus.on('remote-record', onRemote),
     bus.on('sync-status', showSync),
     bus.on('live-message', onLive),

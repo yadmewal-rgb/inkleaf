@@ -247,8 +247,8 @@ async function fillPdf(L, out, pages, progress, front, onBase, needAnnotOverlay)
     const ordered = [
       ...pg.items.filter(it => it.t === 'im'),
       ...pg.items.filter(isHl),
-      ...pg.items.filter(it => !isHl(it) && it.t !== 'im' && it.t !== 'tp' && it.t !== 'nt'),
-      ...pg.items.filter(it => it.t === 'tp' || it.t === 'nt')
+      ...pg.items.filter(it => !isHl(it) && it.t !== 'im' && it.t !== 'tp' && it.t !== 'nt' && it.t !== 'vo'),
+      ...pg.items.filter(it => it.t === 'tp' || it.t === 'nt' || it.t === 'vo')
     ];
     // vB16 (owner: "keep making dark every time i highlight same part"): one see-through shape per highlighter colour
     // and width, so going over the same place again is not darker in the PDF either.
@@ -260,8 +260,8 @@ async function fillPdf(L, out, pages, progress, front, onBase, needAnnotOverlay)
     }
     let hlDone = false;
     for (const it of ordered) {
-      if (it.t === 'nt' || it.t === 'tb') {
-        // Sticky notes and tables go in as pictures of themselves.
+      if (it.t === 'nt' || it.t === 'tb' || it.t === 'vo') {
+        // Sticky notes, voice notes (only their sign: a PDF page has no sound) and tables go in as pictures of themselves.
         const bm = R.itemBitmap(it, 3);
         const png = await out.embedPng(await canvasBytes(bm.canvas, 'image/png'));
         page.drawImage(png, { x: bm.x, y: H - bm.y - bm.h, width: bm.w, height: bm.h });

@@ -200,7 +200,8 @@ export const db = {
     }).then(() => { if (ok && s === 'pages') pagesSaved([rec]); return ok; });
   },
   getMeta: async k => { const r = await db.get('meta', k); return r ? r.v : undefined; },
-  setMeta: (k, v) => db.put('meta', { k, v })
+  setMeta: (k, v) => db.put('meta', { k, v }),
+  delMeta: ks => write('meta', os => { for (const k of ks) os.delete(k); })
 };
 
 export const COVERS = ['#2f6f5e', '#1d4e89', '#b23a48', '#d98324', '#6a4c93', '#3a3d45'];
@@ -231,13 +232,15 @@ export async function createFolder(name, parentId = null) {
   return f;
 }
 
+// The files one item uses: a picture, the photos of an old sticky note (vB16), the sound of a voice note (vB28).
+export const itemFiles = it => (it.t === 'im' ? [it.a] : it.t === 'nt' && it.ph ? it.ph.map(q => q.a) : it.t === 'vo' && it.a ? [it.a] : []);
 export function assetIdsOf(pages) {
   const ids = new Set();
   for (const p of pages) {
     if (p.aids) { for (const id of p.aids) ids.add(id); continue; } // from db.pageList()
     if (p.pdf) ids.add(p.pdf.a);
     if (p.bg) ids.add(p.bg.a);
-    for (const it of p.items || []) if (it.t === 'im') ids.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) ids.add(q.a); // photos in sticky notes (vB16)
+    for (const it of p.items || []) for (const id of itemFiles(it)) ids.add(id);
   }
   return ids;
 }
