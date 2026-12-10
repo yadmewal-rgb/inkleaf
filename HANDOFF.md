@@ -1,7 +1,26 @@
 # Handoff
 
-**Written:** 2026-12-10, by Claude Code. **State:** **vB28 LIVE** (88fb2c3, voice notes step 1, FULL CHECK 342/342,
-`after-publish` ALL GOOD); vB27 (88bdd13, 333/333) was live before it. **Step 2 is being built** ("then build step 2").
+**Written:** 2026-12-10 (night), by Claude Code. **State:** **vB29 LIVE** (7ef4d23, voice notes step 2, FULL CHECK 348/348,
+`after-publish` ALL GOOD). **vB30 (step 3, friends) is written, not yet published.** Owner's words: "yes push it if all checks
+pass" (vB29) -> "save handoff after it is live, then build step 3" -> "push step 3 also if all checks pass".
+
+**vB29:** More > Voice notes (js/voicelist.js): list, Play all (marked parts stand for their long recording), Recall (say it
+first, then listen; missed ones come again; nothing stored). One shared player element (`unlock` in voice.js): Safari lets
+only a player that a tap has started go on by itself. Not tried on the iPad yet.
+
+**vB30 design:** item `sh: 1` = friends may hear; without it "Only me" (the default, also for all recordings made before). The SERVER
+enforces it: a friend's copy of a page, and the live channel, come without "Only me" items, and a page a friend saves keeps
+them as they were. Friends who may write can record: `PUT /live/:share/sound/:id/:n`, 25 MB each, not over 80% of the
+owner's space. A recording and its parts are one file: shared or private together. Sounds are fetched by a friend when
+tapped. Pasted notes are "Only me" again. "Send a copy" leaves "Only me" notes out (vB28/vB29 still put them in the copy).
+
+**Useful:** a full check of one commit while working on the next: clone the repo to a temporary folder, copy tests/node_modules
+there, run it there (port 8099 is fixed: one check at a time).
+
+---
+
+**Earlier, 2026-12-10, by Claude Code.** **State:** **vB28 LIVE** (88fb2c3, voice notes step 1, FULL CHECK 342/342,
+`after-publish` ALL GOOD); vB27 (88bdd13, 333/333) was live before it.
 Owner's words: "add audio like sticky notes for a particular place ... to revise or recall a particular point" -> no time
 limit; "when i long press ... recording button should come"; also at the top -> "yes publish vB27 and then build step 1"
 -> "push it if all checks pass" -> "save handoff after it is live" -> "then build step 2".
