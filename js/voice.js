@@ -10,11 +10,16 @@
 // Every few seconds the sound so far goes to meta ('rec:<id>:<n>', state in 'rec:<id>'), so a crash, a closed tab or an
 // iPad that stops the page loses a few seconds at most: recoverRecordings() finishes such a recording at the next start.
 // No limit on length (owner: "no").
+//
+// Friends (vB30): `sh: 1` = friends of a shared notebook may hear it. Without it a voice note is "Only me", and the
+// server gives friends nothing of it, not even its title. A recording and its marked parts are one file, so they change
+// together. What a friend records in your notebook is always shared: it is kept in the notebook owner's account.
 import { db, createDoc, newPage } from './db.js';
 import { h, uid, nextZ, bus, clamp } from './util.js';
 import { toast, popMenu, confirmBox } from './ui.js';
 import { I } from './icons.js';
 import { voiceSize } from './render.js';
+import { isSharedDoc, fetchLiveSound } from './sync.js';
 
 const SLICE = 5000;        // ms of sound saved at a time
 const LEAD = 10;           // a marked part starts this many seconds early: one notices a good point after it has begun
@@ -69,10 +74,18 @@ async function placeSafely(r, id, fn) {
     await db.put('docs', { ...nd, pages: [pg.id] });
     pid = pg.id;
   }
-  await changeItem(nd.id, pid, id, fn);
+  await changeItem(nd.id, pid, id, o => withShare(fn(o), false));
   toast('The page of this recording is gone, so it is in a new notebook "Recordings".', 5000);
 }
 const sized = it => ({ ...it, ...voiceSize(it) });
+export const withShare = (it, on) => { const o = { ...it }; delete o.sh; if (on) o.sh = 1; return o; };
+// Friends may hear this recording, or not any more: every voice note of the notebook that uses the same sound.
+export async function shareVoice(docId, file, on) {
+  const open = [...hosts].find(x => x.docId === docId), pages = open ? open.pages() : await db.byDoc(docId);
+  const all = pages.flatMap(p => (p.items || []).filter(it => it.t === 'vo' && (it.a || it.ra) === file).map(it => [p.id, it.id]));
+  for (const [pid, id] of all) await changeItem(docId, pid, id, o => o && { ...withShare(o, on), m: Date.now() }, true);
+}
+const SHARE_KEY = 'inkleaf.voiceShare'; // the last choice for a shared notebook; "Only me" until something else is chosen
 
 // ------------------------------------------------------------------ recording
 const recs = []; // the last one is the one the bar shows
@@ -118,7 +131,7 @@ const lockName = id => 'inkleaf-rec-' + id;
 const hold = r => { if (navigator.locks) navigator.locks.request(lockName(r.id), () => new Promise(res => { r.letGo = res; })).catch(() => {}); };
 const stateOf = r => ({
   id: r.id, itemId: r.itemId, docId: r.docId, pageId: r.pageId, x: r.x, y: r.y, c: r.c, type: r.type, n: r.n,
-  len: len(r), marks: r.marks.map(m => ({ ...m })), at: r.at, beat: Date.now()
+  sh: r.sh, len: len(r), marks: r.marks.map(m => ({ ...m })), at: r.at, beat: Date.now()
 });
 
 // where: { docId, pageId, x, y } in page units
@@ -133,8 +146,9 @@ export async function startRecording(where) {
     closePlayer();
     const s = await mic(), type = pickType();
     const mr = new MediaRecorder(s, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: BITS });
+    const shared = !where.guest && await isSharedDoc(where.docId).catch(() => false);
     const r = {
-      ...where, id: uid(), itemId: uid(), c: '#a5d8ff', type: (mr.mimeType || type || 'audio/mp4').split(';')[0],
+      ...where, shared, sh: !!where.guest || (shared && localStorage.getItem(SHARE_KEY) === '1'), id: uid(), itemId: uid(), c: '#a5d8ff', type: (mr.mimeType || type || 'audio/mp4').split(';')[0],
       mr, parts: [], n: 0, acc: 0, run: Date.now(), at: Date.now(), marks: [], mark: null, saving: Promise.resolve(), ended: null
     };
     mr.ondataavailable = e => {
@@ -159,7 +173,7 @@ export async function startRecording(where) {
     hold(r);
     awake(); drawBar(); told();
     await db.setMeta('rec:' + r.id, stateOf(r));
-    await changeItem(r.docId, r.pageId, r.itemId, () => sized({ id: r.itemId, t: 'vo', x: r.x, y: r.y, c: r.c, s: '', d: 0, ra: r.id, z: nextZ(), m: Date.now() }));
+    await changeItem(r.docId, r.pageId, r.itemId, () => withShare(sized({ id: r.itemId, t: 'vo', x: r.x, y: r.y, c: r.c, s: '', d: 0, ra: r.id, z: nextZ(), m: Date.now() }), r.sh));
     roomLeft();
     return true;
   } catch (e) {
@@ -209,7 +223,7 @@ export async function markPart(where) {
   r.marks.push(m);
   r.mark = m;
   drawBar(); told();
-  await changeItem(m.docId, m.pageId, m.itemId, () => sized({ id: m.itemId, t: 'vo', x: m.x, y: m.y, c: '#ffe066', s: '', d: 0, from, ra: r.id, z: nextZ(), m: Date.now() }));
+  await changeItem(m.docId, m.pageId, m.itemId, () => withShare(sized({ id: m.itemId, t: 'vo', x: m.x, y: m.y, c: '#ffe066', s: '', d: 0, from, ra: r.id, z: nextZ(), m: Date.now() }), r.sh));
   return true;
 }
 export async function endMark() {
@@ -267,10 +281,10 @@ async function keep(r, blob, clock) {
   } else {
     const d = (await soundLength(blob)) || clock;
     await db.put('assets', { id: r.id, mime: r.type, name: 'Voice note ' + new Date(r.at).toLocaleString(), data: await blob.arrayBuffer(), modified: Date.now() });
-    await placeSafely(r, r.itemId, o => sized({ ...(o || { id: r.itemId, t: 'vo', x: r.x, y: r.y, c: r.c, s: '', z: nextZ() }), ra: r.id, a: r.id, d, m: Date.now() }));
+    await placeSafely(r, r.itemId, o => withShare(sized({ ...(o || { id: r.itemId, t: 'vo', x: r.x, y: r.y, c: r.c, s: '', z: nextZ() }), ra: r.id, a: r.id, d, m: Date.now() }), r.sh));
     for (const m of r.marks) {
       const to = Math.min(m.to == null ? d : m.to, d), from = Math.min(m.from, Math.max(0, to - 1));
-      await changeItem(m.docId, m.pageId, m.itemId, o => o && sized({ ...o, a: r.id, from, to, d: to - from, m: Date.now() })); // taken away meanwhile: stays away
+      await changeItem(m.docId, m.pageId, m.itemId, o => o && withShare(sized({ ...o, a: r.id, from, to, d: to - from, m: Date.now() }), r.sh)); // taken away meanwhile: stays away
     }
   }
   await db.delMeta(['rec:' + r.id, ...Array.from({ length: r.n }, (_, n) => `rec:${r.id}:${n}`)]);
@@ -331,6 +345,8 @@ function drawBar() {
   bar.replaceChildren(...[
     h('span', { class: 'vo-dot' }), time,
     h('span', { class: 'vo-word' }, saving ? 'Saving…' : muted ? 'The microphone is in use elsewhere' : r.run ? 'Recording' : 'Paused'),
+    r.guest ? h('span', { class: 'vo-who' }, 'Everyone in this notebook can hear it')
+      : r.shared && !saving ? tb('Who may hear this recording', r.sh ? 'Friends can hear' : 'Only me', () => { r.sh = !r.sh; localStorage.setItem(SHARE_KEY, r.sh ? '1' : '0'); drawBar(); }, 'vo-who' + (r.sh ? ' on' : '')) : null,
     r.mark && !saving ? part : null,
     saving ? null : r.run ? ic('Pause', I.pause, pauseRecording) : ic('Go on recording', I.mic, resumeRecording),
     saving ? null : tb('Stop and save', 'Stop', () => stopRecording(), 'vo-stop')
@@ -385,10 +401,17 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
   if (!again && play && play.it.id === it.id) { if (play.audio.paused) play.audio.play().catch(() => {}); else play.audio.pause(); return; }
   closePlayer();
   if (recState() === 'on') { toast(isRecording(it.ra) ? 'This is being recorded now. Stop it first, then listen.' : 'Pause or stop the recording first, then listen.', 3000); return false; }
-  const id = it.a || it.ra, a = await db.get('assets', id);
+  const id = it.a || it.ra;
+  let a = await db.get('assets', id);
+  if (guest && it.a && !(a && a.data)) { // a friend's notebook: the sound comes when it is wanted
+    toast('Getting the voice note…', 1500);
+    if (await fetchLiveSound(docId, pageId, id)) a = await db.get('assets', id);
+  }
+  const shared = !guest && edit && await isSharedDoc(docId).catch(() => false);
   if (mine !== opening) return; // another one was tapped meanwhile
   if (!a || !a.data) {
-    toast(guest ? 'Voice notes cannot be heard by friends yet.' : it.a ? 'This voice note has not arrived on this device yet.'
+    toast(it.lost ? 'This voice note was too big to send. It is only on the device where it was recorded.'
+      : guest && it.a ? 'This voice note could not be fetched. Check the internet, or try again in a minute.' : it.a ? 'This voice note has not arrived on this device yet.'
       : isRecording(it.ra) ? 'This recording is paused. Stop it first, then listen.' : 'This voice note is still being recorded on another device, or was cut off there.', 4000);
     return false;
   }
@@ -481,7 +504,18 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
     if (play === p) { p.save = null; closePlayer(); }
     changeItem(docId, pageId, it.id, () => null, true);
   };
+  const who = h('span', { class: 'vo-size' });
+  const drawWho = () => { who.textContent = shared ? (it.sh ? 'Friends can hear' : 'Only me') : ''; };
+  drawWho();
+  const setShare = async on => {
+    if (on && isPart && !await confirmBox('Friends can hear it', 'This is a part of a long recording. Friends get the whole recording, with all its parts.', 'Let them hear it')) return;
+    it = p.it = withShare(it, on);
+    drawWho();
+    await shareVoice(docId, id, on);
+    toast(on ? 'Friends of this notebook can hear it now.' : 'Only you can hear it now. Who has already heard it may still have it.', 4000);
+  };
   const more = ic('More', I.more, e => popMenu(e.currentTarget, [
+    ...(shared ? [{ label: it.sh ? 'Only me' : 'Friends can hear it', icon: it.sh ? I.eye : I.send, onClick: () => setShare(!it.sh) }, '-'] : []),
     ...(isPart ? [
       { label: 'Start 5 seconds earlier', icon: I.back, onClick: () => trim('from', -5) },
       { label: 'Start 5 seconds later', icon: I.fwd, onClick: () => trim('from', 5) },
@@ -492,7 +526,7 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
   ]));
   card = h('div', { class: 'vo-card' },
     step ? h('div', { class: 'vo-row vo-step' }, h('b', null, step.text), h('div', { class: 'grow' }), step.next ? tb('Next voice note', 'Next', step.next, 'vo-next') : null) : null,
-    h('div', { class: 'vo-row' }, h('span', { class: 'vo-mic', html: I.mic }), name, h('span', { class: 'vo-size' }, (a.data.byteLength / 1048576).toFixed(1) + ' MB'), ic('Close', I.close, closePlayer)),
+    h('div', { class: 'vo-row' }, h('span', { class: 'vo-mic', html: I.mic }), name, who, h('span', { class: 'vo-size' }, (a.data.byteLength / 1048576).toFixed(1) + ' MB'), ic('Close', I.close, closePlayer)),
     h('div', { class: 'vo-row' }, range),
     h('div', { class: 'vo-row' },
       tb('Back 10 seconds', '−10', () => go(audio.currentTime - 10)), playB, tb('Forward 10 seconds', '+10', () => go(audio.currentTime + 10)),

@@ -18,7 +18,7 @@ import { createPomodoro } from './pomodoro.js';
 import { createFlashcards } from './flashcards.js';
 import { openStudyGuide } from './studyguide.js';
 import { openVoiceList, voiceRows, closeVoiceList } from './voicelist.js';
-import { addVoiceHost, fitted, openVoice, voiceMenu, startRecording, pauseRecording, resumeRecording, stopRecording, recState } from './voice.js';
+import { addVoiceHost, withShare, fitted, openVoice, voiceMenu, startRecording, pauseRecording, resumeRecording, stopRecording, recState } from './voice.js';
 import { LANGS, translate, meaning, wiki, askAi, webSearch, askQuestion, imagePngBlob, ocrPhotoLines, getDeepPageContext } from './lookup.js';
 import {
   GAP, MIN_S, MAX_S, COARSE, MAXPX, REGION_PX, REGION_PAD, PULL_PX, PALM_MS, INK, INK_ON_DARK, PEN_COLORS, HL_COLORS, SHAPES,
@@ -2805,7 +2805,8 @@ export async function mountEditor(root, docId, opts = {}) {
     const [vx, vy] = viewCentre(pv);
     const dx = clamp(vx - u.w / 2, 4, Math.max(4, pg.w - u.w - 4)) - u.x, dy = clamp(vy - u.h / 2, 4, Math.max(4, pg.h - u.h - 4)) - u.y;
     await Promise.all(src.filter(it => it.t === 'im').map(it => R.loadImage(it.a)));
-    const items = src.map(it => ({ ...R.transformItem(it, 1, 0, 0, dx, dy), id: uid(), z: nextZ() }));
+    // a pasted voice note is "Only me" again: this may be another notebook, with other friends (vB30)
+    const items = src.map(it => ({ ...R.transformItem(it.t === 'vo' ? withShare(it, guestDoc()) : it, 1, 0, 0, dx, dy), id: uid(), z: nextZ() }));
     addItems(pg, items);
     pushUndo({ pageId: pg.id, add: items, remove: [] });
     dirty(pg);
@@ -4600,7 +4601,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   // --- voice notes (voice.js)
   const guestDoc = () => !!(opts.liveShare || isGuestDoc(doc));
-  const mayRecord = () => !readOnly && !guestDoc();
+  const mayRecord = () => !readOnly; // a friend who may write may record too (vB30)
   const playVoice = (pv, it) => openVoice({ docId: doc.id, pageId: pv.page.id, it, edit: !readOnly, guest: guestDoc() });
   // A place for a new voice note: on the page, and not on top of another one.
   function voiceSpot(pv, x0, y0) {
@@ -4608,10 +4609,11 @@ export async function mountEditor(root, docId, opts = {}) {
     let x = Math.round(clamp(x0, 4, pg.w - W - 4)), y = Math.round(clamp(y0, 4, pg.h - H - 4));
     const taken = () => pg.items.some(it => it.t === 'vo' && x < it.x + it.w && x + W > it.x && y < it.y + it.h && y + H > it.y);
     for (let n = 0; n < 40 && taken(); n++) { y += H + 4; if (y > pg.h - H - 4) { y = 4; x = Math.round(clamp(x - W - 6, 4, pg.w)); } }
-    return { docId: doc.id, pageId: pg.id, x, y };
+    return { docId: doc.id, pageId: pg.id, x, y, guest: guestDoc() };
   }
   const voiceHost = {
     docId: doc.id,
+    pages: () => pages,
     change(pageId, id, fn, undoable) {
       const pg = pages.find(p => p.id === pageId);
       if (!pg || destroyed || docGone) return false;
@@ -7084,7 +7086,7 @@ export async function mountEditor(root, docId, opts = {}) {
   async function pastePages(i) {
     const src = (await db.getMeta('clipPages')) || [];
     if (!src.length) { toast('No pages copied yet. Use Select pages, then Actions > Copy.'); return; }
-    const copies = src.map(p => { const c = clonePage(p, doc.id); delete c.trashed; delete c.ti; return c; });
+    const copies = src.map(p => { const c = clonePage(p, doc.id); delete c.trashed; delete c.ti; c.items = (c.items || []).map(it => (it.t === 'vo' ? withShare(it, guestDoc()) : it)); return c; });
     await Promise.all(copies.flatMap(p => [p.bg && R.loadImage(p.bg.a), ...p.items.filter(it => it.t === 'im').map(it => R.loadImage(it.a))]));
     const at = clamp(i, -1, pages.length - 1) + 1;
     pages.splice(at, 0, ...copies);

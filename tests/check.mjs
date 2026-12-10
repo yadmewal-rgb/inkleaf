@@ -435,6 +435,29 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
   await put('p', 'pgNote', { id: 'pgNote', docId: 'doc1', items: [{ id: 'n1', t: 'nt', s: 'x', ph: [{ a: 'secret1', r: 1 }] }] }, { docId: 'doc1' });
   ok('a photo in a sticky note of the shared notebook reaches the friend (vB16)', (await fa('secret1', 'pgNote')).status === 200);
   ok("but no other file of the owner's account", (await fa('secret1')).status === 403 && (await fa('secret1', 'pgPic')).status === 403 && (await fa('pic1', 'pg0')).status === 403 && (await fa('pic1', 'pgNote')).status === 403);
+  // vB30 voice notes: "Only me" ones never reach a friend, shared ones do, and a friend's own recording is kept for the owner
+  for (const x of ['voprivate1', 'voshared01']) await call(own.token, `/blob/a/${x}?size=3&info=${encodeURIComponent('{"mime":"audio/mp4"}')}`, { method: 'PUT', body: 'abc' });
+  const voItems = [{ id: 'vp', t: 'vo', s: 'My secret title', a: 'voprivate1', ra: 'voprivate1', z: 1, m: 5 }, { id: 'vs', t: 'vo', s: 'For all', sh: 1, a: 'voshared01', ra: 'voshared01', z: 2, m: 5 }];
+  await put('p', 'pgVo', { id: 'pgVo', docId: 'doc1', items: voItems, dels: {} }, { docId: 'doc1' });
+  const gpage = async id => { const r = await call(fr.token, `/live/${sh.shareId}/blob/p/${id}/0`), b = Buffer.from(await r.arrayBuffer()); return (r.headers.get('x-gz') === '1' ? zlib.gunzipSync(b) : b).toString(); };
+  const opage = async id => { const b = Buffer.from(await (await call(own.token, `/blob/p/${id}/0`)).arrayBuffer()); return JSON.parse((b[0] === 0x1f ? zlib.gunzipSync(b) : b).toString()); };
+  const seenVo = await gpage('pgVo');
+  ok('a friend gets a shared voice note, and nothing of an "Only me" one: no sound, no title', /For all/.test(seenVo) && !/secret|voprivate1|"vp"/.test(seenVo)
+    && (await call(fr.token, `/live/${sh.shareId}/blob/p/pgVo/1`)).status === 404 && (await fa('voshared01', 'pgVo')).status === 200 && (await fa('voprivate1', 'pgVo')).status === 403, seenVo);
+  const gVo = socket(`/live/${sh.shareId}/ws?token=${encodeURIComponent(fr.token)}`);
+  await sleep(700);
+  ws.send(JSON.stringify({ live: true, docId: 'doc1', pageId: 'pgVo', delta: { add: voItems } })); await sleep(500);
+  const wsVo = gVo.got.map(m => JSON.stringify(m)); gVo.close();
+  ok('nor is an "Only me" voice note streamed to friends live', wsVo.some(m => /For all/.test(m)) && !wsVo.some(m => /secret/.test(m)), wsVo);
+  const snd = (t, id, n, parts, size, body) => call(t, `/live/${sh.shareId}/sound/${id}/${n}?parts=${parts}&size=${size}&mime=audio/mp4`, { method: 'PUT', body });
+  const s1a = (await snd(fr.token, 'frsound001', 0, 2, 2000, new Uint8Array(1000))).status, s1b = (await snd(fr.token, 'frsound001', 1, 2, 2000, new Uint8Array(1000))).status;
+  const bad = [(await snd(fr.token, 'voprivate1', 0, 1, 3, 'xyz')).status, (await snd(fr.token, 'frsound002', 0, 1, 26 * 1048576, 'x')).status, (await snd(null, 'frsound003', 0, 1, 3, 'xyz')).status, (await snd(st.token, 'frsound003', 0, 1, 3, 'xyz')).status];
+  ok('a friend who may write can send a recording: not over an existing file, not too big, not without the right', s1a === 200 && s1b === 200 && bad.join() === '409,413,401,403', { s1a, s1b, bad });
+  const voPut = await gput(fr.token, 'pgVo', { id: 'pgVo', docId: 'doc1', dels: { vp: 99 }, items: [{ ...voItems[0], s: 'changed', sh: 1 }, voItems[1],
+    { id: 'vf', t: 'vo', sh: 1, a: 'frsound001', z: 3, m: 6 }, { id: 'vx', t: 'vo', sh: 1, a: 'voprivate1', z: 4, m: 6 }] }, await sOf('pgVo'));
+  const after = await opage('pgVo'), by = Object.fromEntries(after.items.map(i => [i.id, i]));
+  ok("a friend's recording is saved with the page; the owner's \"Only me\" note stays as it was and cannot be opened up", voPut.status === 200 && by.vf && by.vf.a === 'frsound001'
+    && by.vp && by.vp.s === 'My secret title' && !by.vp.sh && !(after.dels || {}).vp && by.vx && !by.vx.a && by.vx.lost === 1 && (await fa('voprivate1', 'pgVo')).status === 403 && (await fa('frsound001', 'pgVo')).status === 200, after);
   // vB15 (owner: "Remove from Shared" should stay removed)
   const listed = async () => ((await js(await call(fr.token, '/shared-with-me'))).shares || []).some(x => x.shareId === sh.shareId);
   const wasListed = await listed();
@@ -2227,6 +2250,24 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await until(async () => (await pgOnCf()).includes('gw2'), 12000).catch(() => {});
     const both = { cf: await pgOnCf(), b: await strokesOn('b') };
     ok('owner and friend writing on the same page at once: both kept (the friend merges and sends again)', ['gw1', 'ow2', 'gw2'].every(x => both.cf.includes(x)) && ['ow2', 'gw2'].every(x => both.b.includes(x)), { b: both.b });
+    // vB30: voice notes both ways. The friend taps the owner's shared one (fetched then), never sees the "Only me" one;
+    // what the friend recorded reaches the owner with its sound.
+    const addVo = (f, id, sh, n) => on(f, `${E.D}const t=Date.now();await D.db.put('assets',{id:'${id}',mime:'audio/mp4',name:'v',data:new Uint8Array(${n}).fill(3).buffer,modified:t}${f === 'b' ? ',true' : ''});
+      const p=(await D.db.byDoc('${one}'))[0];p.items=[...p.items,{id:'i${id}',t:'vo',x:10,y:10,w:52,h:24,c:'#a5d8ff',s:'${id}',d:5,${sh ? 'sh:1,' : ''}ra:'${id}',a:'${id}',z:9,m:t}];p.modified=t;await D.db.put('pages',p);`);
+    const vosOn = f => on(f, `${E.D}return (await D.db.byDoc('${one}')).filter(p=>!p.deleted).flatMap(p=>p.items).filter(i=>i.t==='vo').map(i=>i.id+(i.a?'':'!')).sort().join()`);
+    const bytesOn = (f, id) => on(f, `${E.D}const a=await D.db.get('assets','${id}');return a&&a.data?a.data.byteLength:0`);
+    await addVo('a', 'ownershared1', true, 3000); await addVo('a', 'ownerprivate', false, 3000);
+    await on('a', `${S_}await S.syncNow(false)`); await settle();
+    await reopen();
+    const fv = { sees: await vosOn('b'), before: await bytesOn('b', 'ownershared1') };
+    fv.got = await on('b', `${S_}${E.D}const p=(await D.db.byDoc('${one}')).find(p=>p.items.some(i=>i.id==='iownershared1'));return p?await S.fetchLiveSound('${one}',p.id,'ownershared1'):'no page'`);
+    fv.after = await bytesOn('b', 'ownershared1');
+    ok('a friend hears a voice note the owner shared and does not see the "Only me" one', fv.sees === 'iownershared1' && fv.before === 0 && fv.got === true && fv.after === 3000, fv);
+    await on('b', `location.hash='#/'`); await until(() => on('b', `return !document.querySelector('.vp')`).catch(() => false), 6000);
+    await addVo('b', 'friendvoice1', true, 1_500_000);
+    await until(async () => await on('a', `${S_}await S.syncNow(false);return true`) && await bytesOn('a', 'friendvoice1') === 1_500_000, 15000).catch(() => {});
+    const ov = { owner: await vosOn('a'), bytes: await bytesOn('a', 'friendvoice1') };
+    ok("what a friend records reaches the owner with its sound, and the owner's \"Only me\" note is untouched", ov.owner === 'ifriendvoice1,iownerprivate,iownershared1' && ov.bytes === 1_500_000, ov);
     // the owner syncing through Google Drive still gets a friend's writing (it comes from Cloudflare, once a minute)
     await on('a', `${S_}S._setHttp((u,o)=>parent.FDW('a',u,o));S._setSpeed('drive')`);
     await until(async () => (await on('a', `${S_}return S.syncRoute().route`)) === 'drive', 5000);

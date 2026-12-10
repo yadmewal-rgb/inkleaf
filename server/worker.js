@@ -182,12 +182,26 @@ async function decodeRec(bytes, gz) {
   const res = new Response(bytes);
   return new Response(gz ? res.body.pipeThrough(new DecompressionStream('gzip')) : res.body).json();
 }
-// The files a page uses: its PDF, its background, its pictures (the same as the app's pages' files).
+// Back to bytes the way it was stored.
+async function encodeRec(rec, gz) {
+  const s = JSON.stringify(rec);
+  return new Response(gz ? new Response(s).body.pipeThrough(new CompressionStream('gzip')) : s).arrayBuffer();
+}
+// Voice notes (vB30). An item without `sh` is "Only me": friends get neither its sound nor its sign, title or length.
+// What friends record is kept in the owner's account: at most this much each, and never the owner's last fifth of space.
+const FRIEND_SOUND = 25 * 1048576;
+const onlyMe = it => !!it && it.t === 'vo' && !it.sh;
+
+// The files a page uses that friends may have: its PDF, its background, its pictures, its shared voice notes.
 function pageFiles(pg) {
   const out = new Set();
   if (pg && pg.pdf && pg.pdf.a) out.add(pg.pdf.a);
   if (pg && pg.bg && pg.bg.a) out.add(pg.bg.a);
-  for (const it of (pg && pg.items) || []) if (it && it.t === 'im' && it.a) out.add(it.a); else if (it && it.t === 'nt' && Array.isArray(it.ph)) for (const q of it.ph) if (q && q.a) out.add(q.a);
+  for (const it of (pg && pg.items) || []) {
+    if (!it) continue;
+    if (it.a && (it.t === 'im' || (it.t === 'vo' && it.sh))) out.add(it.a);
+    if (it.t === 'nt' && Array.isArray(it.ph)) for (const q of it.ph) if (q && q.a) out.add(q.a);
+  }
   return out;
 }
 
@@ -861,6 +875,16 @@ export class User extends DurableObject {
           const pg = pr ? await this.readRec('p', pid, pr.gz) : null;
           if (!pg || !pageFiles(pg).has(id)) return json({ error: 'forbidden' }, 403);
         }
+        // vB30: a page goes to a friend without the owner's "Only me" voice notes.
+        if (k === 'p') {
+          const pr = this.pageOf(id, sh.docId), pg = await this.readRec('p', id, pr.gz);
+          if (!pg) return json({ error: 'missing' }, 404);
+          if ((pg.items || []).some(onlyMe)) {
+            if (n) return json({ error: 'missing' }, 404); // it is sent in one piece, below
+            const body = await encodeRec({ ...pg, items: pg.items.filter(it => !onlyMe(it)) }, pr.gz);
+            return new Response(body, { headers: { 'Content-Type': 'application/octet-stream', 'X-Parts': '1', 'X-Gz': pr.gz ? '1' : '0', 'X-Seq': String(pr.s) } });
+          }
+        }
         const r = this.sql.exec('SELECT s, parts, gz, info FROM recs WHERE k = ? AND id = ?', k, id).toArray()[0];
         const part = this.sql.exec('SELECT data FROM parts WHERE k = ? AND id = ? AND n = ?', k, id, n).toArray()[0];
         if (!r || !part) return json({ error: 'missing' }, 404);
@@ -872,6 +896,39 @@ export class User extends DurableObject {
         };
         if (k === 'a' && r.info) hd['X-Info'] = encodeURIComponent(r.info); // the file's type and name (it was saved as "unknown")
         return new Response(part.data, { headers: hd });
+      }
+
+      // vB30: the sound of a voice note a friend recorded in the shared notebook, piece by piece, before the page that
+      // uses it: PUT /live/:shareId/sound/:id/:n?parts=&size=&mime=. Only a new file, never over an existing one.
+      if (p[2] === 'sound' && p[3] && req.method === 'PUT') {
+        const id = p[3], n = Number(p[4] || 0), q = url.searchParams, parts = Number(q.get('parts')), size = Number(q.get('size'));
+        if (!sh.canWrite) return json({ error: 'forbidden', message: 'This notebook was shared with you as view-only.' }, 403);
+        if (!guestEmail) guestEmail = await this.guestEmailOf(req);
+        if (!guestEmail) return json({ error: 'signin-required', message: 'Please sign in with Google to record in this notebook.' }, 401);
+        if (!/^[a-z0-9]{8,40}$/.test(id) || !Number.isInteger(n) || !Number.isInteger(parts) || n < 0 || n >= parts || !(size > 0)) return json({ error: 'bad' }, 400);
+        if (size > FRIEND_SOUND || parts > Math.ceil(FRIEND_SOUND / 1e6)) return json({ error: 'too-big' }, 413);
+        if (this.sql.exec("SELECT s FROM recs WHERE k = 'a' AND id = ?", id).toArray()[0]) return json({ error: 'exists' }, 409);
+        if (this.usedBytes() + size > this.quota() * 0.8) return json({ error: 'full' }, 507);
+        const data = await req.arrayBuffer();
+        if (data.byteLength > PART + 1024) return json({ error: 'too-big' }, 413);
+        const up = 'friend:' + sh.docId + ':' + id;
+        this.sql.exec('INSERT OR REPLACE INTO pending (up, n, data, t) VALUES (?, ?, ?, ?)', up, n, data, Date.now());
+        if (n < parts - 1) return json({ ok: true });
+        const have = this.sql.exec('SELECT COUNT(*) AS c, SUM(LENGTH(data)) AS b FROM pending WHERE up = ? AND n < ?', up, parts).toArray()[0];
+        if (have.c !== parts || have.b > FRIEND_SOUND) { // the real size counts, not the size it was said to have
+          this.sql.exec('DELETE FROM pending WHERE up = ?', up);
+          return json({ error: have.c !== parts ? 'parts-missing' : 'too-big' }, have.c !== parts ? 400 : 413);
+        }
+        const mime = /^audio\/[a-z0-9.+-]{1,30}$/.test(q.get('mime') || '') ? q.get('mime') : 'audio/mp4';
+        const s = this.nextSeq();
+        this.sql.exec("INSERT INTO parts (k, id, n, data) SELECT 'a', ?, n, data FROM pending WHERE up = ? AND n < ?", id, up, parts);
+        this.sql.exec('DELETE FROM pending WHERE up = ?', up);
+        this.sql.exec("INSERT INTO recs (k, id, s, size, parts, info, gz) VALUES ('a', ?, ?, ?, ?, ?, 0)",
+          id, s, have.b, parts, JSON.stringify({ mime, name: 'Voice note', by: 'friend', docId: sh.docId }));
+        this._cachedBytes = this.usedBytes() + have.b;
+        this.kvSet('total_bytes', this._cachedBytes);
+        this.broadcast(s);
+        return json({ s });
       }
 
       // vB15 (owner: "save their writing on the sync server, so it reaches you even if your devices are off"):
@@ -887,7 +944,7 @@ export class User extends DurableObject {
         if (!cur) return json({ error: 'forbidden' }, 403);
         const q = url.searchParams;
         if (Number(q.get('base') || -1) !== cur.s) return json({ error: 'conflict', s: cur.s }, 409);
-        const body = await req.arrayBuffer();
+        let body = await req.arrayBuffer();
         if (body.byteLength > PART + 1024) return json({ error: 'too-big' }, 413);
         const gz = q.get('gz') === '1';
         let pg = null;
@@ -895,6 +952,29 @@ export class User extends DurableObject {
         if (!pg || pg.id !== id || pg.docId !== sh.docId || pg.deleted) return json({ error: 'bad' }, 400);
         const old = await this.readRec('p', id, cur.gz);
         const had = old ? pageFiles(old) : new Set();
+        // vB30: the owner's "Only me" voice notes are not in the friend's copy: they stay as they were, whatever is sent.
+        // A voice note may only use a sound this page already shared, or one a friend recorded for this notebook (sent
+        // before, see /sound); otherwise it comes without its sound (`lost`: too big, or no room).
+        const mine = ((old && old.items) || []).filter(onlyMe), mineIds = new Set(mine.map(it => it.id));
+        const friends = id => {
+          const r = this.sql.exec("SELECT size, info FROM recs WHERE k = 'a' AND id = ?", String(id)).toArray()[0];
+          if (!r || r.size < 0) return false;
+          try { const i = JSON.parse(r.info || '{}'); return i.by === 'friend' && i.docId === sh.docId; } catch { return false; }
+        };
+        let changed = mine.length > 0;
+        const items = (Array.isArray(pg.items) ? pg.items : []).filter(it => it && !mineIds.has(it.id)).map(it => {
+          if (it.t !== 'vo' || !it.a || had.has(it.a)) return it;
+          if (it.sh && friends(it.a)) { had.add(it.a); return it; }
+          changed = true;
+          const { a, ...rest } = it;
+          return { ...rest, lost: 1 };
+        });
+        if (changed) {
+          pg = { ...pg, items: [...items, ...mine].sort((x, y) => (x.z - y.z) || (x.id < y.id ? -1 : 1)), dels: { ...(pg.dels || {}) } };
+          for (const id of mineIds) { if (old.dels && old.dels[id]) pg.dels[id] = old.dels[id]; else delete pg.dels[id]; }
+          body = await encodeRec(pg, gz);
+          if (body.byteLength > 1_990_000) return json({ error: 'too-big' }, 413); // a row holds 2 MB
+        }
         for (const a of pageFiles(pg)) if (!had.has(a)) return json({ error: 'forbidden', message: 'Pictures cannot be added to a shared notebook.' }, 403);
         const s = this.nextSeq();
         this.sql.exec('DELETE FROM parts WHERE k = ? AND id = ?', 'p', id);
@@ -1543,11 +1623,14 @@ Return ONLY the valid JSON array without commentary or code fences.`;
 
   broadcastLive(docId, msg, excludeWs = null) {
     const raw = typeof msg === 'string' ? msg : JSON.stringify(msg);
+    let guestRaw = raw; // vB30: "Only me" voice notes are not streamed to friends
+    const add = msg && msg.delta && msg.delta.add;
+    if (Array.isArray(add) && add.some(onlyMe)) guestRaw = JSON.stringify({ ...msg, delta: { ...msg.delta, add: add.filter(it => !onlyMe(it)) } });
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === excludeWs) continue;
       const a = ws.deserializeAttachment() || {};
       if (a.ok && (a.docId === docId || !a.guest)) {
-        try { ws.send(raw); } catch {}
+        try { ws.send(a.guest ? guestRaw : raw); } catch {}
       }
     }
   }

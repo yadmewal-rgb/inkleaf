@@ -2772,6 +2772,16 @@ button.pageind:hover {
   text-overflow: ellipsis;
 }
 
+.vo-who {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.vo-who.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .vo-stop {
   background: #e03131;
   border-color: #e03131;

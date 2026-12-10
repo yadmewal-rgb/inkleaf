@@ -23,7 +23,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB29';
+export const APP_VER = 'vB30';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -912,7 +912,7 @@ async function sendSharedToCf(docId) {
     const ids = new Set();
     if (p.pdf && p.pdf.a) ids.add(p.pdf.a);
     if (p.bg && p.bg.a) ids.add(p.bg.a);
-    for (const it of p.items || []) if (it.t === 'im' && it.a) ids.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) ids.add(q.a);
+    for (const it of p.items || []) if (it.t === 'im' && it.a) ids.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) ids.add(q.a); else if (it.t === 'vo' && it.sh && it.a) ids.add(it.a); // "Only me" voice notes: not for friends
     for (const id of ids) await assetToCf(id);
     if (!onCf('p', p)) await pushRecordCf('p', p);
   }
@@ -933,7 +933,7 @@ async function assetToCf(id) {
 export const _sendSharedToCf = sendSharedToCf; // the check
 
 // Is this notebook shared with friends (itself, or a folder it is in)?
-async function isSharedDoc(docId) {
+export async function isSharedDoc(docId) {
   if (!docId) return false;
   const shares = cachedMyShares || new Set((await db.getMeta('my_shares').catch(() => null)) || []);
   if (shares.has(docId)) return true;
@@ -1744,6 +1744,22 @@ async function pullAsset(id, item) {
     }
   }
 
+  // 3. What a friend recorded in a shared notebook is only on the sync service (vB30), also while sync goes through Drive
+  if (!rec && viaDrive() && serviceOk('share')) {
+    try {
+      const of = new Set((await db.pageList()).filter(p => !p.deleted && p.aids.includes(id)).map(p => p.docId));
+      let shared = false;
+      for (const d of of) if (await isSharedDoc(d)) shared = true;
+      const r = shared ? await http(server + '/meta/a/' + encodeURIComponent(id), { headers: { Authorization: 'Bearer ' + session.token } }) : null;
+      const it = r && r.ok ? await r.json() : null, info = it && it.parts ? JSON.parse(it.info || '{}') : {};
+      if (info.by === 'friend') {
+        const bytes = await getBlob(it);
+        rec = { id, mime: info.mime || 'audio/mp4', name: info.name || '', data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), modified: Date.now() };
+        st[name] = { lm: rec.modified, s: it.s };
+      }
+    } catch (e) { console.warn('A friend\'s voice note could not be fetched now', e); }
+  }
+
   if (!rec) return false;
   await db.put('assets', rec, true);
   readyAssets.add(id);
@@ -2426,10 +2442,21 @@ export async function exportBackup() {
   }
 }
 
+// Files made to be sent to someone go without the "Only me" voice notes (vB30). The backup file keeps everything.
+function forSending(pages) {
+  let left = 0;
+  const out = pages.map(p => {
+    const items = (p.items || []).filter(it => it.t !== 'vo' || it.sh);
+    left += (p.items || []).length - items.length;
+    return items.length === (p.items || []).length ? p : { ...p, items };
+  });
+  if (left) toast(left === 1 ? 'One "Only me" voice note is not in the copy.' : `${left} "Only me" voice notes are not in the copy.`, 4000);
+  return out;
+}
 // One notebook as a file, to send to someone (they open it with "Open a notebook file").
 export async function notebookFile(docId) {
   const doc = await db.get('docs', docId);
-  const pages = (await db.byDoc(docId)).filter(p => !p.deleted && !p.trashed);
+  const pages = forSending((await db.byDoc(docId)).filter(p => !p.deleted && !p.trashed));
   const ids = assetIdsOf(pages);
   const assets = [];
   for (const id of ids) {
@@ -2829,6 +2856,43 @@ export function closeLiveGuestSocket() {
 // a friend allowed to write sends each page they wrote on back to the owner's account (before, writing only went out
 // live and was lost unless the owner had the notebook open). Like the owner's devices: base = the version it builds on;
 // if the owner changed the page meanwhile (409), theirs is fetched, merged and the merged page is sent.
+// vB30: voice notes in a friend's notebook. What is recorded here goes to the notebook's owner before the page that uses
+// it; what others recorded is fetched when it is tapped. seen.fs = { sound id: 1 there already, 2 cannot be sent }.
+export const FRIEND_SOUND = 25 * 1048576; // the server's limit too (worker.js)
+async function sendSounds(shareId, seen, page) {
+  if (!seen.fs) seen.fs = {};
+  for (const id of new Set((page.items || []).filter(it => it.t === 'vo' && it.sh && it.a && !it.lost).map(it => it.a))) {
+    if (seen.fs[id]) continue;
+    const a = await db.get('assets', id);
+    if (!a || !a.data) continue; // not recorded here
+    const size = a.data.byteLength, parts = Math.ceil(size / PART);
+    let left = size > FRIEND_SOUND ? 'It is too long to send (at most 25 MB).' : '';
+    for (let n = 0; n < parts && !left; n++) {
+      const r = await http(liveUrl(shareId, `/sound/${encodeURIComponent(id)}/${n}?parts=${parts}&size=${size}&mime=${encodeURIComponent(String(a.mime || '').split(';')[0])}`),
+        { method: 'PUT', headers: { ...liveAuth(), 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(a.data, n * PART, Math.min(PART, size - n * PART)) });
+      if (r.ok) continue;
+      if (r.status === 409) break; // it is there already
+      if (r.status === 413) { left = 'It is too long to send (at most 25 MB).'; break; }
+      if (r.status === 507) { left = 'The owner of this notebook has too little space left.'; break; }
+      throw Object.assign(new Error('A voice note could not be sent now'), { status: r.status, quota: r.status === 429 });
+    }
+    seen.fs[id] = left ? 2 : 1;
+    if (left) toast('This voice note stays on this device only. ' + left, 6000);
+  }
+}
+// The sound of a voice note in a friend's notebook, for the tap that wants to hear it. true = it is here now.
+export async function fetchLiveSound(docId, pageId, id) {
+  const doc = await db.get('docs', docId);
+  if (!doc || !doc.liveShare) return false;
+  try {
+    const b = await liveBlob(doc.liveShare, 'a', id, pageId);
+    await db.put('assets', { id, data: b.bytes.buffer.slice(b.bytes.byteOffset, b.bytes.byteOffset + b.bytes.byteLength), mime: b.info.mime || 'audio/mp4', name: b.info.name || 'Voice note', modified: Date.now() }, true);
+    const seen = await seenOf(doc.liveShare);
+    if (seen) { (seen.fs || (seen.fs = {}))[id] = 1; await keepSeen(doc.liveShare); }
+    return true;
+  } catch (e) { console.warn('A voice note could not be fetched', e); return false; }
+}
+
 async function pushGuest(doc, only) {
   const shareId = doc && doc.liveShare;
   if (!shareId || !session || !serviceOk('share')) return;
@@ -2845,6 +2909,7 @@ async function pushGuest(doc, only) {
     if (p.deleted || seen.p[p.id] == null || seen.m[p.id] == null || seen.m[p.id] === p.modified) continue;
     for (let tries = 0; ; tries++) {
       if (tries >= 4) throw new Error('This page keeps changing; it is sent on the next round.');
+      await sendSounds(shareId, seen, p);
       const { bytes, gz } = await encode(p);
       const r = await http(liveUrl(shareId, '/blob/p/' + encodeURIComponent(p.id) + '?base=' + seen.p[p.id] + (gz ? '&gz=1' : '')),
         { method: 'PUT', headers: { ...liveAuth(), 'Content-Type': 'application/octet-stream' }, body: bytes });
@@ -2927,8 +2992,9 @@ export async function folderFile(folderId) {
   for (const d of exportDocs) {
     const docPages = (await db.byDoc(d.id)).filter(p => !p.deleted && !p.trashed);
     pages.push(...docPages);
-    for (const aid of assetIdsOf(docPages)) allAssetIds.add(aid);
   }
+  pages.splice(0, pages.length, ...forSending(pages));
+  for (const aid of assetIdsOf(pages)) allAssetIds.add(aid);
 
   const assets = [];
   for (const id of allAssetIds) {

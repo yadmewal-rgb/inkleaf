@@ -6,6 +6,7 @@ import { h, bus } from './util.js';
 import { toast } from './ui.js';
 import { I } from './icons.js';
 import { regionCanvas } from './pageshots.js';
+import { isSharedDoc } from './sync.js';
 import { openVoice, playList, closePlayer, playing, recState, fmtTime } from './voice.js';
 
 // Every finished voice note, in the order of the pages. split = a long recording that has marked parts.
@@ -33,7 +34,8 @@ export const closeVoiceList = () => { if (openView) openView(); };
 export function openVoiceList({ docId, getPages, edit, guest, goTo }) {
   closeVoiceList();
   if (!voiceRows(getPages()).length) { toast('No voice notes in this notebook yet. Hold a finger on a page and choose "Record voice note".', 4500); return; }
-  let recall = null, here = new Set();
+  let recall = null, here = new Set(), shared = false;
+  const can = it => here.has(it.a) || !!guest; // in a friend's notebook the sound comes when it is played
   const list = h('div', { class: 'hlv-list' }), head = h('div', { class: 'hlv-head' });
   const view = h('div', { class: 'hlview vo-view' }, head, list);
   const offs = [];
@@ -55,8 +57,8 @@ export function openVoiceList({ docId, getPages, edit, guest, goTo }) {
   offs.push(bus.on('voice-play', mark), bus.on('voice-changed', () => { if (!recall) drawList(); }));
   const ready = () => {
     if (recState() === 'on') { toast('Pause or stop the recording first, then listen.', 3000); return null; }
-    const q = voiceQueue(voiceRows(getPages())).filter(r => here.has(r.it.a));
-    if (!q.length) { toast(guest ? 'Voice notes cannot be heard by friends yet.' : 'The voice notes have not arrived on this device yet.', 3500); return null; }
+    const q = voiceQueue(voiceRows(getPages())).filter(r => can(r.it));
+    if (!q.length) { toast('The voice notes have not arrived on this device yet.', 3500); return null; }
     return q;
   };
 
@@ -84,7 +86,7 @@ export function openVoiceList({ docId, getPages, edit, guest, goTo }) {
       h('span', { class: 'tag-dot', style: { background: it.c || '#a5d8ff' } }),
       h('div', { class: 'vo-text' },
         h('b', { class: it.s ? '' : 'none' }, it.s || 'No title'),
-        h('span', { class: 'vo-size' }, [`Page ${i + 1}`, fmtTime(it.d), dayOf(it), it.from != null ? 'marked part' : split ? 'long recording, its parts are in Play all' : '', here.has(it.a) ? '' : 'not on this device yet'].filter(Boolean).join(' · '))),
+        h('span', { class: 'vo-size' }, [`Page ${i + 1}`, fmtTime(it.d), dayOf(it), it.from != null ? 'marked part' : split ? 'long recording, its parts are in Play all' : '', shared ? (it.sh ? 'friends can hear' : 'only me') : '', can(it) ? '' : 'not on this device yet'].filter(Boolean).join(' · '))),
       btn('Go to it', () => { close(); goTo(pg, { x: it.x, y: it.y, w: it.w, h: it.h }); }))));
     if (!rows.length) list.replaceChildren(h('p', { class: 'card-done' }, 'No voice notes left in this notebook.'));
     mark();
@@ -139,5 +141,6 @@ export function openVoiceList({ docId, getPages, edit, guest, goTo }) {
   openView = close;
   document.body.append(view);
   drawList();
+  if (!guest) isSharedDoc(docId).then(y => { shared = y; if (y && openView === close && !recall) drawList(); }).catch(() => {});
   db.filesHere([...new Set(voiceRows(getPages()).map(r => r.it.a))]).then(s => { here = s; if (openView === close && !recall) drawList(); }).catch(() => {});
 }
