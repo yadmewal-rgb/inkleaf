@@ -2819,6 +2819,69 @@ button.pageind:hover {
   accent-color: var(--accent);
 }
 
+/* The list of voice notes (voicelist.js): under the player (45) and the menus (50) */
+.hlview.vo-view {
+  z-index: 44;
+}
+
+.vo-view .hlv-list {
+  padding-bottom: 170px; /* the player stands over the end of the list */
+}
+
+.hlv-card.vo-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 auto 8px;
+  padding: 8px 12px 8px 8px;
+}
+
+.hlv-card.vo-item.on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.vo-item .tag-dot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.vo-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.vo-text b {
+  overflow-wrap: anywhere;
+}
+
+.vo-text b.none {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.vo-text .vo-size {
+  white-space: normal;
+}
+
+.vo-recall {
+  max-width: 980px;
+  margin: 0 auto;
+}
+
+.vo-recall .vo-size {
+  white-space: normal;
+  font-size: 14px;
+}
+
+.vo-recall .card-foot {
+  justify-content: flex-start;
+  margin: 12px 0 16px;
+}
+
 .mic-btn.rec {
   color: #e03131;
 }

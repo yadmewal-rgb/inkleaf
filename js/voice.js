@@ -33,7 +33,12 @@ export const addVoiceHost = x => { hosts.add(x); return () => hosts.delete(x); }
 // fn(old item or null) -> new item, or null to take it away.
 // A title makes the bubble longer: it moves left rather than off the page.
 export const fitted = (old, nu, w) => (nu && nu.w > (old ? old.w : 0) && nu.x + nu.w > w - 4 ? { ...nu, x: Math.max(4, w - 4 - nu.w) } : nu);
-async function changeItem(docId, pageId, id, fn, undo = false) {
+async function changeItem(...a) {
+  const did = await changeOne(...a);
+  if (did) bus.emit('voice-changed', a[2]);
+  return did;
+}
+async function changeOne(docId, pageId, id, fn, undo = false) {
   for (const x of hosts) if (x.docId === docId && x.change(pageId, id, fn, undo)) return true;
   const p = await db.get('pages', pageId);
   if (!p || p.deleted || p.trashed) return false;
@@ -336,6 +341,16 @@ function drawBar() {
 
 // ------------------------------------------------------------------ playing
 const RATES = [1, 1.25, 1.5, 2], RATE_KEY = 'inkleaf.voiceRate';
+// One player for every voice note: Safari lets a player start by itself only after a tap has started that same player,
+// so Play all would stop after the first note with a new player each time. `unlock` is called inside the tap.
+const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+let player = null, opening = 0;
+function unlock() {
+  if (player) return;
+  player = new Audio(SILENCE);
+  const p = player.play();
+  if (p) p.catch(() => {});
+}
 let play = null; // { audio, url, it, save }
 export const playing = () => (play ? { id: play.it.id, at: play.audio.currentTime, paused: play.audio.paused, rate: play.audio.playbackRate } : null);
 export function closePlayer() {
@@ -343,22 +358,39 @@ export function closePlayer() {
   const p = play;
   play = null;
   if (p.save) p.save();
+  for (const ev of ['ontimeupdate', 'onplay', 'onpause', 'onended', 'onloadedmetadata']) p.audio[ev] = null;
   p.audio.pause();
   p.audio.removeAttribute('src');
   URL.revokeObjectURL(p.url);
   if (card) card.remove();
   card = null;
+  bus.emit('voice-play', null);
+}
+// Plays voice notes one after the other: rows = [{ pageId, it }]. Closing the player ends it.
+export function playList(rows, opts) {
+  const run = async k => {
+    if (k >= rows.length) { closePlayer(); toast(rows.length === 1 ? 'The voice note has been played.' : `All ${rows.length} voice notes have been played.`, 2500); return; }
+    const next = () => run(k + 1);
+    const did = await openVoice({ ...opts, ...rows[k], again: true, onEnd: next, step: { text: `${k + 1} of ${rows.length}`, next: k + 1 < rows.length ? next : null } });
+    if (did === false && recState() !== 'on') next(); // its sound is not here: the next one
+  };
+  return run(0);
 }
 // edit: the person may change this notebook. guest: a friend's notebook (its sound is not sent to friends yet).
-export async function openVoice({ docId, pageId, it, edit, guest }) {
-  if (play && play.it.id === it.id) { if (play.audio.paused) play.audio.play().catch(() => {}); else play.audio.pause(); return; }
+// again: from the start, even if it is the one being played. onEnd: called when it has been played to its end.
+// step: { text, next } for Play all. Resolves to false if there was nothing to play.
+export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, step }) {
+  unlock();
+  const mine = ++opening;
+  if (!again && play && play.it.id === it.id) { if (play.audio.paused) play.audio.play().catch(() => {}); else play.audio.pause(); return; }
   closePlayer();
-  if (recState() === 'on') { toast(isRecording(it.ra) ? 'This is being recorded now. Stop it first, then listen.' : 'Pause or stop the recording first, then listen.', 3000); return; }
+  if (recState() === 'on') { toast(isRecording(it.ra) ? 'This is being recorded now. Stop it first, then listen.' : 'Pause or stop the recording first, then listen.', 3000); return false; }
   const id = it.a || it.ra, a = await db.get('assets', id);
+  if (mine !== opening) return; // another one was tapped meanwhile
   if (!a || !a.data) {
     toast(guest ? 'Voice notes cannot be heard by friends yet.' : it.a ? 'This voice note has not arrived on this device yet.'
       : isRecording(it.ra) ? 'This recording is paused. Stop it first, then listen.' : 'This voice note is still being recorded on another device, or was cut off there.', 4000);
-    return;
+    return false;
   }
   if (!it.a) { // an undo brought back the note as it was while recording: the sound is here, so join them again
     const d = (await soundLength(new Blob([a.data], { type: a.mime }))) || 0;
@@ -370,11 +402,13 @@ export async function openVoice({ docId, pageId, it, edit, guest }) {
     };
     if (edit) await changeItem(docId, pageId, it.id, full);
     it = full(it);
+    if (mine !== opening) return;
   }
-  const audio = new Audio(), url = URL.createObjectURL(new Blob([a.data], { type: a.mime }));
+  const audio = player, url = URL.createObjectURL(new Blob([a.data], { type: a.mime }));
   const isPart = it.from != null;
   let from = it.from || 0, to = isPart ? it.to : it.d, on = false; // on: play past the end of the part
   const p = play = { audio, url, it, save: null };
+  const ended = () => { if (onEnd && play === p) onEnd(); };
   const saved = Number(localStorage.getItem(RATE_KEY));
   audio.preload = 'auto';
   audio.src = url;
@@ -395,6 +429,7 @@ export async function openVoice({ docId, pageId, it, edit, guest }) {
     playB.innerHTML = shown ? I.play : I.pause;
     playB.title = shown ? 'Play' : 'Pause';
   };
+  const told = () => { draw(); bus.emit('voice-play', it.id); };
   const go = t => { audio.currentTime = clamp(t, start(), Math.max(start(), end() - 0.05)); draw(); };
   const begin = () => {
     if (audio.currentTime < start() - 0.3 || audio.currentTime >= end() - 0.1) go(start());
@@ -402,10 +437,15 @@ export async function openVoice({ docId, pageId, it, edit, guest }) {
   };
   range.oninput = () => go(start() + range.value / 1000 * (end() - start()));
   audio.ontimeupdate = () => {
-    if (isPart && !on && audio.currentTime >= to && !audio.paused) { audio.pause(); audio.currentTime = from; }
+    if (isPart && !on && audio.currentTime >= to && !audio.paused) {
+      audio.pause();
+      audio.currentTime = from;
+      if (onEnd) { ended(); return; }
+    }
     draw();
   };
-  audio.onplay = audio.onpause = audio.onended = draw;
+  audio.onplay = audio.onpause = told;
+  audio.onended = () => { told(); ended(); };
   const rateB = tb('Speed', audio.playbackRate + 'x', () => {
     const r = RATES[(RATES.indexOf(audio.playbackRate) + 1) % RATES.length];
     audio.playbackRate = audio.defaultPlaybackRate = r;
@@ -451,6 +491,7 @@ export async function openVoice({ docId, pageId, it, edit, guest }) {
     { label: isPart ? 'Delete this part' : 'Delete the voice note', icon: I.trash, danger: true, onClick: remove }
   ]));
   card = h('div', { class: 'vo-card' },
+    step ? h('div', { class: 'vo-row vo-step' }, h('b', null, step.text), h('div', { class: 'grow' }), step.next ? tb('Next voice note', 'Next', step.next, 'vo-next') : null) : null,
     h('div', { class: 'vo-row' }, h('span', { class: 'vo-mic', html: I.mic }), name, h('span', { class: 'vo-size' }, (a.data.byteLength / 1048576).toFixed(1) + ' MB'), ic('Close', I.close, closePlayer)),
     h('div', { class: 'vo-row' }, range),
     h('div', { class: 'vo-row' },
@@ -459,9 +500,10 @@ export async function openVoice({ docId, pageId, it, edit, guest }) {
       isPart ? tb('Do not stop at the end of this part', 'Play on', e => { const at = audio.currentTime; on = true; e.currentTarget.remove(); go(at); begin(); }, 'vo-on') : null,
       rateB, edit ? more : null));
   inDock(card);
-  draw();
-  if (isPart && audio.readyState < 1) audio.addEventListener('loadedmetadata', () => { if (play === p) begin(); }, { once: true });
+  told(); // the list shows at once which one it is, before the sound starts
+  if (isPart && audio.readyState < 1) audio.onloadedmetadata = () => { audio.onloadedmetadata = null; if (play === p) begin(); };
   else begin();
+  return true;
 }
 
 // The menu entry for "here" (long press, text bar, Insert), as the state of the microphone asks for.

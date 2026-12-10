@@ -17,6 +17,7 @@ import { pageGroups, wordAt, nearestWord, lineRuns, selText } from './textsel.js
 import { createPomodoro } from './pomodoro.js';
 import { createFlashcards } from './flashcards.js';
 import { openStudyGuide } from './studyguide.js';
+import { openVoiceList, voiceRows, closeVoiceList } from './voicelist.js';
 import { addVoiceHost, fitted, openVoice, voiceMenu, startRecording, pauseRecording, resumeRecording, stopRecording, recState } from './voice.js';
 import { LANGS, translate, meaning, wiki, askAi, webSearch, askQuestion, imagePngBlob, ocrPhotoLines, getDeepPageContext } from './lookup.js';
 import {
@@ -7601,7 +7602,7 @@ export async function mountEditor(root, docId, opts = {}) {
     const label = prefs.applePencilOnly
       ? 'Finger drawing: off (Apple Pencil only is on)'
       : fd === true ? 'Finger drawing: on' : fd === false ? 'Finger drawing: off' : `Finger drawing: auto (${fingerDraws() ? 'on' : 'off'})`;
-    const hasPdf = pages.some(p => p.pdf && !p.tpl);
+    const hasPdf = pages.some(p => p.pdf && !p.tpl), nVoice = voiceRows(pages).length;
     popMenu(anchor, [
       {
         row: [
@@ -7618,6 +7619,7 @@ export async function mountEditor(root, docId, opts = {}) {
       hasPdf ? { label: 'PDF contents', icon: I.list, onClick: outlineDialog } : null,
       { label: 'Study guide', icon: I.list, onClick: async () => { commitText(); await flush().catch(saveFailed); openStudyGuide(doc.id, { openPage: (n, id) => { const i = pages.findIndex(p => p.id === id); scrollToPage(i >= 0 ? i : n - 1); } }); } },
       { label: 'Highlights', icon: I.hl, onClick: () => highlightsDialog() },
+      { label: 'Voice notes' + (nVoice ? ` (${nVoice})` : ''), icon: I.mic, onClick: () => openVoiceList({ docId: doc.id, getPages: () => pages, edit: !readOnly, guest: guestDoc(), goTo: goToRect }) },
       { label: 'Tagged items', icon: I.tag, onClick: tagsDialog },
       { label: 'Flashcards' + ((doc.cards || []).length ? ` (${dueCards().length} due)` : ''), icon: I.cards, onClick: cardsDialog },
       { label: 'Replay this page', icon: I.play, onClick: replayDialog },
@@ -7984,7 +7986,7 @@ export async function mountEditor(root, docId, opts = {}) {
   if (prefs.spellcheck !== false) loadDictionary(); // read once per app start; marks appear when it is ready
   const offs = [
     ...badgeOffs,
-    addVoiceHost(voiceHost),
+    addVoiceHost(voiceHost), closeVoiceList,
     (drawMic(), bus.on('voice', drawMic)),
     bus.on('remote-record', onRemote),
     bus.on('sync-status', showSync),

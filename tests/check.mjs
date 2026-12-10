@@ -1422,6 +1422,28 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('a recording cut off by a crash is put together at the next start; one that another tab still records is left alone', cut.n === 1 && cut.bytes === 240044 && cut.left.length === 3 && cut.left.every(k => /other1/.test(k)) && v4.length === 3, { cut, v4 });
     const far = await c.ev(`const V=await import('/js/voice.js');return [V.fitted({w:50},{x:500,w:158},595).x,V.fitted({w:158},{x:500,w:158},595).x]`);
     ok('a long title does not push a voice note off the page', far[0] === 433 && far[1] === 500, far);
+    // vB29: the list, Play all and Recall
+    await c.ev(`${noPops}window.__starts=[];window.__play=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){window.__starts.push(this);window.__el=this;return Promise.resolve();};
+      const V=await import('/js/voicelist.js');const {D}=await (async()=>{${E.D}return {D};})();const pages=await D.db.byDoc('${spDoc}');window.__rows=V.voiceRows(pages).map(r=>({id:r.it.id,split:r.split}));
+      V.openVoiceList({docId:'${spDoc}',getPages:()=>pages,edit:true,guest:false,goTo:(p,r)=>{window.__went=r;}});await new Promise(r=>setTimeout(r,400));`);
+    const vl = await c.ev(`return {rows:window.__rows,shown:document.querySelectorAll('.vo-item').length,text:document.querySelector('.vo-view .hlv-list').textContent,ver:document.querySelector('.vo-view .hlv-title').textContent}`);
+    ok('More > Voice notes lists every voice note; a long recording with marked parts is not played twice', vl.shown === 3 && vl.rows.filter(r => r.split).length === 1 && /marked part/.test(vl.text) && vl.ver === 'Voice notes (3)' && !/not on this device/.test(vl.text), vl);
+    const vb = t => c.ev(`const b=[...document.querySelectorAll('.vo-view button,.vo-card button')].find(b=>b.textContent.trim()==='${t}');if(b)b.click();await new Promise(r=>setTimeout(r,500));return !!b`);
+    const stepNow = () => c.ev(`const s=document.querySelector('.vo-step b'),on=document.querySelector('.vo-item.on');return (s?s.textContent:'none')+' '+(on?on.dataset.id:'')`);
+    await vb('Play all'); const pa1 = await stepNow();
+    const onTopNow = await c.ev(`const b=[...document.querySelectorAll('.vo-card button')].find(b=>b.textContent==='Next'),q=b.getBoundingClientRect();return document.elementFromPoint(q.left+q.width/2,q.top+q.height/2)===b`);
+    ok('the player stands over the list of voice notes, not behind it', onTopNow);
+    await c.ev(`window.__el.onended();await new Promise(r=>setTimeout(r,500));`); const pa2 = await stepNow();
+    await c.ev(`window.__el.onended();await new Promise(r=>setTimeout(r,500));`); const pa3 = await stepNow();
+    const oneEl = await c.ev(`return new Set(window.__starts).size`);
+    ok('Play all goes from one voice note to the next by itself and then stops, always with the same player (Safari)', /^1 of 2/.test(pa1) && /^2 of 2/.test(pa2) && pa1.slice(7) !== pa2.slice(7) && /^none/.test(pa3) && oneEl === 1, { pa1, pa2, pa3, oneEl });
+    await vb('Recall'); await vb('Listen'); await vb('Missed it'); // the missed one comes again at the end
+    const rc = []; for (let i = 0; i < 2; i++) { await vb('Listen'); rc.push(await c.ev(`return !!document.querySelector('.vo-card')`)); await vb('I remembered'); }
+    const rcEnd = await c.ev(`return document.querySelector('.vo-recall').textContent`);
+    ok('Recall asks each voice note, brings a missed one back, and tells how many were remembered', rc.every(Boolean) && /You remembered 1 of 2 the first time/.test(rcEnd), { rc, rcEnd });
+    await vb('Back to the list'); await vb('Go to it');
+    ok('"Go to it" closes the list and shows the place', await c.ev(`return !document.querySelector('.vo-view')&&!!window.__went`));
+    await c.ev(`(await import('/js/voice.js')).closePlayer();HTMLMediaElement.prototype.play=window.__play;`);
     await c.ev(`window.MediaRecorder=window.__real.MR;navigator.mediaDevices.getUserMedia=window.__real.gum;delete window.__wav;${noPops}`);
     // vB18 (owner: a pasted photo shows its original size, a slider changes its resolution with the picture and the new
     // size shown at once; the original is kept only until Inkleaf closes; the picture can still be moved and resized)
