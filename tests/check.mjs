@@ -356,7 +356,9 @@ await tstep('server', 'drive pass', async () => {
 });
 const js = async r => { const t = await r.text(); try { return JSON.parse(t); } catch { return t.slice(0, 120); } };
 const auth = async (sub, who) => js(await fetch(`${API}/test-auth?sub=${sub}&email=${who}@test.local`));
-const call = (t, p, o = {}) => fetch(API + p, { ...o, headers: { ...(t ? { Authorization: 'Bearer ' + t } : {}), ...(o.headers || {}) } });
+// A new connection for every request: Node reused one the local server had already closed, and the server tests then broke
+// off with "fetch failed (ECONNRESET)" (2026-12-10: 4 of 9 runs; none of 12 with this).
+const call = (t, p, o = {}) => fetch(API + p, { ...o, headers: { connection: 'close', ...(t ? { Authorization: 'Bearer ' + t } : {}), ...(o.headers || {}) } });
 const socket = (p, first) => { const s = new WebSocket(API.replace('http', 'ws') + p); s.got = []; s.onopen = () => { if (first) s.send(JSON.stringify(first)); }; s.onmessage = e => s.got.push(JSON.parse(e.data)); s.onerror = () => {}; return s; };
 if (API && want('server')) await tstep('server', 'server tests', async () => {
   const own = await auth('22222', 'owner'), fr = await auth('33333', 'friend'), st = await auth('44444', 'other'); // st: allowed, but not on the share's list
@@ -722,6 +724,28 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       r.gone=(await db.get('pages',P[6].id)).deleted===true;r.kept=!(await db.get('pages',P[7].id)).deleted;
       await D.deleteDoc(await db.get('docs',d.id));return r;`);
     ok('the light page list always agrees with the saved pages (saves here, in another tab, and while it is read), and the bin clean-up looks at the page itself first', Object.values(pl).every(v => v === true) && Object.keys(pl).length === 10, pl);
+    // vB27: "is this file here?" is answered without loading the files.
+    const fh = await c.ev(`${E.D}const {db}=D,r={},now=Date.now(),big=n=>new ArrayBuffer(n);let gets=0;
+      const g=IDBObjectStore.prototype.get;IDBObjectStore.prototype.get=function(k){if(this.name==='assets')gets++;return g.call(this,k);};
+      try{
+        const ids=['fh1','fh2','fh3','fh4','fh5'],ask=async()=>{gets=0;return [...await db.filesHere(ids)].sort().join()};
+        await db.filesHere([]);
+        // saved by another tab or an older version: looked at once, then never again
+        const name=(await indexedDB.databases()).map(x=>x.name).find(n=>n==='inkleaf-'+new URLSearchParams(location.search).get('profile').replace(/[^a-z0-9]/gi,''));
+        const o=indexedDB.open(name);await new Promise(q=>o.onsuccess=q);const t=o.result.transaction('assets','readwrite');
+        t.objectStore('assets').put({id:'fh1',mime:'application/pdf',name:'a',data:big(3e6),modified:now});
+        t.objectStore('assets').put({id:'fh2',mime:'application/pdf',name:'no file in it',modified:now});await new Promise(q=>t.oncomplete=q);o.result.close();
+        r.first=await ask()==='fh1'&&gets===2;
+        r.again=await ask()==='fh1'&&gets===1; // only the one without its file is looked at again
+        await db.put('assets',{id:'fh3',mime:'image/png',name:'b',data:big(1000),modified:now});
+        await db.putMany('assets',[{id:'fh4',deleted:true,modified:now}]);
+        r.saved=await ask()==='fh1,fh3,fh4'&&gets===1;
+        await db.put('assets',{id:'fh2',mime:'application/pdf',name:'now here',data:big(1000),modified:now});
+        r.came=await ask()==='fh1,fh2,fh3,fh4'&&gets===0;
+        await new Promise(q=>setTimeout(q,800));r.kept=(await db.getMeta('filesHere')).filter(x=>/^fh/.test(x)).sort().join()==='fh1,fh2,fh3,fh4';
+      }finally{IDBObjectStore.prototype.get=g;}
+      await db.putMany('assets',['fh1','fh2','fh3'].map(id=>({id,deleted:true,modified:now})));return r;`);
+    ok('"is this PDF or picture here?" loads no file it has seen before, and a record without its file still counts as missing', ['first', 'again', 'saved', 'came', 'kept'].every(k => fh[k] === true), fh);
     // Multi-photo Web Share Target cache handoff (?shared=1).
     await c.ev(`const mk=()=>new Promise(r=>{const cv=document.createElement('canvas');cv.width=120;cv.height=160;cv.getContext('2d').fillRect(0,0,120,160);cv.toBlob(r,'image/jpeg');});
       const b=await mk();const cache=await caches.open('inkleaf-shared');

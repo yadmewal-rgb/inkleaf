@@ -23,7 +23,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB26';
+export const APP_VER = 'vB27';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -1769,11 +1769,11 @@ async function fetchMissingFiles(pages, priority = false) {
       if (!ad) assetDocs.set(id, ad = new Set());
       for (const did of docIds) ad.add(did);
     }
-    if (readyAssets.has(id)) continue;
-    const a = await db.get('assets', id);
-    if (a && (a.data || a.deleted)) readyAssets.add(id);
-    else queueAsset(id, 'pull', priority);
   }
+  const ask = [...byAsset.keys()].filter(id => !readyAssets.has(id));
+  if (!ask.length) return;
+  const here = await db.filesHere(ask); // without loading the files (vB27)
+  for (const id of ask) if (here.has(id)) readyAssets.add(id); else queueAsset(id, 'pull', priority);
 }
 
 // Attached files (PDFs, pictures) can be large. Moved in parallel with up to 6 simultaneous transfers
@@ -2320,9 +2320,8 @@ export async function initSync() {
     bus.on('editor-close', id => { openDocs.delete(id); if (liveShared.delete(id)) syncLiveSocket(); schedule(); annSoon(); }); // annotated PDF in Drive, soon after
     bus.on('folder-open', async folderId => {
       try {
-        const docs = (await db.all('docs')).filter(d => !d.deleted && !d.trashed && (folderId ? d.folderId === folderId : true));
-        const allPages = (await Promise.all(docs.map(d => db.byDoc(d.id)))).flat();
-        await fetchMissingFiles(allPages, true); // Prioritize open folder's notebooks
+        const docs = new Set((await db.all('docs')).filter(d => !d.deleted && !d.trashed && (folderId ? d.folderId === folderId : true)).map(d => d.id));
+        await fetchMissingFiles((await db.pageList()).filter(p => docs.has(p.docId)), true); // Prioritize open folder's notebooks
       } catch {}
     });
     window.addEventListener('online', () => { if (ready()) { fullRun(false); openLive(); } });

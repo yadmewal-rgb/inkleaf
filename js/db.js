@@ -129,8 +129,39 @@ async function pageList() {
   return [...(await scan.p).values()];
 }
 
+// ---------- which files are here (vB27) ----------
+// "Is this PDF or picture on this device?" must not load the file: at every opening that was all of them (865 MB on the
+// laptop). The names come from the list of keys; that a record really holds its file (a restored backup can leave one
+// without) is looked at once, and remembered in meta 'filesHere'.
+let known = null, knownT = 0;
+function knownSoon() {
+  clearTimeout(knownT);
+  knownT = setTimeout(() => { db.setMeta('filesHere', [...known]).catch(() => {}); }, 500);
+}
+function filesSaved(recs) {
+  if (!known) return; // not looked at yet: the file is then read once
+  for (const r of recs) if (r.data || r.deleted) known.add(r.id); else known.delete(r.id);
+  knownSoon();
+}
+// Of these file ids, the ones that need no fetching: the file is here, or was removed on purpose.
+async function filesHere(ids) {
+  if (!known) { const v = await db.getMeta('filesHere'); if (!known) known = new Set(v || []); }
+  const keys = new Set(await db.keys('assets')), here = new Set();
+  for (const id of ids) {
+    if (!keys.has(id)) continue;
+    if (!known.has(id)) {
+      const a = await db.get('assets', id);
+      if (!a || !(a.data || a.deleted)) continue;
+      known.add(id); knownSoon();
+    }
+    here.add(id);
+  }
+  return here;
+}
+
 export const db = {
   pageList, // every page without its content (see above)
+  filesHere, // (see above)
   _close: () => open().then(d => d.close()), // for tests: what a phone does to a backgrounded app
   get: (s, id) => withDb(d => req(d.transaction(s).objectStore(s).get(id))),
   all: s => withDb(d => req(d.transaction(s).objectStore(s).getAll())),
@@ -139,7 +170,7 @@ export const db = {
   // Saving announces "db-write" so sync can upload the change. Sync's own writes pass silent = true.
   // It names the records written, so sync can upload just those.
   put: (s, v, silent) => write(s, os => { os.put(v); }).then(() => {
-    if (s === 'pages') pagesSaved([v]);
+    if (s === 'pages') pagesSaved([v]); else if (s === 'assets') filesSaved([v]);
     if (!silent && s !== 'meta') {
       const docIds = s === 'docs' ? [v.id] : s === 'pages' && v.docId ? [v.docId] : undefined;
       const folderIds = s === 'folders' ? [v.id] : undefined;
@@ -148,7 +179,7 @@ export const db = {
   }),
   putMany: (s, arr, silent) => (arr.length
     ? write(s, os => { for (const v of arr) os.put(v); }).then(() => {
-      if (s === 'pages') pagesSaved(arr);
+      if (s === 'pages') pagesSaved(arr); else if (s === 'assets') filesSaved(arr);
       if (!silent && s !== 'meta') {
         const docIds = s === 'docs' ? arr.map(v => v.id) : s === 'pages' ? [...new Set(arr.map(v => v.docId).filter(Boolean))] : undefined;
         const folderIds = s === 'folders' ? arr.map(v => v.id) : undefined;
