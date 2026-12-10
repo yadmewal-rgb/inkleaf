@@ -1,8 +1,8 @@
 # Handoff
 
-**Written:** 2026-12-10 13:30 IST, by Claude Code. **State:** **vB26 BUILT, COMMITTED LOCALLY, NOT PUSHED** (live is vB25,
-3b55a34). Owner's words: "check this device data, speed memory" (the meters in Settings) -> "ok" (build the fix) ->
-"push it if all checks pass" -> "save handoff".
+**Written:** 2026-12-10, by Claude Code. **State:** **vB26 LIVE** (00798e6, FULL CHECK 332/332, `after-publish` ALL GOOD).
+Handoff commit after it is local only. Owner's words: "check this device data, speed memory" (the meters in Settings) ->
+"ok" (build the fix) -> "push it if all checks pass" -> "save handoff after it is live".
 
 **Found:** the meters work. But opening Inkleaf on the laptop took 770-885 MB of JavaScript memory for 10-15 s: bin
 clean-up, sync (4 times) and the handwriting index each read all 3,010 pages whole (`db.all('pages')`).
@@ -15,16 +15,23 @@ Still whole on purpose: `deleteDoc`, files removed elsewhere (`pullChanges`), we
 
 **Measured** (made-up library, 3,010 pages / 33 MB, signed in to the pretend server, hidden Chrome, middle of 3 opens;
 before -> after): highest memory 394 -> 159 MB, whole reads 5 -> 0, app frozen 2.8 -> 0.17 s, ready 2.7 -> 1.3 s.
-Not measured on the owner's real library or on the iPad yet.
 
-**Checks:** 2 added ("the light page list always agrees...", "a whole sync ... never read every page whole"). Code part
-43/43. The first FULL CHECK was still running at this moment, with one FAIL so far: a wrong count in the new check itself
-(10 results, it expected 11; all 10 right). Corrected; the full check must run again from the start.
+**On the owner's real library (laptop, live vB26):** whole page reads 0 (was 6), ready 1.1-1.2 s, but **the highest memory is
+still 816-879 MB for a few seconds** (was 770-885), then 11-30 MB. So vB26 did NOT lower the real peak. Cause found by
+logging every read of `assets`: `fetchMissingFiles` (js/sync.js ~1773) does `db.get('assets', id)` only to see whether a
+file is on this device, and that loads the whole file: 22 files / 728 MB (called at sync.js ~2325, the open folder) +
+577 files / 137 MB (end of `fullPass`), at every opening, because `readyAssets` starts empty. The made-up library had 1 KB files,
+so it did not show this: give a test library files of real size. Not measured on the iPad.
 
-**Next step:** FULL CHECK again; only if it says "ready to publish": push (the owner already said so), then
-`tests/after-publish.cmd` until ALL GOOD. Then the owner reloads (vB26 toast) and looks at Settings > This device:
-JavaScript memory just after opening. The check can run without taking the owner's Chrome: `node tests/check.mjs --wait`
-and open its CHECK_URL in a headless Chrome with its own empty profile.
+**Checks:** 2 added in vB26 ("the light page list always agrees...", "a whole sync ... never read every page whole").
+
+**Next step (vB27, NOT started, the owner has not been asked to push it):** know which files are here without loading them:
+`db.keys('assets')` gives the ids without the data. Watch out: a record can exist without `data` and without `deleted`
+(sync.js ~3670, a restored backup), and such a file must still be fetched. Add a check with big files that counts
+`assets` reads at opening, measure on the real library, then ask the owner before pushing.
+
+**Useful:** the full check runs without taking the owner's Chrome: `node tests/check.mjs --wait`, then open its CHECK_URL in a
+headless Chrome with its own empty profile (takes over 10 minutes).
 
 ---
 
