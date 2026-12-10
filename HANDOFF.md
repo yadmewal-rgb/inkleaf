@@ -1,6 +1,38 @@
 # Handoff
 
-**Written:** 2026-12-10, by Claude Code. **State:** **vB26 LIVE** (00798e6, FULL CHECK 332/332, `after-publish` ALL GOOD).
+**Written:** 2026-12-10, by Claude Code. **State:** **vB28 LIVE** (88fb2c3, voice notes step 1, FULL CHECK 342/342,
+`after-publish` ALL GOOD); vB27 (88bdd13, 333/333) was live before it. **Step 2 is being built** ("then build step 2").
+Owner's words: "add audio like sticky notes for a particular place ... to revise or recall a particular point" -> no time
+limit; "when i long press ... recording button should come"; also at the top -> "yes publish vB27 and then build step 1"
+-> "push it if all checks pass" -> "save handoff after it is live" -> "then build step 2".
+
+**vB27:** `db.filesHere(ids)` tells which files are on this device without loading them. Real library on the laptop:
+highest memory at opening **72-95 MB** (was 816-879), ready 0.95-1.6 s. iPad not measured. The "server tests -> fetch
+failed (ECONNRESET)" failures came from reused connections: the checks' `call` now sends `connection: 'close'`.
+
+**vB28 voice notes (js/voice.js, its top explains the data):** page item `{t:'vo'}`; the sound is an ordinary asset.
+- Long press (and the text bar on PDF text, and Insert): "Record voice note". Microphone button in the tool bar (in More
+  on narrow screens): a long recording for this page. Bar at the bottom: time, Pause, Stop.
+- While one records: "Mark this part" instead (starts 10 s early); the part plays only itself, "Play on" goes further, its
+  start/end move in steps of 5 s. Paused: an ordinary separate voice note can be made; the paused one waits (a stack).
+- Deleting the long one keeps its parts playing (same file, kept while any item uses it).
+- Saved every 5 s in meta `rec:*`; `recoverRecordings` at the next start. A Web Lock says which tab still records.
+- Player: title (searched in the library and in the notebook), -10/+10, speed 1/1.25/1.5/2, size, delete.
+- Size, measured: Chrome on Windows records AAC at 96 kbps whatever is asked = **43 MB an hour**, not the 15 first told to the
+  owner. WebM Opus would be 10 MB, but an iPad may not play it. The iPad's own size is not measured.
+- Friends: the sound is NOT sent (server `pageFiles`, `sendSharedToCf` leave 'vo' out on purpose), but the sign, its length
+  and its title are inside the page they receive. Recording is not offered in a friend's notebook.
+- A bug seen only in the picture: `paintTape` (editor.js) made the top layer only for pages with tape or a sticky note.
+
+**Not tested:** a real microphone, and the iPad (it can be tried now that vB28 is live): does it stop when the screen
+locks or another app is opened (probably), does sound play in the first tap, how big are the files.
+
+**Next:** owner tries vB28 on the iPad. Step 2: list of voice notes, Play all, Recall mode.
+Step 3: friends hear them, both ways, with "Only me" and a size limit. Later ideas: tap writing to hear that moment; speech to text.
+
+---
+
+**Earlier, 2026-12-10, by Claude Code.** **State:** **vB26 LIVE** (00798e6, FULL CHECK 332/332, `after-publish` ALL GOOD).
 Handoff commit after it is local only. Owner's words: "check this device data, speed memory" (the meters in Settings) ->
 "ok" (build the fix) -> "push it if all checks pass" -> "save handoff after it is live".
 
@@ -25,7 +57,7 @@ so it did not show this: give a test library files of real size. Not measured on
 
 **Checks:** 2 added in vB26 ("the light page list always agrees...", "a whole sync ... never read every page whole").
 
-**Next step (vB27, NOT started, the owner has not been asked to push it):** know which files are here without loading them:
+**Next step (done in vB27, see above):** know which files are here without loading them:
 `db.keys('assets')` gives the ids without the data. Watch out: a record can exist without `data` and without `deleted`
 (sync.js ~3670, a restored backup), and such a file must still be fetched. Add a check with big files that counts
 `assets` reads at opening, measure on the real library, then ask the owner before pushing.

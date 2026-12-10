@@ -26,7 +26,7 @@ Plain HTML + ES modules, no build step. Vendored pdf.js 3.11.174 and pdf-lib 1.1
 `js/`: app.js, library.js, editor.js (~7,700 lines, the big one), editor-consts.js, render.js, pageshots.js,
 scan.js, export.js, pdfrender.js, pdftools.js, goodnotes.js (GoodNotes import), sync.js, db.js (IndexedDB; `db.pageList()` = every page without its content, for jobs over the whole library: never `db.all('pages')` at opening, vB26), ui.js,
 util.js, icons.js, hwsearch.js (handwriting search), spellcheck.js, meters.js (this device's data/speed/memory meters,
-Drive progress; every request goes through it). Spell-check words: `vendor/words/en.txt` (~200,000 words
+Drive progress; every request goes through it), voice.js (voice notes, vB28: recording, marked parts, player, recovery). Spell-check words: `vendor/words/en.txt` (~200,000 words
 from SCOWL by commonness level + extra-india.txt/extra-law.txt; rebuild with `vendor/words/build.cjs`, see its top).
 `sw.js` = service worker, **offline first** (v101, owner wants the app FAST): the app opens from the copy on the device,
 never waiting for the network; a release is fetched whole in the background, then a toast offers Reload (else next
@@ -134,6 +134,6 @@ v200 is vC00 (CACHE `inkleaf-vB11`). In chat, HANDOFF and commit messages use th
 
 ## Open ideas (not chosen yet; ask before building)
 AI features (ask about a page; handwriting search exists), Android APK via PWABuilder, more for live shared notebooks (they
-exist), page sizes (A5/widescreen/square), endless whiteboard, audio recording, more editor.js splitting
+exist), page sizes (A5/widescreen/square), endless whiteboard, voice notes steps 2-3 (HANDOFF.md), more editor.js splitting
 (highlights/flashcards/tray, notebook versions, zoom window). Most features were tested only on the laptop with
 synthetic events: feedback from the iPad and phone is the most useful next step.
