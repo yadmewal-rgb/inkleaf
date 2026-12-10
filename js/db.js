@@ -76,7 +76,61 @@ function write(store, fn) {
   }));
 }
 
+// ---------- the light page list (vB26) ----------
+// Opening Inkleaf needs to know every page (bin clean-up, sync, missing files, handwriting index), but not what is
+// written on it. Each of those jobs used to read all pages whole (3,010 pages: 6 times, up to 885 MB of memory on the
+// laptop). Now the pages are read once, a few at a time, and only this is kept of each:
+//   {id, docId, w, h, modified, deleted, trashed, aids: [ids of its PDF and pictures], hw: {v, pm} of its handwriting index}
+// Never save one of these as a page: read the page itself first (db.get), and look again whether it still applies.
+// Kept for a short time, up to date with every save here; a save in another Inkleaf tab drops it (BroadcastChannel).
+const SCAN = 100; // pages read at a time
+let list = null, listAt = 0, scan = null; // scan: {p: promise, late: pages saved meanwhile, stale}
+const light = p => ({
+  id: p.id, docId: p.docId, w: p.w, h: p.h, modified: p.modified, deleted: p.deleted, trashed: p.trashed,
+  aids: [...assetIdsOf([p])], hw: p.hw ? { v: p.hw.v, pm: p.hw.pm } : null
+});
+let tabs; // opened at first use (an open channel would keep the check's Node from ending)
+function otherTabs() {
+  if (tabs === undefined) {
+    try {
+      tabs = new BroadcastChannel(NAME + '-pages');
+      tabs.onmessage = () => { list = null; if (scan) scan.stale = true; };
+    } catch { tabs = null; } // an old browser: the list is then kept for a few seconds only
+  }
+  return tabs;
+}
+function pagesSaved(recs) {
+  const ch = otherTabs();
+  if (ch) ch.postMessage(1);
+  if (!list && !scan) return;
+  for (const r of recs) { const l = light(r); if (list) list.set(l.id, l); if (scan) scan.late.set(l.id, l); }
+}
+async function scanPages(me) {
+  const m = new Map();
+  for (let last = null; ;) {
+    const range = last == null ? null : IDBKeyRange.lowerBound(last, true);
+    const some = await withDb(d => req(d.transaction('pages').objectStore('pages').getAll(range, SCAN)));
+    for (const p of some) m.set(p.id, light(p));
+    if (some.length < SCAN) break;
+    last = some[some.length - 1].id;
+  }
+  for (const [id, l] of me.late) m.set(id, l);
+  if (!me.stale) { list = m; listAt = Date.now(); }
+  return m;
+}
+async function pageList() {
+  if (list && Date.now() - listAt < (otherTabs() ? 60e3 : 5e3)) return [...list.values()];
+  list = null;
+  otherTabs(); // listening before the reading starts
+  if (!scan) {
+    const me = scan = { late: new Map(), stale: false };
+    me.p = scanPages(me).finally(() => { if (scan === me) scan = null; });
+  }
+  return [...(await scan.p).values()];
+}
+
 export const db = {
+  pageList, // every page without its content (see above)
   _close: () => open().then(d => d.close()), // for tests: what a phone does to a backgrounded app
   get: (s, id) => withDb(d => req(d.transaction(s).objectStore(s).get(id))),
   all: s => withDb(d => req(d.transaction(s).objectStore(s).getAll())),
@@ -85,6 +139,7 @@ export const db = {
   // Saving announces "db-write" so sync can upload the change. Sync's own writes pass silent = true.
   // It names the records written, so sync can upload just those.
   put: (s, v, silent) => write(s, os => { os.put(v); }).then(() => {
+    if (s === 'pages') pagesSaved([v]);
     if (!silent && s !== 'meta') {
       const docIds = s === 'docs' ? [v.id] : s === 'pages' && v.docId ? [v.docId] : undefined;
       const folderIds = s === 'folders' ? [v.id] : undefined;
@@ -93,6 +148,7 @@ export const db = {
   }),
   putMany: (s, arr, silent) => (arr.length
     ? write(s, os => { for (const v of arr) os.put(v); }).then(() => {
+      if (s === 'pages') pagesSaved(arr);
       if (!silent && s !== 'meta') {
         const docIds = s === 'docs' ? arr.map(v => v.id) : s === 'pages' ? [...new Set(arr.map(v => v.docId).filter(Boolean))] : undefined;
         const folderIds = s === 'folders' ? arr.map(v => v.id) : undefined;
@@ -110,7 +166,7 @@ export const db = {
         const cur = g.result;
         if ((cur ? cur.modified : undefined) === expectModified) { os.put(rec); ok = true; }
       };
-    }).then(() => ok);
+    }).then(() => { if (ok && s === 'pages') pagesSaved([rec]); return ok; });
   },
   getMeta: async k => { const r = await db.get('meta', k); return r ? r.v : undefined; },
   setMeta: (k, v) => db.put('meta', { k, v })
@@ -147,6 +203,7 @@ export async function createFolder(name, parentId = null) {
 export function assetIdsOf(pages) {
   const ids = new Set();
   for (const p of pages) {
+    if (p.aids) { for (const id of p.aids) ids.add(id); continue; } // from db.pageList()
     if (p.pdf) ids.add(p.pdf.a);
     if (p.bg) ids.add(p.bg.a);
     for (const it of p.items || []) if (it.t === 'im') ids.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) ids.add(q.a); // photos in sticky notes (vB16)
@@ -211,8 +268,8 @@ export async function erasePage(page) {
 export async function purgeTrash(all) {
   const cut = all ? Infinity : Date.now() - TRASH_DAYS * 864e5;
   const old = r => r.trashed && !r.deleted && (all || r.trashed < cut);
-  const [folders, docs, pages] = await Promise.all([db.all('folders'), db.all('docs'), db.all('pages')]);
-  for (const p of pages) if (old(p)) await erasePage(p);
+  const [folders, docs, pages] = await Promise.all([db.all('folders'), db.all('docs'), db.pageList()]);
+  for (const l of pages) if (old(l)) { const p = await db.get('pages', l.id); if (p && old(p)) await erasePage(p); } // restored meanwhile: kept
   for (const d of docs) if (old(d)) await deleteDoc(d);
   for (const f of folders) if (old(f)) await deleteFolder(f);
 }

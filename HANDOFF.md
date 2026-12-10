@@ -1,6 +1,34 @@
 # Handoff
 
-**Written:** 2026-12-09 ~01:30 IST, by Claude Code. **State:** **vB25 LIVE** (3b55a34, FULL CHECK 330/330,
+**Written:** 2026-12-10 13:30 IST, by Claude Code. **State:** **vB26 BUILT, COMMITTED LOCALLY, NOT PUSHED** (live is vB25,
+3b55a34). Owner's words: "check this device data, speed memory" (the meters in Settings) -> "ok" (build the fix) ->
+"push it if all checks pass" -> "save handoff".
+
+**Found:** the meters work. But opening Inkleaf on the laptop took 770-885 MB of JavaScript memory for 10-15 s: bin
+clean-up, sync (4 times) and the handwriting index each read all 3,010 pages whole (`db.all('pages')`).
+
+**vB26:** `db.pageList()` (js/db.js): the pages are read once, 100 at a time, and only id, notebook, size, dates, bin
+state, file ids and the index stamp are kept. Shared by those jobs for 60 s, updated by every save here, dropped when
+another Inkleaf tab saves a page (BroadcastChannel `<library>-pages`, opened at first use: an open one keeps Node from
+ending and hung the "deep indexing math" check). Before a page is sent or removed, the page itself is read and looked at again.
+Still whole on purpose: `deleteDoc`, files removed elsewhere (`pullChanges`), weekly backup, Deep Indexing.
+
+**Measured** (made-up library, 3,010 pages / 33 MB, signed in to the pretend server, hidden Chrome, middle of 3 opens;
+before -> after): highest memory 394 -> 159 MB, whole reads 5 -> 0, app frozen 2.8 -> 0.17 s, ready 2.7 -> 1.3 s.
+Not measured on the owner's real library or on the iPad yet.
+
+**Checks:** 2 added ("the light page list always agrees...", "a whole sync ... never read every page whole"). Code part
+43/43. The first FULL CHECK was still running at this moment, with one FAIL so far: a wrong count in the new check itself
+(10 results, it expected 11; all 10 right). Corrected; the full check must run again from the start.
+
+**Next step:** FULL CHECK again; only if it says "ready to publish": push (the owner already said so), then
+`tests/after-publish.cmd` until ALL GOOD. Then the owner reloads (vB26 toast) and looks at Settings > This device:
+JavaScript memory just after opening. The check can run without taking the owner's Chrome: `node tests/check.mjs --wait`
+and open its CHECK_URL in a headless Chrome with its own empty profile.
+
+---
+
+**Earlier, 2026-12-09 ~01:30 IST, by Claude Code. **State:** **vB25 LIVE** (3b55a34, FULL CHECK 330/330,
 `after-publish` ALL GOOD). Owner: screenshot of Ask AI working ("then how this is working ?") -> "yes build it and push".
 Ask AI worked because the old indexer had moved the session model to 3.5 Flash Lite (and the server's /ai/explain
 falls back to 3.5 Flash Lite by itself). vB25: "used up today" (429 PerDay) is remembered per Pacific day in

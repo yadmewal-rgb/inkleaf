@@ -943,11 +943,12 @@ async function run() {
 // Every page of every notebook, oldest index work last; started a little after Inkleaf opens.
 export async function indexAll() {
   if (!hwOn()) return;
-  const [docs, pages] = await Promise.all([db.all('docs'), db.all('pages')]);
+  const [docs, pages] = await Promise.all([db.all('docs'), db.pageList()]);
   const live = new Set(docs.filter(d => !d.deleted && !d.trashed && !(guestCheckFn && guestCheckFn(d))).map(d => d.id));
   const todo = [];
   for (const pg of pages) {
     if (pg.deleted || pg.trashed || !live.has(pg.docId)) continue;
+    if (upToDate(pg.hw, pg)) continue; // the page carries its index (the list has only its stamp: never put that in mem)
     const x = await pageIndex(pg.id, pg);
     if (!upToDate(x, pg)) todo.push(pg.id);
   }

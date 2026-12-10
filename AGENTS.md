@@ -24,7 +24,7 @@
 ## What it is
 Plain HTML + ES modules, no build step. Vendored pdf.js 3.11.174 and pdf-lib 1.17.1 in `vendor/`.
 `js/`: app.js, library.js, editor.js (~7,700 lines, the big one), editor-consts.js, render.js, pageshots.js,
-scan.js, export.js, pdfrender.js, pdftools.js, goodnotes.js (GoodNotes import), sync.js, db.js (IndexedDB), ui.js,
+scan.js, export.js, pdfrender.js, pdftools.js, goodnotes.js (GoodNotes import), sync.js, db.js (IndexedDB; `db.pageList()` = every page without its content, for jobs over the whole library: never `db.all('pages')` at opening, vB26), ui.js,
 util.js, icons.js, hwsearch.js (handwriting search), spellcheck.js, meters.js (this device's data/speed/memory meters,
 Drive progress; every request goes through it). Spell-check words: `vendor/words/en.txt` (~200,000 words
 from SCOWL by commonness level + extra-india.txt/extra-law.txt; rebuild with `vendor/words/build.cjs`, see its top).

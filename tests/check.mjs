@@ -695,6 +695,33 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('Topics lists topics and key words of all notebooks, narrows down by typing, opens the page, and shows in the sidebar',
       sgRes.topics.includes('Writ Jurisdiction') && sgRes.topics.includes('Mandamus') && JSON.stringify(sgRes.filtered) === '["Mandamus"]'
       && sgRes.opened2 === `#/d/${deepLib.d1}?p=2` && sgRes.sideTopics, sgRes);
+    // vB26: the jobs at opening share one light list of the pages (db.pageList) instead of each reading every page whole.
+    const pl = await c.ev(`${E.D}const {db}=D,r={};
+      const d=await D.createDoc({title:'Page list'}),mk=n=>Array.from({length:n},()=>D.newPage(d.id,{w:d.w,h:d.h}));
+      const P=mk(250);P[0].items=[{id:'x',t:'im',a:'pic1'},{id:'y',t:'nt',ph:[{a:'pic2'}]}];P[1].pdf={a:'pdf1',i:0};P[2].hw={v:1,pm:5,big:'text'};
+      await db.putMany('pages',P);
+      const key=l=>l.map(p=>[p.id,p.docId,p.modified,!!p.deleted,p.trashed||0,[...D.assetIdsOf([p])].sort().join()].join('|')).sort().join('\\n');
+      const same=async()=>key(await db.pageList())===key(await db.all('pages'));
+      r.same=await same();
+      const of=async id=>(await db.pageList()).find(p=>p.id===id);
+      const l2=await of(P[2].id);r.small=!('items' in l2)&&JSON.stringify(l2.hw)==='{"v":1,"pm":5}';
+      const was=P[3].modified;await db.put('pages',{...P[3],modified:was+7});r.put=(await of(P[3].id)).modified===was+7;
+      await db.putIf('pages',{...P[3],modified:was+8},was+7);r.putIf=(await of(P[3].id)).modified===was+8;
+      await db.putIf('pages',{...P[3],modified:was+99},1);r.putIfNo=(await of(P[3].id)).modified===was+8;
+      // saved by another Inkleaf tab: the list is read again, and a page saved while it is being read is right too
+      const other=new BroadcastChannel('inkleaf-'+new URLSearchParams(location.search).get('profile').replace(/[^a-z0-9]/gi,'')+'-pages');
+      const o=indexedDB.open('inkleaf-'+new URLSearchParams(location.search).get('profile').replace(/[^a-z0-9]/gi,''));await new Promise(q=>o.onsuccess=q);
+      const t=o.result.transaction('pages','readwrite');t.objectStore('pages').put({...P[4],modified:was+50});await new Promise(q=>t.oncomplete=q);o.result.close();
+      other.postMessage(1);await new Promise(q=>setTimeout(q,200));other.close();
+      const going=db.pageList();const newest=mk(1)[0];await db.put('pages',{...P[5],modified:was+60});await db.put('pages',newest);await going;
+      r.tab=(await of(P[4].id)).modified===was+50;r.during=(await of(P[5].id)).modified===was+60&&!!(await of(newest.id));r.same2=await same();
+      // bin clean-up: a page 31 days in the bin goes, one restored by another device a moment ago stays
+      const old=Date.now()-31*864e5;await db.putMany('pages',[{...P[6],trashed:old},{...P[7],trashed:old}]);
+      const get=db.get;db.get=async(s,id)=>{const v=await get(s,id);if(s==='pages'&&id===P[7].id&&v){const w={...v};delete w.trashed;return w;}return v;};
+      await D.purgeTrash(false);db.get=get;
+      r.gone=(await db.get('pages',P[6].id)).deleted===true;r.kept=!(await db.get('pages',P[7].id)).deleted;
+      await D.deleteDoc(await db.get('docs',d.id));return r;`);
+    ok('the light page list always agrees with the saved pages (saves here, in another tab, and while it is read), and the bin clean-up looks at the page itself first', Object.values(pl).every(v => v === true) && Object.keys(pl).length === 10, pl);
     // Multi-photo Web Share Target cache handoff (?shared=1).
     await c.ev(`const mk=()=>new Promise(r=>{const cv=document.createElement('canvas');cv.width=120;cv.height=160;cv.getContext('2d').fillRect(0,0,120,160);cv.toBlob(r,'image/jpeg');});
       const b=await mk();const cache=await caches.open('inkleaf-shared');
@@ -1707,6 +1734,9 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     Object.assign(names, { [fold]: 'folder Polity', [one]: 'One', [two]: 'Two', [three]: 'Three', [four]: 'Four' });
     await until(async () => (await doc('b', four))?.pages.length === 4, 15000);
     ok('new notebooks reach the other device', (await doc('b', four))?.pages.length === 4);
+    const whole = await on('b', `let n=0;const g=IDBObjectStore.prototype.getAll;IDBObjectStore.prototype.getAll=function(...a){if(this.name==='pages'&&!a[1])n++;return g.apply(this,a);};
+      try{const S=await import('/js/sync.js'),H=await import('/js/hwsearch.js');${E.D}await S.syncNow(false);await D.purgeTrash(false);await H.indexAll();}finally{IDBObjectStore.prototype.getAll=g;}return n;`);
+    ok('a whole sync, the bin clean-up and the handwriting index never read every page whole (memory at opening, vB26)', whole === 0, whole + ' whole reads');
     await quiet('no uploads while nobody does anything');
     for (const f of ['a', 'b']) await on(f, `location.hash='#/d/${one}'`);
     await edOn('a'); await edOn('b');

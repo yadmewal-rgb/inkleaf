@@ -23,7 +23,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB25';
+export const APP_VER = 'vB26';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -144,7 +144,7 @@ async function refreshSyncTargets() {
     const qAssetIds = [...assetBusy, ...assetQ.map(([id]) => id)];
     if (qAssetIds.length) {
       if (qAssetIds.some(aid => !assetDocs.has(aid))) {
-        const pages = await db.all('pages').catch(() => []);
+        const pages = await db.pageList().catch(() => []);
         for (const p of pages) {
           if (p.deleted || !p.docId) continue;
           for (const aid of assetIdsOf([p])) {
@@ -1968,16 +1968,19 @@ async function fullPass() {
   }
   const guests = new Set(); // friends' notebooks opened through a live link: theirs, never sent into this account
   for (const kind of ['f', 'd', 'p']) {
-    const locals = await db.all(STORES[kind]);
+    const locals = kind === 'p' ? await db.pageList() : await db.all(STORES[kind]); // pages: without their content (vB26)
     if (kind === 'd') for (const d of locals) if (isGuestDoc(d)) {
       guests.add(d.id);
       if (!d.deleted) { // what was written in it goes back to its owner if they allow it (vB15); never stops this pass
         try { await pushGuest(d, null); } catch (e) { console.warn('Writing in a friend\'s notebook did not reach it now', e); }
       }
     }
-    await pool(6, locals, async L => { if ((kind === 'd' ? guests.has(L.id) : kind === 'p' && guests.has(L.docId)) || !unsent(kind, L)) return; await pushRecord(kind, L); });
+    await pool(6, locals, async L => { if ((kind === 'd' ? guests.has(L.id) : kind === 'p' && guests.has(L.docId)) || !unsent(kind, L)) return;
+      const rec = kind === 'p' ? await db.get('pages', L.id) : L; // the page itself, as it is now
+      if (rec && (rec === L || unsent(kind, rec))) await pushRecord(kind, rec);
+    });
   }
-  const allPages = await db.all('pages');
+  const allPages = await db.pageList();
   const guestAssetIds = assetIdsOf(allPages.filter(p => guests.has(p.docId)));
   const ownAssetIds = assetIdsOf(allPages.filter(p => !guests.has(p.docId)));
   const guestOnlyAsset = id => guestAssetIds.has(id) && !ownAssetIds.has(id);
@@ -1987,7 +1990,7 @@ async function fullPass() {
       if (d.deleted || guests.has(d.id) || !(await isSharedDoc(d.id))) continue;
       try { await sendSharedToCf(d.id); } catch (e) { if (!e.quota) console.warn('A shared notebook did not reach Cloudflare now', e); }
     }
-    await fetchMissingFiles(await db.all('pages'));
+    await fetchMissingFiles(await db.pageList());
     saveState();
     return changed;
   }
@@ -2005,13 +2008,15 @@ async function fullPass() {
   for (const id of await db.keys('assets')) if (!guestOnlyAsset(id) && !assetPlaced(st['a_' + id], linked)) queueAsset(id, 'up');
   if (bridge && linked) { // vB11: pictures on pages changed lately reach the devices on Drive too
     const ids = new Set();
-    for (const p of await db.all('pages')) if (!p.deleted && (p.modified || 0) > driveSince) {
+    for (const l of await db.pageList()) if (!l.deleted && (l.modified || 0) > driveSince) {
+      const p = await db.get('pages', l.id);
+      if (!p || p.deleted) continue;
       if (p.bg) ids.add(p.bg.a);
       for (const it of p.items || []) if (it.t === 'im') ids.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) ids.add(q.a);
     }
     for (const id of ids) if (id && !dst['a_' + id] && !(st['a_' + id] && st['a_' + id].drive)) await bridgeAsset(id);
   }
-  await fetchMissingFiles(await db.all('pages'));
+  await fetchMissingFiles(await db.pageList());
   saveState();
   return changed;
 }

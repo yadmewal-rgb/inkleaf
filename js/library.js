@@ -506,7 +506,7 @@ async function searchPages(q, docs, isStale) {
       }
       if (!found && hwOn()) {
         try {
-          const hw = await pageIndex(pg.id);
+          const hw = await pageIndex(pg.id, pg);
           if (isStale()) return null;
           if (hw) {
             const hm = matchIndex(hw, q);
