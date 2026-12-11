@@ -89,6 +89,7 @@ const SHARE_KEY = 'inkleaf.voiceShare'; // the last choice for a shared notebook
 
 // ------------------------------------------------------------------ recording
 const recs = []; // the last one is the one the bar shows
+const SAFARI = /AppleWebKit/.test(navigator.userAgent) && !/Chrome\/|Chromium\//.test(navigator.userAgent); // Chrome on the iPad says CriOS
 let stream = null, wake = null, tick = 0, starting = false;
 const top = () => recs[recs.length - 1] || null;
 const len = r => r.acc + (r.run ? (Date.now() - r.run) / 1000 : 0);
@@ -105,25 +106,42 @@ function pickType() {
 }
 async function mic() {
   if (stream && stream.getAudioTracks().some(t => t.readyState === 'live')) return stream;
-  // Nothing is taken out of the sound (vB31): noise suppression treats a lecture, a video or a voice from across the
-  // room as noise, and the owner's first notes on the iPad were quiet or silent in places.
-  stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, noiseSuppression: false, autoGainControl: true, echoCancellation: false } });
+  const ask = audio => navigator.mediaDevices.getUserMedia({ audio });
+  let s;
+  if (SAFARI) {
+    // Safari's engine (every browser on the iPad): without echo cancellation it may give the raw microphone, very quiet
+    // and only on the left side (WebKit bug 281978). All 4 quiet notes of the owner had an empty right side, the 5 good
+    // ones the same sound on both (vB32). It gives a web page no real stereo.
+    s = await ask({ echoCancellation: true, autoGainControl: true });
+  } else {
+    // Stereo (vB32, owner). Chrome's automatic volume makes both sides the same (measured), so it is off. Nothing else is
+    // taken out either (vB31): noise suppression treats a lecture or a voice from across the room as noise.
+    s = await ask({ channelCount: 2, noiseSuppression: false, autoGainControl: false, echoCancellation: false });
+    if (s.getAudioTracks()[0].getSettings().channelCount === 1) { // no stereo here: then rather the automatic volume
+      for (const t of s.getTracks()) t.stop();
+      s = await ask({ channelCount: 1, noiseSuppression: false, autoGainControl: true, echoCancellation: false });
+    }
+  }
+  stream = s;
   deaf();
   return stream;
 }
 // How loud the microphone is now, beside the recording and not part of it: for the bar, and to say so at once when
 // nothing is heard, instead of finding out when listening.
 const QUIET = 0.004, QUIET_FOR = 10e3, ZERO_FOR = 3e3;
-let ear = null; // { ctx, an, buf, heard: last time something was loud enough, some: last time there was any sound at all }
+let ear = null; // { ctx, left, right, l, r, heard: last time something was loud enough, some: last time there was any sound at all, kind }
 function deaf() { if (ear) ear.ctx.close().catch(() => {}); ear = null; }
 function hear() {
   if (!stream) return null;
   if (!ear) {
     try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)(), an = ctx.createAnalyser();
-      an.fftSize = 8192;
-      ctx.createMediaStreamSource(stream).connect(an);
-      ear = { ctx, an, buf: new Float32Array(an.fftSize), heard: Date.now(), some: Date.now() };
+      const ctx = new (window.AudioContext || window.webkitAudioContext)(), two = ctx.createGain(), split = ctx.createChannelSplitter(2);
+      const left = ctx.createAnalyser(), right = ctx.createAnalyser();
+      left.fftSize = right.fftSize = 8192;
+      two.channelCount = 2; two.channelCountMode = 'explicit'; // a one-channel microphone arrives the same on both sides
+      ctx.createMediaStreamSource(stream).connect(two);
+      two.connect(split); split.connect(left, 0); split.connect(right, 1);
+      ear = { ctx, left, right, l: new Float32Array(8192), r: new Float32Array(8192), heard: Date.now(), some: Date.now() };
     } catch { return null; }
   }
   if (ear.ctx.state !== 'running') { // it cannot tell: then nothing is said
@@ -131,17 +149,20 @@ function hear() {
     ear.heard = ear.some = Date.now();
     return null;
   }
-  ear.an.getFloatTimeDomainData(ear.buf);
-  return soundState(ear, ear.buf, Date.now());
+  ear.left.getFloatTimeDomainData(ear.l);
+  ear.right.getFloatTimeDomainData(ear.r);
+  return soundState(ear, ear.l, Date.now(), ear.r);
 }
-// { level: 0..1 for the bar, word: '' | 'quiet' | 'none' }
-export function soundState(e, buf, now) {
-  let q = 0;
-  for (const v of buf) q += v * v;
-  const rms = Math.sqrt(q / buf.length);
-  if (rms > 0) e.some = now;
-  if (rms > QUIET) e.heard = now;
-  return { level: clamp(1 + Math.log10(Math.max(rms, 1e-6) / 0.15) / 2.2, 0, 1), word: now - e.some > ZERO_FOR ? 'none' : now - e.heard > QUIET_FOR ? 'quiet' : '' };
+const rmsOf = buf => { let q = 0; for (const v of buf) q += v * v; return Math.sqrt(q / buf.length); };
+const barOf = rms => clamp(1 + Math.log10(Math.max(rms, 1e-6) / 0.15) / 2.2, 0, 1);
+// { level, right: 0..1 for the two lines, word: '' | 'quiet' | 'none', kind: what the sound really is, '' until some is heard }
+// Two channels are not yet stereo: many devices send the same sound twice, or leave one side empty.
+export function soundState(e, l, now, r = l) {
+  const a = rmsOf(l), b = rmsOf(r), loud = Math.max(a, b);
+  if (loud > 0) e.some = now;
+  if (loud > QUIET) e.heard = now;
+  if (loud > 0 && e.kind !== 'Stereo') e.kind = b < a / 100 ? 'Left side only' : a < b / 100 ? 'Right side only' : l.some((v, i) => Math.abs(v - r[i]) > 1e-6) ? 'Stereo' : 'Mono';
+  return { level: barOf(a), right: barOf(b), kind: e.kind || '', word: now - e.some > ZERO_FOR ? 'none' : now - e.heard > QUIET_FOR ? 'quiet' : '' };
 }
 const taken = () => !!stream && stream.getAudioTracks().some(t => t.muted);
 // Another app (a call) took the microphone: what would be recorded is silence, so the recording waits (r.held) and goes
@@ -388,12 +409,13 @@ function drawBar() {
   if (!bar) { bar = h('div', { class: 'vo-bar', role: 'status' }); inDock(bar, true); }
   const time = h('span', { class: 'vo-time' }), part = tb('End the marked part', '', () => endMark(), 'vo-part');
   const saving = r.mr.state === 'inactive';
-  const held = !r.run && r.held, level = h('i'), word = h('span', { class: 'vo-word' });
+  const held = !r.run && r.held, level = h('i'), right = h('i'), word = h('span', { class: 'vo-word' });
   const show = () => {
     const s = r.run && !saving ? hear() : null, bad = s ? s.word : '';
     level.style.width = Math.round((s ? s.level : 0) * 100) + '%';
+    right.style.width = Math.round((s ? s.right : 0) * 100) + '%';
     word.textContent = saving ? 'Saving…' : held ? 'Waiting: another app has the microphone' : !r.run ? 'Paused'
-      : bad === 'none' ? 'No sound! Is a call using the microphone?' : bad === 'quiet' ? 'Very quiet: bring it closer' : 'Recording';
+      : bad === 'none' ? 'No sound! Is a call using the microphone?' : bad === 'quiet' ? 'Very quiet: bring it closer' : s && s.kind ? s.kind : 'Recording';
     word.classList.toggle('bad', held || !!bad);
     time.textContent = fmtTime(len(r));
     if (r.mark) part.textContent = `End the part (${fmtTime(len(r) - r.mark.from)})`;
@@ -401,7 +423,8 @@ function drawBar() {
   bar.classList.toggle('paused', !r.run);
   bar.replaceChildren(...[
     h('span', { class: 'vo-dot' }), time,
-    r.run && !saving ? h('span', { class: 'vo-level', title: 'How loud the microphone hears it' }, level) : null, word,
+    r.run && !saving ? h('span', { class: 'vo-lr', title: 'How loud the microphone hears the left and the right side' },
+      h('b', null, 'L'), h('span', { class: 'vo-level' }, level), h('b', null, 'R'), h('span', { class: 'vo-level' }, right)) : null, word,
     r.guest ? h('span', { class: 'vo-who' }, 'Everyone in this notebook can hear it')
       : r.shared && !saving ? tb('Who may hear this recording', r.sh ? 'Friends can hear' : 'Only me', () => { r.sh = !r.sh; localStorage.setItem(SHARE_KEY, r.sh ? '1' : '0'); drawBar(); }, 'vo-who' + (r.sh ? ' on' : '')) : null,
     r.mark && !saving ? part : null,
@@ -425,31 +448,70 @@ function unlock() {
   if (p) p.catch(() => {});
 }
 // "Louder" (vB31): quiet stretches are lifted while playing (up to 25 times), loud ones stay as they are; the file is not
-// changed. Only made when it is asked for: from then on the player's sound goes through it.
-let amp = null, louder = false;
-const LIFT_TO = 0.08, LIFT_MAX = 25;
-export const lift = rms => (rms < 0.0004 ? 1 : clamp(LIFT_TO / rms, 1, LIFT_MAX)); // silence is not lifted
-function setLouder(on) {
-  if (on && !amp) {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)(), src = ctx.createMediaElementSource(player);
-    const an = ctx.createAnalyser(), gain = ctx.createGain(), top = ctx.createDynamicsCompressor();
-    an.fftSize = 4096;
-    top.threshold.value = -12; top.ratio.value = 12; top.attack.value = 0.003;
-    src.connect(an); src.connect(gain); gain.connect(top); top.connect(ctx.destination);
-    amp = { ctx, gain, buf: new Float32Array(an.fftSize) };
-    setInterval(() => {
-      if (!louder || player.paused) return;
-      an.getFloatTimeDomainData(amp.buf);
-      let q = 0;
-      for (const v of amp.buf) q += v * v;
-      const want = lift(Math.sqrt(q / amp.buf.length));
-      gain.gain.setTargetAtTime(want, ctx.currentTime, want < gain.gain.value ? 0.03 : 0.4);
-    }, 80);
-  }
+// changed. Only made when it is needed: from then on the player's sound goes through it. So it must be running first: a
+// browser that wants a tap for it (Safari) would otherwise play nothing at all.
+// It also plays a recording with one empty side (see mic()) in both ears: `side` = the side with the sound, -1 = both.
+// Such a recording is also very quiet, so "Louder" goes on for it by itself (`auto`), until another one is played.
+let amp = null, louder = false, side = -1, auto = false;
+const LIFT_TO = 0.08, LIFT_MAX = 25, HUSH = 0.0004;
+export const lift = rms => (rms < HUSH ? 1 : clamp(LIFT_TO / rms, 1, LIFT_MAX)); // silence is not lifted
+async function needAmp() {
+  if (amp) { amp.ctx.resume().catch(() => {}); return true; }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume().catch(() => {});
+  for (let i = 0; i < 20 && ctx.state !== 'running'; i++) await new Promise(r => setTimeout(r, 25));
+  if (amp || ctx.state !== 'running') { ctx.close().catch(() => {}); return !!amp; }
+  const src = ctx.createMediaElementSource(player), split = ctx.createChannelSplitter(2), mix = ctx.createGain();
+  const an = ctx.createAnalyser(), gain = ctx.createGain(), top = ctx.createDynamicsCompressor();
+  an.fftSize = 4096;
+  top.threshold.value = -12; top.ratio.value = 12; top.attack.value = 0.003;
+  src.connect(split); mix.connect(an); mix.connect(gain); gain.connect(top); top.connect(ctx.destination);
+  amp = { ctx, gain, src, split, mix, buf: new Float32Array(an.fftSize), from: null };
+  setSide();
+  setInterval(() => {
+    if (!louder || player.paused) return;
+    an.getFloatTimeDomainData(amp.buf);
+    const rms = rmsOf(amp.buf), want = lift(rms);
+    if (rms < HUSH) return; // a pause between words: stays as it is, or the next words (at 2x above all) start too quiet
+    gain.gain.setTargetAtTime(want, ctx.currentTime, want < gain.gain.value ? 0.03 : 0.2 / player.playbackRate);
+  }, 80);
+  return true;
+}
+function setSide() {
+  if (!amp || amp.from === side) return;
+  if (amp.from != null) (amp.from < 0 ? amp.src : amp.split).disconnect(amp.mix);
+  if (side < 0) amp.src.connect(amp.mix); else amp.split.connect(amp.mix, side);
+  amp.from = side;
+}
+async function setLouder(on) {
+  if (on && !await needAmp()) return false;
   louder = on;
   if (amp) { amp.ctx.resume().catch(() => {}); if (!on) amp.gain.gain.setTargetAtTime(1, amp.ctx.currentTime, 0.05); }
+  return true;
 }
-export const _amp = () => amp && { gain: amp.gain.gain.value, state: amp.ctx.state }; // for trying it out
+// Which side has the sound when the other one is empty; -1 = both have it (or nobody can tell). Saving the sound leaves
+// a trace in the empty side (measured in the owner's note: 1/300 of the other).
+export function oneSide(l, r) {
+  const peak = x => { let p = 0; for (const v of x) p = Math.max(p, Math.abs(v)); return p; }, a = peak(l), b = peak(r);
+  return a > 1e-4 && b < a / 100 ? 0 : b > 1e-4 && a < b / 100 ? 1 : -1;
+}
+// Looks at the first seconds only: an hour of sound would not fit in an iPad's memory. Some browsers want the whole file.
+const sides = new Map();
+async function sideOf(id, data) {
+  if (sides.has(id)) return sides.get(id);
+  let n = -1;
+  for (const size of [200e3, 4e6]) {
+    if (size > 200e3 && data.byteLength > size) break;
+    try {
+      const b = await new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 8000).decodeAudioData(data.slice(0, size));
+      if (b.numberOfChannels === 2) n = oneSide(b.getChannelData(0), b.getChannelData(1));
+      break;
+    } catch { /* not from a part of the file */ }
+  }
+  sides.set(id, n);
+  return n;
+}
+export const _amp = () => amp && { gain: amp.gain.gain.value, state: amp.ctx.state, side: amp.from, ctx: amp.ctx, out: amp.gain }; // for trying it out
 let play = null; // { audio, url, it, save }
 export const playing = () => (play ? { id: play.it.id, at: play.audio.currentTime, paused: play.audio.paused, rate: play.audio.playbackRate } : null);
 export function closePlayer() {
@@ -516,6 +578,16 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
   const p = play = { audio, url, it, save: null };
   const ended = () => { if (onEnd && play === p) onEnd(); };
   const saved = Number(localStorage.getItem(RATE_KEY));
+  if (auto) { auto = false; setLouder(false); }
+  side = sides.has(id) ? sides.get(id) : -1;
+  setSide();
+  const bothEars = () => setLouder(true).then(did => { if (did && play === p) { auto = true; loudB.classList.add('on'); } }).catch(e => console.warn('Both ears', e));
+  sideOf(id, a.data).then(n => {
+    if (play !== p) return;
+    side = n;
+    setSide();
+    if (n >= 0 && !louder) bothEars();
+  });
   audio.preload = 'auto';
   audio.src = url;
   audio.playbackRate = audio.defaultPlaybackRate = RATES.includes(saved) ? saved : 1;
@@ -540,6 +612,7 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
   const begin = () => {
     if (audio.currentTime < start() - 0.3 || audio.currentTime >= end() - 0.1) go(start());
     if (amp) amp.ctx.resume().catch(() => {}); // a call or the lock screen may have stopped it
+    else if (side >= 0) bothEars(); // this tap may be what Safari was waiting for
     return audio.play().catch(() => draw()); // the browser wants one more tap: the Play button is there
   };
   range.oninput = () => go(start() + range.value / 1000 * (end() - start()));
@@ -559,8 +632,9 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
     localStorage.setItem(RATE_KEY, r);
     rateB.textContent = r + 'x';
   }, 'vo-rate');
-  const loudB = tb('Make quiet parts louder', 'Louder', () => {
-    try { setLouder(!louder); } catch (e) { console.warn('Louder', e); toast('This browser cannot make it louder.'); }
+  const loudB = tb('Make quiet parts louder', 'Louder', async () => {
+    auto = false;
+    if (!await setLouder(!louder).catch(e => console.warn('Louder', e))) toast('This browser cannot make it louder.');
     loudB.classList.toggle('on', louder);
   }, 'vo-loud' + (louder ? ' on' : ''));
   const name = edit

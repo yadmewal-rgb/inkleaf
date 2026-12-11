@@ -1406,7 +1406,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await c.ev(`const wav=new Uint8Array(44+8000*30).fill(128),v=new DataView(wav.buffer),tx=(o,s)=>[...s].forEach((ch,i)=>v.setUint8(o+i,ch.charCodeAt(0)));
       tx(0,'RIFF');v.setUint32(4,36+240000,true);tx(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,8000,true);v.setUint16(32,1,true);v.setUint16(34,8,true);tx(36,'data');v.setUint32(40,240000,true);
       window.__wav=wav;window.__real={MR:window.MediaRecorder,gum:navigator.mediaDevices.getUserMedia};
-      navigator.mediaDevices.getUserMedia=async q=>{window.__asked=q.audio;const t=window.__track={readyState:'live',muted:false,stop(){this.readyState='ended';window.__micOff=true;}};return {getAudioTracks:()=>[t],getTracks:()=>[t]};};
+      navigator.mediaDevices.getUserMedia=async q=>{window.__asked=q.audio;const t=window.__track={readyState:'live',muted:false,getSettings:()=>({channelCount:2}),stop(){this.readyState='ended';window.__micOff=true;}};return {getAudioTracks:()=>[t],getTracks:()=>[t]};};
       window.MediaRecorder=class{constructor(){this.state='inactive';this.mimeType='audio/wav';this.at=0;}static isTypeSupported(){return true;}
         give(to){const b=new Blob([wav.slice(this.at,to)]);this.at=to;this.ondataavailable({data:b});}
         start(){this.state='recording';setTimeout(()=>this.give(5000),30);}pause(){this.state='paused';}resume(){this.state='recording';}requestData(){}
@@ -1429,7 +1429,12 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const held = await c.ev(`const t=window.__track,bar=()=>document.querySelector('.vo-bar').textContent,V=await import('/js/voice.js');t.muted=true;t.onmute();await new Promise(r=>setTimeout(r,100));const a=[V.recState(),bar()];
       t.muted=false;t.onunmute();await new Promise(r=>setTimeout(r,100));return {a,b:[V.recState(),bar()],asked:window.__asked}`);
     ok('another app taking the microphone makes the recording wait, and it goes on by itself; nothing is filtered out of the sound',
-      held.a[0] === 'paused' && /another app/.test(held.a[1]) && held.b[0] === 'on' && /Recording/.test(held.b[1]) && held.asked.noiseSuppression === false && held.asked.echoCancellation === false, held);
+      held.a[0] === 'paused' && /another app/.test(held.a[1]) && held.b[0] === 'on' && /Recording/.test(held.b[1]) && held.asked.noiseSuppression === false && held.asked.echoCancellation === false && held.asked.channelCount === 2 && held.asked.autoGainControl === false, held);
+    // vB32 (owner: "stereo sound ... L and R with green line according to their level"); the owner's quiet iPad notes had an empty right side
+    const st = await c.ev(`const V=await import('/js/voice.js'),b=v=>new Float32Array(100).fill(v),k=(l,r)=>V.soundState({heard:0,some:0},b(l),1,b(r)),s=k(0.1,0.01);
+      return {lines:document.querySelectorAll('.vo-lr .vo-level i').length,names:[...document.querySelectorAll('.vo-lr b')].map(x=>x.textContent).join(''),more:s.level>s.right&&s.right>0,
+        kinds:[s.kind,k(0.1,0.1).kind,k(0.1,0).kind,k(0,0.1).kind,k(0,0).kind].join(),quiet:V.soundState({heard:0,some:0},b(0.001),11e3,b(0.05)).word,sides:[V.oneSide(b(0.01),b(0)),V.oneSide(b(0.0001),b(0.03)),V.oneSide(b(0.1),b(0.01)),V.oneSide(b(0),b(0))].join()}`);
+    ok('the recording bar has a line for L and one for R, and says "Stereo" only when the two sides differ; an empty side is found', st.lines === 2 && st.names === 'LR' && st.more && st.kinds === 'Stereo,Mono,Left side only,Right side only,' && st.quiet === '' && st.sides === '0,1,-1,-1', st);
     const lvl = await c.ev(`const V=await import('/js/voice.js'),e={heard:0,some:0},b=v=>new Float32Array(100).fill(v);
       return [V.soundState(e,b(0.05),1000).word,V.soundState(e,b(0.001),9000).word,V.soundState(e,b(0.001),11500).word,V.soundState(e,b(0.05),12000).word,V.soundState(e,b(0),14000).word,V.soundState(e,b(0),15500).word,V.soundState(e,b(0.05),16000).level>V.soundState(e,b(0.005),16000).level,V.lift(0.2),V.lift(0.008),V.lift(0.0001)].join()`);
     ok('the bar says when the microphone hears very little or nothing; "Louder" lifts only what is quiet', lvl === ',,quiet,,,none,true,1,10,1', lvl);
