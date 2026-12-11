@@ -18,6 +18,7 @@ import { createPomodoro } from './pomodoro.js';
 import { createFlashcards } from './flashcards.js';
 import { openStudyGuide } from './studyguide.js';
 import { openVoiceList, voiceRows, closeVoiceList } from './voicelist.js';
+import { voiceWords } from './transcribe.js';
 import { addVoiceHost, withShare, fitted, openVoice, voiceMenu, startRecording, pauseRecording, resumeRecording, stopRecording, recState } from './voice.js';
 import { LANGS, translate, meaning, wiki, askAi, webSearch, askQuestion, imagePngBlob, ocrPhotoLines, getDeepPageContext } from './lookup.js';
 import {
@@ -3993,7 +3994,7 @@ export async function mountEditor(root, docId, opts = {}) {
       const pg = list[n];
       if ((pg.title || '').toLowerCase().includes(q)) hits.push({ pg, rects: [] });
       for (const it of pg.items) {
-        const s = it.t === 'tx' || it.t === 'nt' || it.t === 'vo' ? it.s || '' : it.t === 'tb' ? (it.cells || []).map(r => r.join(' ')).join(' ') : '';
+        const s = it.t === 'vo' ? voiceWords(it) : it.t === 'tx' || it.t === 'nt' ? it.s || '' : it.t === 'tb' ? (it.cells || []).map(r => r.join(' ')).join(' ') : '';
         if (s && s.toLowerCase().includes(q)) hits.push({ pg, rects: [R.bounds(it)] });
       }
       if (hwOn()) {
@@ -5517,7 +5518,7 @@ export async function mountEditor(root, docId, opts = {}) {
     if ((pg.title || '').toLowerCase().includes(q)) return true;
     if (pg.pdf && (pdfText.get(pg.id) || '').includes(q)) return true;
     if (hwOn() && matchSync(pg, q).length > 0) return true;
-    return pg.items.some(it => ((it.t === 'tx' || it.t === 'nt' || it.t === 'vo') && (it.s || '').toLowerCase().includes(q))
+    return pg.items.some(it => ((it.t === 'tx' || it.t === 'nt' || it.t === 'vo') && (it.t === 'vo' ? voiceWords(it) : it.s || '').toLowerCase().includes(q))
       || (it.t === 'tb' && (it.cells || []).some(r => r.some(c => (c || '').toLowerCase().includes(q)))));
   }
 

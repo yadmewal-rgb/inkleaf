@@ -20,6 +20,7 @@ import { toast, popMenu, confirmBox } from './ui.js';
 import { I } from './icons.js';
 import { voiceSize } from './render.js';
 import { isSharedDoc, fetchLiveSound } from './sync.js';
+import { textPanel } from './transcribe.js';
 
 const SLICE = 5000;        // ms of sound saved at a time
 const LEAD = 10;           // a marked part starts this many seconds early: one notices a good point after it has begun
@@ -59,6 +60,12 @@ async function changeOne(docId, pageId, id, fn, undo = false) {
   await db.put('pages', rec);
   bus.emit('remote-record', { kind: 'p', rec });
   return true;
+}
+// The voice notes of a page or a whole notebook, as they are now.
+async function notesOf(docId, pageId) {
+  const open = [...hosts].find(x => x.docId === docId);
+  const pages = open ? open.pages() : pageId ? [await db.get('pages', pageId)] : await db.byDoc(docId);
+  return pages.flatMap(p => ((p && p.items) || []).filter(it => it.t === 'vo'));
 }
 // Sound is never thrown away: if its page is gone, it goes to another page of the notebook, else to a notebook "Recordings".
 async function placeSafely(r, id, fn) {
@@ -519,6 +526,7 @@ export function closePlayer() {
   const p = play;
   play = null;
   if (p.save) p.save();
+  if (p.off) p.off();
   for (const ev of ['ontimeupdate', 'onplay', 'onpause', 'onended', 'onloadedmetadata']) p.audio[ev] = null;
   p.audio.pause();
   p.audio.removeAttribute('src');
@@ -601,6 +609,7 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
   const draw = () => {
     const s = start(), e = end();
     time.textContent = `${fmtTime(audio.currentTime - s)} / ${fmtTime(e - s)}`;
+    words.tick(audio.currentTime);
     if (!range.matches(':active')) range.value = e > s ? clamp((audio.currentTime - s) / (e - s), 0, 1) * 1000 : 0;
     if (shown === audio.paused) return;
     shown = audio.paused;
@@ -615,6 +624,19 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
     else if (side >= 0) bothEars(); // this tap may be what Safari was waiting for
     return audio.play().catch(() => draw()); // the browser wants one more tap: the Play button is there
   };
+  let same = []; // the other voice notes of the same recording: the long one may have the words of this part
+  const words = textPanel({
+    item: () => it, others: () => same, range: () => [start(), end()], time: fmtTime, edit,
+    go: t => { go(t); begin(); },
+    note: () => ({ id: it.id, data: a.data, mime: a.mime, from: start(), to: end(), len: Number.isFinite(audio.duration) ? audio.duration : 0, it, save: fn => changeItem(docId, pageId, it.id, fn) })
+  });
+  p.off = bus.on('voice-text', async x => {
+    if (x !== it.id) return;
+    const nu = (await notesOf(docId, pageId)).find(o => o.id === x);
+    if (nu) { it = { ...it, tr: nu.tr, tf: nu.tf, tu: nu.tu }; p.it = it; }
+    if (play === p) words.draw();
+  });
+  if (isPart) notesOf(docId).then(all => { same = all.filter(o => (o.a || o.ra) === id && o.id !== it.id); if (play === p) words.draw(); }).catch(() => {});
   range.oninput = () => go(start() + range.value / 1000 * (end() - start()));
   audio.ontimeupdate = () => {
     if (isPart && !on && audio.currentTime >= to && !audio.paused) {
@@ -659,6 +681,7 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
     it = p.it = { ...it, from, to, d: to - from };
     changeItem(docId, pageId, it.id, o => o && sized({ ...o, from, to, d: to - from, m: Date.now() }));
     go(what === 'from' ? from : Math.max(from, to - 3));
+    words.draw();
   };
   const remove = async () => {
     const q = isPart ? 'Delete this marked part? The long recording stays.' : 'Delete this voice note? Parts marked in it keep playing. Undo brings it back.';
@@ -688,14 +711,16 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
   ]));
   card = h('div', { class: 'vo-card' },
     step ? h('div', { class: 'vo-row vo-step' }, h('b', null, step.text), h('div', { class: 'grow' }), step.next ? tb('Next voice note', 'Next', step.next, 'vo-next') : null) : null,
-    h('div', { class: 'vo-row' }, h('span', { class: 'vo-mic', html: I.mic }), name, who, h('span', { class: 'vo-size' }, (a.data.byteLength / 1048576).toFixed(1) + ' MB'), ic('Close', I.close, closePlayer)),
+    h('div', { class: 'vo-row' }, h('span', { class: 'vo-mic', html: I.mic }), name, who, h('span', { class: 'vo-size' }, (a.data.byteLength / 1048576).toFixed(1) + ' MB'), edit ? more : null, ic('Close', I.close, closePlayer)),
+    words.el,
     h('div', { class: 'vo-row' }, range),
     h('div', { class: 'vo-row' },
       tb('Back 10 seconds', '−10', () => go(audio.currentTime - 10)), playB, tb('Forward 10 seconds', '+10', () => go(audio.currentTime + 10)),
       time, h('div', { class: 'grow' }),
-      isPart ? tb('Do not stop at the end of this part', 'Play on', e => { const at = audio.currentTime; on = true; e.currentTarget.remove(); go(at); begin(); }, 'vo-on') : null,
-      loudB, rateB, edit ? more : null));
+      isPart ? tb('Do not stop at the end of this part', 'Play on', e => { const at = audio.currentTime; on = true; e.currentTarget.remove(); go(at); begin(); words.draw(); }, 'vo-on') : null,
+      words.button, loudB, rateB));
   inDock(card);
+  words.draw();
   told(); // the list shows at once which one it is, before the sound starts
   if (isPart && audio.readyState < 1) audio.onloadedmetadata = () => { audio.onloadedmetadata = null; if (play === p) begin(); };
   else begin();

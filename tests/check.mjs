@@ -1458,6 +1458,32 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('a recording cut off by a crash is put together at the next start; one that another tab still records is left alone', cut.n === 1 && cut.bytes === 240044 && cut.left.length === 3 && cut.left.every(k => /other1/.test(k)) && v4.length === 3, { cut, v4 });
     const far = await c.ev(`const V=await import('/js/voice.js');return [V.fitted({w:50},{x:500,w:158},595).x,V.fitted({w:158},{x:500,w:158},595).x]`);
     ok('a long title does not push a voice note off the page', far[0] === 433 && far[1] === 500, far);
+    // vB33 (owner: "build transcribe"): a long recording goes to Google in pieces, the words are kept in the voice note
+    const tr = await c.ev(`${E.D}const T=await import('/js/transcribe.js'),V=await import('/js/voice.js');T._setWait(1);
+      const box=(t,...k)=>{const n=8+k.reduce((s,x)=>s+x.length,0),o=new Uint8Array(n);new DataView(o.buffer).setUint32(0,n);[...t].forEach((ch,i)=>o[4+i]=ch.charCodeAt(0));let p=8;for(const x of k){o.set(x,p);p+=x.length;}return o;};
+      const u32=(...a)=>{const o=new Uint8Array(a.length*4),v=new DataView(o.buffer);a.forEach((x,i)=>v.setUint32(i*4,x));return o;};
+      const frag=i=>[box('moof',box('traf',box('tfdt',u32(0,i*5000)))),box('mdat',u32(i))],join=l=>{const o=new Uint8Array(l.reduce((s,x)=>s+x.length,0));let p=0;for(const x of l){o.set(x,p);p+=x.length;}return o;};
+      const file=join([box('ftyp',u32(1)),box('moov',box('trak',box('mdia',box('mdhd',u32(0,0,0,1000,0))))),...Array.from({length:20},(_,i)=>frag(i)).flat()]).buffer;
+      const cuts=T.cutSound(file,0,100,30),part=T.cutSound(file,42,58,30),again=T.cutSound(cuts[1].data.buffer,0,100,300);
+      const out={cuts:cuts.map(x=>x.at).join(),part:part.map(x=>x.at).join(),zero:again[0].at,size:again[0].data.length===cuts[1].data.length,other:T.cutSound(window.__wav.buffer)};
+      out.read=JSON.stringify(T.readLines('[{"t":1.5,"s":"एक  two"},{"t":"1:05","s":"b"},{"t":9,"s":""},{"t":70,"s":"half',60));
+      const real=window.fetch,keep=['inkleaf.geminiKey','inkleaf.voiceToGoogle','inkleaf.geminiSpent'].map(k=>[k,localStorage.getItem(k)]);localStorage.setItem('inkleaf.geminiKey','k');localStorage.setItem('inkleaf.voiceToGoogle','1');
+      const pg=(await D.db.byDoc('${spDoc}'))[0],asked=[];let no=1;
+      window.fetch=async(u,o)=>{if(!/generativelanguage/.test(u))return real(u,o);if(no-->0)return new Response('{}',{status:503});const b=JSON.parse(o.body);asked.push([/lite/.test(u),b.contents[0].parts[1].inline_data.mime_type]);return new Response(JSON.stringify({candidates:[{content:{parts:[{text:'[{"t":2,"s":"Article twenty one"},{"t":12,"s":"समता means equality"}]'}]}}]}));};
+      const whole=${JSON.stringify(whole3)},card=()=>document.querySelector('.vo-card'),press=async t=>{const b=[...document.querySelectorAll('.vo-card button')].find(b=>b.textContent===t);if(b)b.click();await new Promise(r=>setTimeout(r,60));return !!b;};
+      const p=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=()=>Promise.resolve();
+      try{await V.openVoice({docId:'${spDoc}',pageId:pg.id,it:whole,edit:true});out.button=await press('Transcribe');for(let i=0;i<60&&!document.querySelector('.vo-line');i++)await new Promise(r=>setTimeout(r,50));
+      await new Promise(r=>setTimeout(r,200));out.lines=[...document.querySelectorAll('.vo-line')].map(x=>x.textContent).join('|');out.asked=asked;
+      V.closePlayer();const n=asked.length;await V.openVoice({docId:'${spDoc}',pageId:pg.id,it:${JSON.stringify(part3)},edit:true});await new Promise(r=>setTimeout(r,200));out.part3=await press('Text');out.free=asked.length===n;}
+      finally{V.closePlayer();HTMLMediaElement.prototype.play=p;window.fetch=real;for(const [k,v] of keep)v==null?localStorage.removeItem(k):localStorage.setItem(k,v);}
+      return out;`);
+    const trSaved = await vos(v => v.some(i => i.id === whole3.id && i.tr));
+    const trItem = trSaved.find(i => i.id === whole3.id) || {};
+    ok('a long recording is cut into whole files that start at 0; Google\'s answer is read even when it stops in the middle',
+      tr.cuts === '0,30,60,90' && tr.part === '40' && tr.zero === 0 && tr.size && tr.other === null && tr.read === '[[1.5,"एक two"],[60,"b"]]', tr);
+    ok('"Transcribe" writes the words into the voice note (small models only, tried again when Google has too much to do); a marked part shows them without asking again',
+      tr.button && tr.lines === '0:02Article twenty one|0:12समता means equality' && tr.asked.length === 1 && tr.asked[0][0] && tr.asked[0][1] === 'audio/wav' && trItem.tr && trItem.tr.length === 2 && trItem.a === whole3.a && tr.part3 && tr.free, { tr, trItem });
+    ok('the words of a voice note are found by the searches', await c.ev(`return (await import('/js/transcribe.js')).voiceWords(${JSON.stringify(trItem)}).includes('समता')`));
     // vB29: the list, Play all and Recall
     await c.ev(`${noPops}window.__starts=[];window.__play=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){window.__starts.push(this);window.__el=this;return Promise.resolve();};
       const V=await import('/js/voicelist.js');const {D}=await (async()=>{${E.D}return {D};})();const pages=await D.db.byDoc('${spDoc}');window.__rows=V.voiceRows(pages).map(r=>({id:r.it.id,split:r.split}));

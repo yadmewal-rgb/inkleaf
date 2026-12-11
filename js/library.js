@@ -15,6 +15,7 @@ import { openSettings, syncNow, syncStatus, syncTargets, isSignedIn, signOut, in
 import { pageIndex, matchIndex, hwOn, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { promptScanPhotos, isImageFile } from './scan.js';
 import { isDocDeepPinned, toggleDocDeepPin, hasDeepIndex } from './deepindex.js';
+import { voiceWords } from './transcribe.js';
 import { openStudyGuide, openTopics } from './studyguide.js';
 
 const SIZE_OPTS = [{ v: 'a4', label: 'A4 portrait' }, { v: 'a4l', label: 'A4 landscape' }, { v: 'letter', label: 'Letter' }];
@@ -501,7 +502,7 @@ async function searchPages(q, docs, isStale) {
       if (pg.title && add('Page name', pg.title)) continue;
       let found = false;
       for (const it of pg.items) {
-        if (it.t === 'tx' || it.t === 'nt' || it.t === 'vo') found = add(it.t === 'nt' ? 'Sticky note' : it.t === 'vo' ? 'Voice note' : 'Typed text', it.s || '');
+        if (it.t === 'tx' || it.t === 'nt' || it.t === 'vo') found = add(it.t === 'nt' ? 'Sticky note' : it.t === 'vo' ? 'Voice note' : 'Typed text', it.t === 'vo' ? voiceWords(it) : it.s || '');
         else if (it.t === 'tb') found = add('Table', (it.cells || []).map(r => r.join('  ')).join('  '));
         if (found) break;
       }

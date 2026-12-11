@@ -26,7 +26,7 @@ Plain HTML + ES modules, no build step. Vendored pdf.js 3.11.174 and pdf-lib 1.1
 `js/`: app.js, library.js, editor.js (~7,700 lines, the big one), editor-consts.js, render.js, pageshots.js,
 scan.js, export.js, pdfrender.js, pdftools.js, goodnotes.js (GoodNotes import), sync.js, db.js (IndexedDB; `db.pageList()` = every page without its content, for jobs over the whole library: never `db.all('pages')` at opening, vB26), ui.js,
 util.js, icons.js, hwsearch.js (handwriting search), spellcheck.js, meters.js (this device's data/speed/memory meters,
-Drive progress; every request goes through it), voice.js (voice notes, vB28: recording, marked parts, player, recovery). Spell-check words: `vendor/words/en.txt` (~200,000 words
+Drive progress; every request goes through it), voice.js (voice notes, vB28: recording, marked parts, player, recovery), transcribe.js (voice notes as text, vB33). Spell-check words: `vendor/words/en.txt` (~200,000 words
 from SCOWL by commonness level + extra-india.txt/extra-law.txt; rebuild with `vendor/words/build.cjs`, see its top).
 `sw.js` = service worker, **offline first** (v101, owner wants the app FAST): the app opens from the copy on the device,
 never waiting for the network; a release is fetched whole in the background, then a toast offers Reload (else next
@@ -122,6 +122,8 @@ v200 is vC00 (CACHE `inkleaf-vB11`). In chat, HANDOFF and commit messages use th
 - Folders (owner, 2026-11-26): one colour per folder everywhere (`folderColorOf(id)`, never by list position), and the
   WHOLE folder is coloured (cover and folder signs), not a dot. Don't bring the dots back. A chosen colour lives in the
   folder record (`color`) and syncs (v100).
+- Voice notes on the iPad: ask for the microphone WITH echo cancellation. Without it Safari's engine may give a very quiet
+  sound on the left side only (measured in the owner's notes, 2026-12-11). iPad and Android give a web page one channel: no stereo.
 - Apple Pencil double-tap/squeeze are not available to web apps (pressure, tilt, hover are).
 - Screenshots for chat: Always capture and resize website/desktop screenshots at full 1000px width with high DPI (`shots.ps1 ... -Width 1000` or `--force-device-scale-factor=1.5`) so all menus, text, and labels are crisp and easy to read.
 - Pomodoro & Clock Widget specifications (owner chosen):

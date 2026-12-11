@@ -86,7 +86,7 @@ export function openVoiceList({ docId, getPages, edit, guest, goTo }) {
       h('span', { class: 'tag-dot', style: { background: it.c || '#a5d8ff' } }),
       h('div', { class: 'vo-text' },
         h('b', { class: it.s ? '' : 'none' }, it.s || 'No title'),
-        h('span', { class: 'vo-size' }, [`Page ${i + 1}`, fmtTime(it.d), dayOf(it), it.from != null ? 'marked part' : split ? 'long recording, its parts are in Play all' : '', shared ? (it.sh ? 'friends can hear' : 'only me') : '', can(it) ? '' : 'not on this device yet'].filter(Boolean).join(' · '))),
+        h('span', { class: 'vo-size' }, [`Page ${i + 1}`, fmtTime(it.d), dayOf(it), it.tr && it.tr.length ? 'with text' : '', it.from != null ? 'marked part' : split ? 'long recording, its parts are in Play all' : '', shared ? (it.sh ? 'friends can hear' : 'only me') : '', can(it) ? '' : 'not on this device yet'].filter(Boolean).join(' · '))),
       btn('Go to it', () => { close(); goTo(pg, { x: it.x, y: it.y, w: it.w, h: it.h }); }))));
     if (!rows.length) list.replaceChildren(h('p', { class: 'card-done' }, 'No voice notes left in this notebook.'));
     mark();
