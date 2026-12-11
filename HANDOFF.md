@@ -1,6 +1,35 @@
 # Handoff
 
-**Written:** 2026-12-11, by Claude Code. **State:** **vB31 LIVE** (cf43bbc, voice note sound fixes, FULL CHECK 356/356,
+**Written:** 2026-12-11 (evening), by Claude Code. **State:** vB32 (stereo, L/R lines, iPad sound fix) is committed LOCALLY (49a865f), FULL CHECK 357/357, **not pushed**: waiting for the owner's word. vB31 is live.
+Owner's words: "put stereo sound in it, and indicator ... L and R with green line according to their level while recording,
+what about transcribe?" -> "no sound in right side ear while listening to the recording, when i play in 2x then some time
+no sound came" -> "check recording in same pdf".
+
+**Cause of the quiet iPad notes, found by measuring all 9 of the owner's recordings:** the 4 quiet ones have an EMPTY
+right side (left peak 0.002-0.03), the 5 good ones the same sound on both sides. WebKit bug 281978: with echoCancellation
+off, Safari's engine may give the raw microphone, on the left only. Inkleaf had it off since vB28. vB31's noise suppression
+change was not the cause.
+
+**vB32 (js/voice.js):**
+- iPad/Safari: asks with echo cancellation ON. Not proven on a real iPad yet. None of the 9 iPad notes was real stereo, so
+  do not promise stereo there.
+- Other browsers: stereo, with automatic volume OFF: Chrome's automatic volume makes both sides identical (measured). One
+  channel only -> asked again as mono with automatic volume. Same file size (about 100 kbps on the laptop).
+- Bar: lines L and R, and what the sound really is: Stereo / Mono / Left side only / Right side only.
+- Player: a recording with one empty side plays in both ears and "Louder" goes on by itself (old notes too, files unchanged).
+  The empty side has a trace of sound after saving (1/300), so the sides are compared, not tested for zero.
+- "Louder" no longer drops in pauses between words (at 2x it swallowed words). The owner's 2x report was not reproduced on
+  an iPad; quiet sound plus this drop is the likely cause.
+
+**Next:** owner records on the iPad with vB32: do BOTH lines move? Is the old page 79 note heard in both ears, also at 2x?
+If R stays empty on the iPad, echo cancellation is not the switch; look at mic() again.
+**Transcribe: asked about, not built.** Suggestion given: after recording, a "Transcribe" button in the player, with the
+owner's Gemini key; text with times, searchable. Unknown: whether Gemini takes our audio/mp4 files (its list names AAC, not
+MP4), daily limits. Keep "Only me" for the text too.
+
+---
+
+**Earlier,** 2026-12-11, by Claude Code. **State:** **vB31 LIVE** (cf43bbc, voice note sound fixes, FULL CHECK 356/356,
 `after-publish` ALL GOOD); vB30 (2499b9a, voice notes step 3, 354/354) was live before it. Nothing half-done. Owner: "fix the sound problem and push if all checks pass".
 
 **First real use (iPad, "Environment Saarthi" page 79, 5 voice notes, vB28):** recording, marked parts and sync work on the iPad.
