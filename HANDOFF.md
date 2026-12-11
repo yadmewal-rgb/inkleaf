@@ -1,6 +1,23 @@
 # Handoff
 
-**Written:** 2026-12-11 (night), by Claude Code. **State:** **vB35 LIVE** (ba163c0, pushed as 135b2f6, FULL CHECK 365/365,
+**Written:** 2026-12-11 (night), by Claude Code. **State:** vB35 LIVE. Nothing new built: the owner asked questions, waiting for a choice.
+
+**vB35 on the real iPad (3 recordings, Environment Saarthi, 5:40-5:45 pm):** built-in microphone GOOD, owner: "iPad's own recording
+is great". 5:42 and 5:44 notes: 0% holes, loud. Follow the page: places were saved over pages 85-88; playing not reported.
+5:40 note: 54% holes, two short peaks over full scale (2.5). Probably Bluetooth earphones filtering by themselves (they were
+being connected/disconnected; NOT proven). Owner: when Bluetooth disconnects the recording stops and is saved (works as built).
+Sizes: about 99 kbps = 43 MB an hour; owner: "using more space".
+
+**Owner's questions in the 5:44 note:** (1) share a PDF: will the voice signs be there? Today only a picture of the sign, no link, no
+sound. (2) save the recordings in Google Drive, make a link for each, and put the link on the sign in the shared PDF, with a
+setting "keep timestamp and recording link", so it plays from Adobe Reader or a browser. (3) keep recordings in Drive, not
+Cloudflare: slower? does Follow still work?
+Facts: recordings under 500 MB go to Cloudflare now; the `drive.file` permission Inkleaf has should allow a visible Drive file
+plus an "anyone with the link" permission (not tried); appDataFolder files cannot be shared. "Only me" notes must stay out.
+
+---
+
+**Earlier,** 2026-12-11 (night), by Claude Code. **State:** **vB35 LIVE** (ba163c0, pushed as 135b2f6, FULL CHECK 365/365,
 `after-publish` ALL GOOD). Owner's words: "listen to my new recording".
 
 **What the owner says in the recordings (Environment Saarthi, 5:05 and 5:07 pm):** the one made with the iPad's own microphone "was
