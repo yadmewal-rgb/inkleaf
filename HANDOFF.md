@@ -1,7 +1,7 @@
 # Handoff
 
-**Written:** 2026-12-11 (night), by Claude Code. **State:** **vB34 LIVE**. vB35 is committed LOCALLY (ba163c0), FULL CHECK 365/365, **not
-pushed**: waiting for the owner's word. Owner's words: "listen to my new recording".
+**Written:** 2026-12-11 (night), by Claude Code. **State:** **vB35 LIVE** (ba163c0, pushed as 135b2f6, FULL CHECK 365/365,
+`after-publish` ALL GOOD). Owner's words: "listen to my new recording".
 
 **What the owner says in the recordings (Environment Saarthi, 5:05 and 5:07 pm):** the one made with the iPad's own microphone "was
 terrible", "I think you used some noise cancellation filter"; with EarPods okay, "but there is possibility to improve it ...
