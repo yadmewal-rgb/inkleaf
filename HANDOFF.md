@@ -1,6 +1,32 @@
 # Handoff
 
-**Written:** 2026-12-11 (evening), by Claude Code. **State:** vB32 (stereo, L/R lines, iPad sound fix) is committed LOCALLY (49a865f), FULL CHECK 357/357, **not pushed**: waiting for the owner's word. vB31 is live.
+**Written:** 2026-12-11 (night), by Claude Code. **State:** **vB32 LIVE** (49a865f, 357/357, `after-publish` ALL GOOD). vB33
+(Transcribe) is committed LOCALLY (3eb893d), FULL CHECK 361/361, **not pushed**: waiting for the owner's word.
+Owner's words: "yes push it, okay then build transcribe" -> "check recordings".
+
+**The owner's recordings after vB32 (measured):** the iPad fix works: iPad notes of 3:47 and 3:49 pm are one channel, loud
+(peak 0.6-0.8; was 0.002-0.03). File heads tell the device: `iso5...hlsfcmfc` = iPad, `isom...iso2vp09` = Chrome. The owner says
+in them that iPad and Android phone (with earphones too) both show only "Mono", and asks how to get stereo: these browsers
+give a web page one channel, so Inkleaf cannot. Only a computer with a stereo microphone can.
+Open: the 3:49 iPad note (earphones connected) has total silence at about 10-17 s and the last 3 s. Unknown whether the owner
+was silent or the iPad's voice processing cut the voice: asked.
+
+**vB33 (js/transcribe.js, its top explains the data):** "Transcribe" in the player: words with times, tap a line to play
+from there, the line being played is marked, Copy / Again / Remove, found by both searches, "with text" in the list.
+- The file goes to Gemini as recorded, cut at its own 5 s fragments into whole files of 5 minutes (`cutSound`), nothing decoded.
+  Saved after each piece; "Go on" does the rest. A marked part uses the words of its long recording.
+- Lite models only (`DEEP_MODELS`). Google answered 503 often that afternoon: next model, then waits 6, 12 ... s.
+- Asks once per device before sending sound to Google. "Only me" covers the text (it is inside the note the server strips).
+- Tried on the owner's real iPad (74 s in 3 pieces) and Android notes with the real Gemini: good English, times right. Hindi,
+  a long lecture and the button on a real iPad are NOT tried yet.
+
+**Next:** owner tries Transcribe on the iPad, also in Hindi. Idea heard in an old test recording: editing the words with the
+keyboard (not asked for in chat; ask first). "multi-photo Share Target" check failed once while other tests loaded the laptop,
+passed alone twice.
+
+---
+
+**Earlier,** 2026-12-11 (evening), by Claude Code. **State:** vB32 (stereo, L/R lines, iPad sound fix) is committed LOCALLY (49a865f), FULL CHECK 357/357, **not pushed**: waiting for the owner's word. vB31 is live.
 Owner's words: "put stereo sound in it, and indicator ... L and R with green line according to their level while recording,
 what about transcribe?" -> "no sound in right side ear while listening to the recording, when i play in 2x then some time
 no sound came" -> "check recording in same pdf".
