@@ -1,6 +1,26 @@
 # Handoff
 
-**Written:** 2026-12-11 (night), by Claude Code. **State:** **vB32 LIVE** (49a865f, 357/357, `after-publish` ALL GOOD). vB33
+**Written:** 2026-12-11 (night), by Claude Code. **State:** **vB32 LIVE**. vB33 (Transcribe, one level bar again) is committed LOCALLY (54452a7), FULL CHECK 361/361, **not pushed**: waiting for the owner's word.
+Owner's words: "okay, if we can not get stereo sound then remove left right sound bar from recordings, listen to my new recording".
+
+**Done after the handoff below:** L and R lines, "Mono"/"Stereo" and stereo recording are gone: one level bar, one channel,
+automatic volume on again (iPad with echo cancellation). Transcribe: pieces of 1 minute (in a 4-minute piece Google's times ran
+away: second 412 of 262), a better instruction (English in Latin letters, Hindi in Devanagari, tried on the owner's mixed
+speech with 3.5 Flash Lite: good), an empty answer is asked once more. The "multi-photo Share Target" check failed now and
+then because the test site's clean-up worker deleted its photos: fixed in the check, the app was right.
+
+**The owner's 4:22 iPad recording (Environment Saarthi p. 80, loud, no long gaps) asks for this, NOT built, owner asked to confirm:**
+"Follow the page": while recording, remember which page and which lines are on the screen (the scroll place, with the
+time). When it is played (player, Play all, Recall), the same page appears and scrolls as it did then; after a pause or in
+the next recording it jumps to the new place. Also asked: "tell me you understand this" and whether recordings are on the
+cloud (yes: they sync like pictures; this one was read on the laptop).
+Idea for building: item.fo = [[second, pageId, y], ...], written when the place changes (at most about once a second) while its
+notebook is open; kept for marked parts too; the player moves the notebook only while "Follow" is on, and stops following when
+the owner scrolls by hand. Recordings made before it have no places.
+
+---
+
+**Earlier,** 2026-12-11 (night), by Claude Code. **State:** **vB32 LIVE** (49a865f, 357/357, `after-publish` ALL GOOD). vB33
 (Transcribe) is committed LOCALLY (3eb893d), FULL CHECK 361/361, **not pushed**: waiting for the owner's word.
 Owner's words: "yes push it, okay then build transcribe" -> "check recordings".
 
