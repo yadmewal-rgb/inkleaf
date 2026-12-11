@@ -1,7 +1,7 @@
 # Handoff
 
-**Written:** 2026-12-11, by Claude Code. **State:** **vB30 LIVE** (2499b9a, voice notes step 3, FULL CHECK 354/354,
-`after-publish` ALL GOOD). **vB31 (sound fixes) is built, full check running;** owner: "fix the sound problem and push if all checks pass".
+**Written:** 2026-12-11, by Claude Code. **State:** **vB31 LIVE** (cf43bbc, voice note sound fixes, FULL CHECK 356/356,
+`after-publish` ALL GOOD); vB30 (2499b9a, voice notes step 3, 354/354) was live before it. Nothing half-done. Owner: "fix the sound problem and push if all checks pass".
 
 **First real use (iPad, "Environment Saarthi" page 79, 5 voice notes, vB28):** recording, marked parts and sync work on the iPad.
 Measured on the laptop: one note very quiet throughout (peak 0.011), one silent for about 20 s twice, the others good. The cause is
@@ -15,7 +15,8 @@ recording, never in it); microphone taken by another app -> the recording waits 
 **Google Meet on the iPad:** a web page cannot record a call there: iPadOS gives the microphone to one app at a time, and a page gets
 no sound of other apps. Told to the owner. Idea, not asked for: on the laptop's Chrome a page can record a tab's sound.
 
-**Next:** publish vB31 if all pass; then the owner records again on the iPad: is it louder, does the bar move?
+**Next:** the owner records again on the iPad with vB31: is it louder, does the level bar move, does "Louder" help the old 0:43 note?
+Not tried by a real friend yet: hearing a shared voice note, recording in a shared notebook.
 
 ---
 
