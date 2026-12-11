@@ -1,6 +1,23 @@
 # Handoff
 
-**Written:** 2026-12-11 (night), by Claude Code. **State:** vB35 LIVE. Nothing new built: the owner asked questions, waiting for a choice.
+**Written:** 2026-12-11 (evening), by Claude Code. **State:** **vB35 LIVE**. vB36 is committed LOCALLY (0392d42), FULL CHECK 374/374, **not
+pushed**: waiting for the owner's word. Owner's words: "yes build it", and two iPad screenshots of the recording bar.
+
+**vB36 recording links (js/voicelinks.js, sync.js "recording links" block):** Export as PDF with voice notes first shows a list; the
+person ticks the recordings that get a link (nothing ticked by itself, only those that have one). A ticked one is copied to Drive >
+Inkleaf > Shared recordings, opened for anyone with the link, and its sign in the PDF is that link (also in big books, pdfappend.js).
+The note keeps the Drive id as `lk`. A marked part: only its own 5-second pieces are copied. "Only me" in a shared notebook and
+friends' notebooks: no link. Links end with "Stop link", "Only me", or deleting the note, page or notebook (sweepVoiceLinks, a
+minute after opening Inkleaf or closing a notebook, on a device that made links). The automatic annotated PDFs in Drive have NO links.
+**Recording bar:** paused, "Stop" was white on white (iPad keeps :hover after a tap) and stood where Pause had been: both fixed.
+
+**Tried only with a pretend Drive.** Not proven: that Google Drive's page plays these recordings (they are MP4 made of many small
+pieces), and that the Drive permission Inkleaf has may open a file for everyone. If Drive does not play them: make an ordinary MP4/MP3 first.
+**Next:** owner pushes, exports one PDF with one ticked recording, opens it in Adobe Reader or on another device and taps the sign.
+
+---
+
+**Earlier,** 2026-12-11 (night), by Claude Code. **State:** vB35 LIVE. Nothing new built: the owner asked questions, waiting for a choice.
 
 **vB35 on the real iPad (3 recordings, Environment Saarthi, 5:40-5:45 pm):** built-in microphone GOOD, owner: "iPad's own recording
 is great". 5:42 and 5:44 notes: 0% holes, loud. Follow the page: places were saved over pages 85-88; playing not reported.
