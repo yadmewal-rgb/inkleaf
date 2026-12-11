@@ -1,7 +1,26 @@
 # Handoff
 
-**Written:** 2026-12-10 (night), by Claude Code. **State:** **vB29 LIVE** (7ef4d23, voice notes step 2, FULL CHECK 348/348,
-`after-publish` ALL GOOD). **vB30 (step 3, friends) is written, not yet published.** Owner's words: "yes push it if all checks
+**Written:** 2026-12-11, by Claude Code. **State:** **vB30 LIVE** (2499b9a, voice notes step 3, FULL CHECK 354/354,
+`after-publish` ALL GOOD). **vB31 (sound fixes) is built, full check running;** owner: "fix the sound problem and push if all checks pass".
+
+**First real use (iPad, "Environment Saarthi" page 79, 5 voice notes, vB28):** recording, marked parts and sync work on the iPad.
+Measured on the laptop: one note very quiet throughout (peak 0.011), one silent for about 20 s twice, the others good. The cause is
+not proven. Suspects: noise suppression (was on), or a call/another app holding the microphone (owner asked about Google
+Meet afterwards). iPad files: about 150 kbps = 1 MB a minute, 64 MB an hour (a friend's 25 MB = about 23 minutes).
+
+**vB31 (js/voice.js):** noise suppression off; level bar and "Very quiet" / "No sound!" while recording (AnalyserNode beside the
+recording, never in it); microphone taken by another app -> the recording waits and goes on by itself (track mute/unmute);
+"Louder" in the player lifts quiet stretches up to 25 times, the file is not changed.
+
+**Google Meet on the iPad:** a web page cannot record a call there: iPadOS gives the microphone to one app at a time, and a page gets
+no sound of other apps. Told to the owner. Idea, not asked for: on the laptop's Chrome a page can record a tab's sound.
+
+**Next:** publish vB31 if all pass; then the owner records again on the iPad: is it louder, does the bar move?
+
+---
+
+**Earlier, 2026-12-10 (night), by Claude Code.** **State:** **vB29 LIVE** (7ef4d23, voice notes step 2, FULL CHECK 348/348,
+`after-publish` ALL GOOD). vB30 was being tested. Owner's words: "yes push it if all checks
 pass" (vB29) -> "save handoff after it is live, then build step 3" -> "push step 3 also if all checks pass".
 
 **vB29:** More > Voice notes (js/voicelist.js): list, Play all (marked parts stand for their long recording), Recall (say it
