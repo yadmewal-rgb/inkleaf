@@ -1,7 +1,7 @@
 # Handoff
 
 **Written:** 2026-12-11 (late night), by Claude Code. **State:** **vB33 LIVE** (bec7db5, 361/361, `after-publish` ALL GOOD). vB34
-(follow the page) is committed LOCALLY (697a750), FULL CHECK 364/364, **not pushed**: waiting for the owner's word.
+(follow the page) is **LIVE** (697a750, pushed as 6866ac8, FULL CHECK 364/364, `after-publish` ALL GOOD).
 Owner's words: "yes push it, then build follow the page" (the idea is in the owner's 4:22 recording, see below).
 
 **vB34:** while recording, a voice note keeps the point of the page in the middle of the screen whenever it changes (looked at
