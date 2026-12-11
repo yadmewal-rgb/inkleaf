@@ -292,7 +292,15 @@ export async function writeUpdate(out, src, list, firstNew) {
     const grp = sp.dict.get(n('Group'));
     if (grp) d.set(n('Group'), grp);
     const ann = sp.dict.get(n('Annots'));
-    if (plain && ann) d.set(n('Annots'), ann);
+    // links made here (recordings): they sit where the writing sits, so they move with it
+    const mine = resolve(it.leaf.node.get(n('Annots'))), own = mine instanceof L.PDFArray ? mine.asArray() : [];
+    for (const r of own) {
+      const a = C.lookup(r), rect = a.get(n('Rect')).asArray().map(x => x.asNumber());
+      a.set(n('Rect'), C.obj([rect[0] + fr[0], rect[1] + fr[1], rect[2] + fr[0], rect[3] + fr[1]]));
+    }
+    const theirs = plain && ann ? resolve(ann) : null;
+    if (own.length) d.set(n('Annots'), C.obj([...(theirs instanceof L.PDFArray ? theirs.asArray() : []), ...own]));
+    else if (plain && ann) d.set(n('Annots'), ann);
     let ref = sp.ref;
     if (used.has(ref)) { ref = C.nextRef(); C.assign(ref, d); } else { used.add(ref); replace.push([ref, d]); }
     kids.push(ref);

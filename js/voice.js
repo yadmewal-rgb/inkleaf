@@ -13,13 +13,14 @@
 //
 // Friends (vB30): `sh: 1` = friends of a shared notebook may hear it. Without it a voice note is "Only me", and the
 // server gives friends nothing of it, not even its title. A recording and its marked parts are one file, so they change
-// together. What a friend records in your notebook is always shared: it is kept in the notebook owner's account.
+// together. `lk` (vB36) = the copy in Google Drive that its sign in an exported PDF opens (voicelinks.js); "Only me" ends
+// that link too. What a friend records in your notebook is always shared: it is kept in the notebook owner's account.
 import { db, createDoc, newPage } from './db.js';
 import { h, uid, nextZ, bus, clamp } from './util.js';
 import { toast, popMenu, confirmBox } from './ui.js';
 import { I } from './icons.js';
 import { voiceSize } from './render.js';
-import { isSharedDoc, fetchLiveSound } from './sync.js';
+import { isSharedDoc, fetchLiveSound, stopVoiceLinks } from './sync.js';
 import { textPanel } from './transcribe.js';
 
 const SLICE = 5000;        // ms of sound saved at a time
@@ -39,7 +40,7 @@ export const addVoiceHost = x => { hosts.add(x); return () => hosts.delete(x); }
 // fn(old item or null) -> new item, or null to take it away.
 // A title makes the bubble longer: it moves left rather than off the page.
 export const fitted = (old, nu, w) => (nu && nu.w > (old ? old.w : 0) && nu.x + nu.w > w - 4 ? { ...nu, x: Math.max(4, w - 4 - nu.w) } : nu);
-async function changeItem(...a) {
+export async function changeItem(...a) {
   const did = await changeOne(...a);
   if (did) bus.emit('voice-changed', a[2]);
   return did;
@@ -89,8 +90,10 @@ export const withShare = (it, on) => { const o = { ...it }; delete o.sh; if (on)
 // Friends may hear this recording, or not any more: every voice note of the notebook that uses the same sound.
 export async function shareVoice(docId, file, on) {
   const open = [...hosts].find(x => x.docId === docId), pages = open ? open.pages() : await db.byDoc(docId);
-  const all = pages.flatMap(p => (p.items || []).filter(it => it.t === 'vo' && (it.a || it.ra) === file).map(it => [p.id, it.id]));
-  for (const [pid, id] of all) await changeItem(docId, pid, id, o => o && { ...withShare(o, on), m: Date.now() }, true);
+  const all = pages.flatMap(p => (p.items || []).filter(it => it.t === 'vo' && (it.a || it.ra) === file).map(it => [p.id, it.id, it.lk]));
+  for (const [pid, id] of all) await changeItem(docId, pid, id, o => { if (!o) return o; const n = { ...withShare(o, on), m: Date.now() }; if (!on) delete n.lk; return n; }, true);
+  const links = on ? [] : all.map(x => x[2]).filter(Boolean); // the link in PDFs already made ends too
+  if (links.length) await stopVoiceLinks(links);
 }
 const SHARE_KEY = 'inkleaf.voiceShare'; // the last choice for a shared notebook; "Only me" until something else is chosen
 
@@ -486,7 +489,7 @@ function drawBar() {
   bar.classList.toggle('paused', !r.run);
   bar.replaceChildren(...[
     h('span', { class: 'vo-dot' }), time,
-    r.run && !saving ? h('span', { class: 'vo-level', title: 'How loud the microphone hears it' }, level) : null, word,
+    !saving ? h('span', { class: 'vo-level', title: 'How loud the microphone hears it' }, level) : null, word,
     r.guest ? h('span', { class: 'vo-who' }, 'Everyone in this notebook can hear it')
       : r.shared && !saving ? tb('Who may hear this recording', r.sh ? 'Friends can hear' : 'Only me', () => { r.sh = !r.sh; localStorage.setItem(SHARE_KEY, r.sh ? '1' : '0'); drawBar(); }, 'vo-who' + (r.sh ? ' on' : '')) : null,
     r.mark && !saving ? part : null,
@@ -780,6 +783,7 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
   const setShare = async on => {
     if (on && isPart && !await confirmBox('Friends can hear it', 'This is a part of a long recording. Friends get the whole recording, with all its parts.', 'Let them hear it')) return;
     it = p.it = withShare(it, on);
+    if (!on) delete it.lk;
     drawWho();
     await shareVoice(docId, id, on);
     toast(on ? 'Friends of this notebook can hear it now.' : 'Only you can hear it now. Who has already heard it may still have it.', 4000);

@@ -2766,6 +2766,7 @@ button.pageind:hover {
 }
 
 .vo-word {
+  min-width: 64px; /* Pause and Go on stay in one place, so a second tap never lands on Stop */
   color: var(--muted);
   font-size: 13px;
   overflow: hidden;
@@ -2810,7 +2811,8 @@ button.pageind:hover {
   color: var(--accent);
 }
 
-.vo-stop {
+.vo-stop,
+.vo-stop:hover { /* on the iPad "hover" stays after a tap: without it white letters on a white button (owner, vB36) */
   background: #e03131;
   border-color: #e03131;
   color: #fff;
@@ -6091,4 +6093,59 @@ body.split-dragging canvas {
   #print-root .sg-terms dd { color: #333; }
   #print-root .sg-tr { color: #000; }
   #print-root .di-pill { border: 1px solid #999; background: none; color: #000; }
+}
+
+/* vB36: which recordings can be played from the PDF (voicelinks.js) */
+.vl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 40vh;
+  overflow: auto;
+  margin-top: 8px;
+}
+
+.vl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vl-row label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.vl-row input {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.vl-row b,
+.vl-row small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.vl-row small,
+.vl-row.off {
+  opacity: .65;
+}
+
+.vl-row .btn {
+  flex: none;
+}
+
+.vl > * + * {
+  margin-top: 8px;
+}
+
+.vl-warn {
+  font-weight: 600;
 }

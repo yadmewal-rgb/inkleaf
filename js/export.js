@@ -31,7 +31,8 @@ async function annotOverlay(pg) {
 
 // front = { cards: [{ bytes (PNG), w, h (page units), label, pageId }] }: pictures of highlights laid out on pages of
 // their own before the notebook; each card is a link to its page when that page is in the file too.
-export async function buildPdf(doc, pages, progress, front) {
+// sound = Map(voice note id -> address of its recording, voicelinks.js): the sign of such a voice note is a link.
+export async function buildPdf(doc, pages, progress, front, sound) {
   await loadScript('vendor/pdf-lib.min.js');
   const L = window.PDFLib;
   if (!front || !front.cards.length) {
@@ -39,14 +40,14 @@ export async function buildPdf(doc, pages, progress, front) {
     // (pdfappend.js; making a new one needed 5-6 times the book's size in memory and crashed Chrome).
     const big = await bigSource(pages);
     if (big) {
-      try { return await appendBuild(L, doc, pages, progress, big); } catch (e) { console.warn('Adding to the end of the big PDF did not work; making it the usual way', e); }
+      try { return await appendBuild(L, doc, pages, progress, big, sound); } catch (e) { console.warn('Adding to the end of the big PDF did not work; making it the usual way', e); }
     }
   }
   const out = await L.PDFDocument.create();
   out.setTitle(doc.title);
   out.setCreator('Inkleaf');
   out.setProducer('Inkleaf');
-  await fillPdf(L, out, pages, progress, front, null);
+  await fillPdf(L, out, pages, progress, front, null, null, sound);
   const bytes = await out.save();
   return new Blob([bytes], { type: 'application/pdf' });
 }
@@ -63,7 +64,7 @@ async function bigSource(pages) {
   }
   return best;
 }
-async function appendBuild(L, doc, pages, progress, a) {
+async function appendBuild(L, doc, pages, progress, a, sound) {
   const { readPdf, startNumbers, writeUpdate, isPlainPage } = await import('./pdfappend.js');
   const data = a.data instanceof Blob ? await a.data.arrayBuffer() : a.data;
   const src = readPdf(L, new Uint8Array(data));
@@ -71,7 +72,7 @@ async function appendBuild(L, doc, pages, progress, a) {
   const first = startNumbers(out, src);
   const onBase = pg => !!pg.pdf && pg.pdf.a === a.id && pg.pdf.i < src.pages.length;
   const needAnnotOverlay = pg => !isPlainPage(src, pg.pdf.i, R.pdfBox(pg));
-  const pageOut = await fillPdf(L, out, pages, progress, null, onBase, needAnnotOverlay);
+  const pageOut = await fillPdf(L, out, pages, progress, null, onBase, needAnnotOverlay, sound);
   const list = pages.map(pg => ({ leaf: pageOut.get(pg.id), base: onBase(pg) ? pg.pdf.i : null, w: pg.w, h: pg.h, box: R.pdfBox(pg), bg: R.paperOf(pg).bg }));
   const tail = await writeUpdate(out, src, list, first);
   return new Blob([data, tail], { type: 'application/pdf' });
@@ -79,7 +80,7 @@ async function appendBuild(L, doc, pages, progress, a) {
 
 // Draws the notebook into `out`. onBase(pg): pages of the big book (appendBuild), for which only the writing is
 // drawn here (the book's page goes under it later). Returns page.id -> pdf-lib page.
-async function fillPdf(L, out, pages, progress, front, onBase, needAnnotOverlay) {
+async function fillPdf(L, out, pages, progress, front, onBase, needAnnotOverlay, sound) {
   const { PDFDocument, LineCapStyle, LineJoinStyle, BlendMode } = L;
   const hex = c => {
     const m = /^#?([0-9a-f]{6})$/i.exec(c || '');
@@ -261,10 +262,15 @@ async function fillPdf(L, out, pages, progress, front, onBase, needAnnotOverlay)
     let hlDone = false;
     for (const it of ordered) {
       if (it.t === 'nt' || it.t === 'tb' || it.t === 'vo') {
-        // Sticky notes, voice notes (only their sign: a PDF page has no sound) and tables go in as pictures of themselves.
+        // Sticky notes, voice notes (only their sign: a PDF page has no sound, at most a link to it) and tables go in as pictures of themselves.
         const bm = R.itemBitmap(it, 3);
         const png = await out.embedPng(await canvasBytes(bm.canvas, 'image/png'));
         page.drawImage(png, { x: bm.x, y: H - bm.y - bm.h, width: bm.w, height: bm.h });
+        const url = it.t === 'vo' && sound && sound.get(it.id);
+        if (url) page.node.addAnnot(out.context.register(out.context.obj({
+          Type: 'Annot', Subtype: 'Link', Rect: [bm.x, H - bm.y - bm.h, bm.x + bm.w, H - bm.y], Border: [0, 0, 0],
+          A: { Type: 'Action', S: 'URI', URI: L.PDFString.of(url) }
+        })));
       } else if (it.t === 'tp') {
         // Tape: a flat strip over everything, faint if it has been tapped open.
         page.drawLine({
@@ -327,15 +333,22 @@ async function fillPdf(L, out, pages, progress, front, onBase, needAnnotOverlay)
 
 // front: highlight cards to put first (see buildPdf); frontOnly: just those, without the notebook's pages.
 export async function exportFlow(docId, onlyIds, front, frontOnly) {
+  let doc, pages, sound = null;
+  try {
+    doc = await db.get('docs', docId);
+    pages = await loadPages(doc);
+    if (onlyIds) pages = pages.filter(p => onlyIds.includes(p.id)); // just the chosen pages
+    if (frontOnly) pages = [];
+    if (pages.some(p => (p.items || []).some(it => it.t === 'vo'))) {
+      sound = await (await import('./voicelinks.js')).askVoiceLinks(doc, pages);
+      if (!sound) return;
+    }
+  } catch (e) { console.error(e); toast('Export failed: ' + (e.message || e)); return; }
   const b = busy('Preparing PDF...');
   let blob, name;
   try {
-    const doc = await db.get('docs', docId);
-    let pages = await loadPages(doc);
-    if (onlyIds) pages = pages.filter(p => onlyIds.includes(p.id)); // just the chosen pages
-    if (frontOnly) pages = [];
     name = safeName(doc.title) + (frontOnly ? ' (highlights)' : onlyIds ? ` (${pages.length} page${pages.length === 1 ? '' : 's'})` : '') + '.pdf';
-    blob = await buildPdf(doc, pages, (i, n, what) => b.set(`Preparing PDF... ${what || 'page'} ${i} of ${n}`), front);
+    blob = await buildPdf(doc, pages, (i, n, what) => b.set(`Preparing PDF... ${what || 'page'} ${i} of ${n}`), front, sound);
   } catch (e) {
     console.error(e);
     b.done();

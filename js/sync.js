@@ -23,7 +23,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB35';
+export const APP_VER = 'vB36';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -489,23 +489,25 @@ export function annRetry() {
     try { localStorage.setItem('inkleaf.annCrashed', JSON.stringify(c)); localStorage.removeItem('inkleaf.annTrying'); } catch {}
   }
 }
-let annFolderId = null, annT = 0, annAgain = false;
+let annT = 0, annAgain = false;
 export const annotatedOn = () => localStorage.getItem('inkleaf.annotated') !== 'off'; // on unless turned off on this device
 export function setAnnotatedOn(v) { localStorage.setItem('inkleaf.annotated', v ? 'on' : 'off'); bus.emit('annotated', annotatedStatus()); if (v) annSoon(2000); }
 export const annotatedStatus = () => ({ ...annState, on: annotatedOn(), linked: driveOn !== false && visibleOk !== false });
 
-async function annFolder() {
-  if (annFolderId) return annFolderId;
+const subFolders = {}; // key -> id of a folder inside the visible "Inkleaf" folder
+async function subFolder(key, name) {
+  if (subFolders[key]) return subFolders[key];
   const parent = await visibleFolder();
-  const q = encodeURIComponent(`mimeType = 'application/vnd.google-apps.folder' and trashed = false and appProperties has { key='inkleaf' and value='annotated' }`);
+  const q = encodeURIComponent(`mimeType = 'application/vnd.google-apps.folder' and trashed = false and appProperties has { key='inkleaf' and value='${key}' }`);
   const j = await (await drive(`/drive/v3/files?q=${q}&fields=files(id)`)).json();
-  if (j.files && j.files[0]) return (annFolderId = j.files[0].id);
+  if (j.files && j.files[0]) return (subFolders[key] = j.files[0].id);
   const r = await (await drive('/drive/v3/files?fields=id', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: ANN_FOLDER, parents: [parent], mimeType: 'application/vnd.google-apps.folder', appProperties: { inkleaf: 'annotated' } })
+    body: JSON.stringify({ name, parents: [parent], mimeType: 'application/vnd.google-apps.folder', appProperties: { inkleaf: key } })
   })).json();
-  return (annFolderId = r.id);
+  return (subFolders[key] = r.id);
 }
+const annFolder = () => subFolder('annotated', ANN_FOLDER);
 
 // The Drive copies there now: docId -> [{id, name, e}] (more than one only if two devices made one at the same moment).
 async function annList(folder) {
@@ -526,8 +528,8 @@ async function annList(folder) {
 }
 
 // Upload: small files in one request, bigger ones in pieces (driveResumable; Drive's limit for one request is 5 MB).
-async function annUpload(fileId, meta, blob) {
-  const track = driveTrack(meta.name, blob.size, 'annotated');
+async function annUpload(fileId, meta, blob, kind = 'annotated') {
+  const track = driveTrack(meta.name, blob.size, kind);
   try { return await annUploadNow(fileId, meta, blob, track); } finally { track.end(); }
 }
 async function annUploadNow(fileId, meta, blob, track) {
@@ -535,7 +537,7 @@ async function annUploadNow(fileId, meta, blob, track) {
   const multipart = async () => {
     const boundary = 'inkleaf' + Math.random().toString(36).slice(2);
     const body = new Blob([`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`,
-      `--${boundary}\r\nContent-Type: application/pdf\r\n\r\n`, blob, `\r\n--${boundary}--`]);
+      `--${boundary}\r\nContent-Type: ${meta.mimeType || 'application/pdf'}\r\n\r\n`, blob, `\r\n--${boundary}--`]);
     return (await drive(base + '?uploadType=multipart&fields=id', { method, headers: { 'Content-Type': 'multipart/related; boundary=' + boundary }, body })).json();
   };
   if (blob.size <= ONE_GO) { track.whole = true; return multipart(); }
@@ -553,6 +555,78 @@ const annBinned = (doc, folders) => {
   for (let f = folders.get(doc.folderId), n = 0; f && n < 20; f = folders.get(f.parentId), n++) if (f.deleted || f.trashed) return true;
   return false;
 };
+
+// ---------------------------------------------------------------- recording links in exported PDFs (vB36, voicelinks.js)
+// A voice note the person ticked is copied to the visible folder Inkleaf > Shared recordings, and anyone with the link may
+// open that copy. The notebook's own sound stays where it was. appProperties: inkleafVoice = voice note, vDoc, vPage = where
+// it is, v = which part of the recording the copy holds.
+const VL_ANY = 'inkleaf.voiceLinks', VL_STOP = 'inkleaf.voiceUnlink'; // this device made links; links still to be stopped
+export const voiceLinkState = () => ({ signedIn: ready(), linked: driveOn !== false && visibleOk !== false });
+export async function linkVoice({ docId, pageId, it, blob, mime, name }) {
+  if (!(await driveToken())) throw new Error('Google Drive is not linked');
+  const v = it.from != null ? `${it.from}-${it.to}` : 'all', props = { inkleafVoice: it.id, vDoc: docId, vPage: pageId, v };
+  let f = null;
+  if (it.lk) try { f = await (await drive(`/drive/v3/files/${it.lk}?fields=id,trashed,appProperties,permissions(id,type)`)).json(); } catch (e) { if (e.status !== 404) throw e; }
+  if (f && f.trashed) f = null; // taken away in Drive: a new copy
+  const old = f && f.appProperties || {};
+  if (!f || old.v !== v) { // no copy yet, or the part was made longer or shorter: the same file, so the link stays the same
+    const meta = { name, mimeType: mime, appProperties: props };
+    const r = await annUpload(f && f.id, f ? meta : { ...meta, parents: [await subFolder('voice', 'Shared recordings')] }, blob, 'file');
+    f = { ...(f || {}), id: (f && f.id) || r.id };
+  } else if (old.vDoc !== docId || old.vPage !== pageId || old.inkleafVoice !== it.id) {
+    await drive(`/drive/v3/files/${f.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appProperties: props }) });
+  }
+  try { localStorage.setItem(VL_ANY, '1'); } catch {}
+  if (!(f.permissions || []).some(p => p.type === 'anyone')) {
+    await drive(`/drive/v3/files/${f.id}/permissions?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'reader', type: 'anyone', allowFileDiscovery: false }) });
+  }
+  return { id: f.id, url: `https://drive.google.com/file/d/${f.id}/view` };
+}
+// Stopping a link: first nobody else may open the file (a file in the Drive bin can still be opened through its link), then
+// it goes to the bin. What cannot be stopped now (no internet) is kept and tried again. -> true if all are stopped.
+const toStop = () => { try { return JSON.parse(localStorage.getItem(VL_STOP) || '[]'); } catch { return []; } };
+const keepToStop = l => { try { if (l.length) localStorage.setItem(VL_STOP, JSON.stringify(l)); else localStorage.removeItem(VL_STOP); } catch {} };
+export async function stopVoiceLinks(ids = []) {
+  keepToStop([...new Set([...toStop(), ...ids])]);
+  for (const id of toStop()) {
+    try {
+      if (!ready() || !(await driveToken())) return false;
+      const gone = e => { if (e.status !== 404) throw e; };
+      const f = await drive(`/drive/v3/files/${id}?fields=id,permissions(id,type)`).then(r => r.json()).catch(gone);
+      for (const p of (f && f.permissions) || []) if (p.type === 'anyone') await drive(`/drive/v3/files/${id}/permissions/${p.id}`, { method: 'DELETE' }).catch(gone);
+      if (f) await drive(`/drive/v3/files/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }).catch(gone);
+      keepToStop(toStop().filter(x => x !== id));
+    } catch (e) { console.warn('A recording link could not be stopped now', e); return false; }
+  }
+  return true;
+}
+// Links of voice notes that were deleted since (also with their page or notebook) end by themselves. Only what is known to
+// be deleted counts: a notebook this device has not got yet is left alone.
+export async function sweepVoiceLinks() {
+  if (toStop().length) await stopVoiceLinks();
+  if (!localStorage.getItem(VL_ANY) || !ready() || !(await driveToken().catch(() => null))) return 0;
+  const folder = await subFolder('voice', 'Shared recordings'), old = [];
+  let page = '';
+  do {
+    const q = encodeURIComponent(`'${folder}' in parents and trashed = false`);
+    const j = await (await drive(`/drive/v3/files?q=${q}&pageSize=1000&fields=nextPageToken,files(id,name,appProperties)${page ? '&pageToken=' + page : ''}`)).json();
+    for (const f of j.files || []) {
+      const a = f.appProperties || {};
+      if (!a.inkleafVoice) continue;
+      const doc = await db.get('docs', a.vDoc), pg = await db.get('pages', a.vPage);
+      const gone = (doc && (doc.deleted || doc.trashed)) || (pg && (pg.deleted || pg.trashed || ((pg.dels || {})[a.inkleafVoice] && !(pg.items || []).some(it => it.id === a.inkleafVoice))));
+      if (!gone) continue;
+      // moved to another page of the notebook: it took its link along
+      if (doc && !doc.deleted && !doc.trashed && (await db.byDoc(a.vDoc)).some(p => !p.deleted && !p.trashed && (p.items || []).some(it => it.lk === f.id))) continue;
+      old.push(f.id);
+    }
+    page = j.nextPageToken || '';
+  } while (page);
+  if (old.length) await stopVoiceLinks(old);
+  return old.length;
+}
+let sweepT = 0;
+const sweepSoon = (ms = 60e3) => { clearTimeout(sweepT); sweepT = setTimeout(() => sweepVoiceLinks().catch(e => console.warn('Recording links not looked at', e)), ms); };
 
 function annSoon(ms = 15000) { clearTimeout(annT); annT = setTimeout(() => annotatedPass().catch(() => {}), ms); }
 
@@ -2340,7 +2414,8 @@ export async function initSync() {
       if (ready()) { run(pullAny, false); }
       schedule();
     });
-    bus.on('editor-close', id => { openDocs.delete(id); if (liveShared.delete(id)) syncLiveSocket(); schedule(); annSoon(); }); // annotated PDF in Drive, soon after
+    bus.on('editor-close', id => { openDocs.delete(id); if (liveShared.delete(id)) syncLiveSocket(); schedule(); annSoon(); sweepSoon(); }); // annotated PDF in Drive, soon after
+    sweepSoon(); // links of deleted voice notes end
     bus.on('folder-open', async folderId => {
       try {
         const docs = new Set((await db.all('docs')).filter(d => !d.deleted && !d.trashed && (folderId ? d.folderId === folderId : true)).map(d => d.id));

@@ -1426,6 +1426,11 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const v2 = await vos(v => v.length === 2);
     ok('while it records, a long press offers "Mark this part" and no second recording', vm2.includes('Mark this part') && !vm2.includes('Record voice note') && v2.some(i => i.from != null), { vm2, v2 });
     await sleep(1300);
+    // vB36 (owner's screenshot): paused, "Stop" was white on white, and it stood where Pause had been
+    const bp = await c.ev(`const V=await import('/js/voice.js'),at=t=>{const b=document.querySelector('.vo-bar button[title="'+t+'"]').getBoundingClientRect();return Math.round(b.left);};
+      const a=[at('Pause'),at('Stop and save')];V.pauseRecording();await new Promise(r=>setTimeout(r,300));const b=[at('Go on recording'),at('Stop and save')];V.resumeRecording();await new Promise(r=>setTimeout(r,100));
+      return {a,b,css:[...document.styleSheets].flatMap(s=>[...s.cssRules]).some(r=>/\\.vo-stop:hover/.test(r.selectorText||'')&&/224, 49, 49/.test(r.style.background||r.style.backgroundColor))}`);
+    ok('pausing a recording moves no button under the finger, and "Stop" stays readable after a tap', Math.abs(bp.a[0] - bp.b[0]) <= 3 && Math.abs(bp.a[1] - bp.b[1]) <= 3 && bp.css, bp);
     // vB31 (owner's notes on the iPad were silent in places): a call that takes the microphone makes the recording wait
     const held = await c.ev(`const t=window.__track,bar=()=>document.querySelector('.vo-bar').textContent,V=await import('/js/voice.js');t.muted=true;t.onmute();await new Promise(r=>setTimeout(r,100));const a=[V.recState(),bar()];
       t.muted=false;t.onunmute();await new Promise(r=>setTimeout(r,100));return {a,b:[V.recState(),bar()],asked:window.__asked}`);
@@ -1720,6 +1725,77 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         let k=0;for(let i=0;i<d.length;i+=4)if(d[i]<185&&d[i+1]<185&&d[i+2]<185)k++;cv.width=cv.height=0;return k;};
       return {date:await ink(1,36,28,200,18),head:await ink(1,28,58,150,12),round:await ink(1,28,290,40,14),plain:await ink(2,36,28,200,18)};`);
     ok('a journal page in the PDF keeps its date, headings and Pomodoro rounds', jw.date > 40 && jw.head > 20 && jw.round > 5 && jw.plain === 0, jw);
+    // vB36 (owner: "save these in Google Drive and create a link of each ... once someone opens the PDF in Adobe Reader or a browser, it can be played")
+    const vk = await c.ev(`${E.D}const S=await import('/js/sync.js'),X=await import('/js/export.js'),V=await import('/js/voice.js'),{openPdf}=await import('/js/pdfrender.js');
+      const files=new Map(),log=[],other=[],was=[...document.querySelectorAll('dialog')].map(x=>x.querySelector('h2')?.textContent);document.querySelectorAll('dialog .modal-head .ic').forEach(b=>b.click());let nid=0,down=false;const J=(x,status=200)=>new Response(JSON.stringify(x),{status,headers:{'Content-Type':'application/json'}});
+      S._setHttp(async(u,o={})=>{u=String(u);const m=o.method||'GET';
+        if(u.endsWith('/google-token'))return J({access_token:'gt',exp:Date.now()+3e6});
+        if(!u.startsWith('https://www.googleapis.com'))return J({items:[]});
+        if(down)return J({},500);
+        const url=new URL(u),q=url.searchParams.get('q')||'',P=url.pathname;
+        if(P==='/drive/v3/files'&&m==='GET'){if(url.searchParams.get('spaces')==='appDataFolder')return J({files:[]});
+          let l=[...files.values()].filter(f=>!f.trashed);const pm=/'([^']+)' in parents/.exec(q);if(pm)l=l.filter(f=>(f.parents||[]).includes(pm[1]));
+          const am=/key='inkleaf' and value='([^']+)'/.exec(q);if(am)l=l.filter(f=>f.appProperties&&f.appProperties.inkleaf===am[1]);return J({files:l});}
+        if(P==='/drive/v3/files'&&m==='POST'){const f={id:'v'+(++nid),...JSON.parse(o.body)};files.set(f.id,f);return J({id:f.id});}
+        const up=/^\\/upload\\/drive\\/v3\\/files(?:\\/(\\w+))?$/.exec(P);
+        if(up){const t=await o.body.text(),meta=JSON.parse(t.split('\\r\\n\\r\\n')[1].split('\\r\\n--')[0]),id=up[1]||'v'+(++nid),f=Object.assign(files.get(id)||{id,permissions:[]},meta,{bytes:o.body.size,type:/Content-Type: (audio[^\\r]*)/.exec(t)?.[1]});files.set(id,f);if((meta.appProperties||{}).inkleafVoice)log.push((up[1]?'update ':'new ')+id);else other.push([meta.name,meta.parents]);return J({id});}
+        const pm=/^\\/drive\\/v3\\/files\\/(\\w+)(\\/permissions)?(?:\\/(\\w+))?$/.exec(P),f=pm&&files.get(pm[1]);
+        if(!f)return J({},404);
+        if(pm[2]&&m==='POST'){f.permissions.push({id:'anyoneWithLink',...JSON.parse(o.body)});log.push('open '+f.id);return J({id:'anyoneWithLink'});}
+        if(pm[2]&&m==='DELETE'){f.permissions=f.permissions.filter(p=>p.id!==pm[3]);log.push('close '+f.id);return new Response(null,{status:204});}
+        if(m==='PATCH'){Object.assign(f,JSON.parse(o.body));if(f.trashed)log.push('bin '+f.id);return J({id:f.id});}
+        return J(f);});
+      const wait=async(fn,ms=8000)=>{for(const t=Date.now();Date.now()-t<ms;){const x=await fn();if(x)return x;await new Promise(r=>setTimeout(r,40));}return null;};
+      // a recording of 60 seconds in pieces of 5, like the iPad's; a marked part of it; one whose sound is not here
+      const box=(t,...k)=>{const n=8+k.reduce((s,x)=>s+x.length,0),o=new Uint8Array(n);new DataView(o.buffer).setUint32(0,n);[...t].forEach((ch,i)=>o[4+i]=ch.charCodeAt(0));let p=8;for(const x of k){o.set(x,p);p+=x.length;}return o;};
+      const u32=(...a)=>{const o=new Uint8Array(a.length*4),v=new DataView(o.buffer);a.forEach((x,i)=>v.setUint32(i*4,x));return o;};
+      const parts=[box('ftyp',u32(1)),box('moov',box('trak',box('mdia',box('mdhd',u32(0,0,0,1000,0)))))];for(let i=0;i<12;i++)parts.push(box('moof',box('traf',box('tfdt',u32(0,i*5000)))),box('mdat',new Uint8Array(1000)));
+      const snd=await new Blob(parts).arrayBuffer(),sid='vlsnd'+Date.now();await D.db.put('assets',{id:sid,mime:'audio/mp4',name:'Voice note',data:snd,modified:Date.now()});
+      const d=await D.createDoc({title:'Wetlands'}),pg=(await D.db.byDoc(d.id))[0];
+      pg.items=[['vl1','Ramsar',{}],['vl2','Part',{from:20,to:30}],['vl3','Far',{a:'nosuchsound'}],['vl4','Secret',{}]].map(([id,s,more],i)=>({id,t:'vo',x:60,y:80+i*60,w:90,h:24,c:'#a5d8ff',s,d:more.to?10:60,ra:sid,a:sid,z:i+1,m:Date.now(),...more}));
+      pg.modified=Date.now();await D.db.put('pages',pg);
+      const dlg=()=>[...document.querySelectorAll('dialog')].pop(),rows=()=>[...(dlg()?.querySelectorAll('.vl-row')||[])],btn=t=>[...(dlg()?.querySelectorAll('button')||[])].find(b=>b.textContent===t);
+      const items=async()=>Object.fromEntries((await D.db.byDoc(d.id))[0].items.map(i=>[i.id,i]));
+      const real=URL.createObjectURL;let pdf=null;URL.createObjectURL=b=>{if(b.type==='application/pdf')pdf=b;return real.call(URL,b);};
+      const run=async tick=>{pdf=null;const done=X.exportFlow(d.id);await wait(()=>rows().length);const before=rows().map(r=>[r.querySelector('input').checked,r.querySelector('input').disabled,r.textContent]);
+        for(const n of tick){rows()[n].querySelector('input').click();}btn('Make the PDF').click();await done;await wait(()=>btn('Download'));btn('Download')?.click();await wait(()=>pdf);
+        await wait(()=>!document.querySelector('dialog'));const P=await openPdf(new Uint8Array(await pdf.arrayBuffer()));
+        return {before,links:(await (await P.getPage(1)).getAnnotations()).filter(a=>a.subtype==='Link').map(a=>[a.url,Math.round(a.rect[0]),Math.round(pg.h-a.rect[3])])};};
+      const out={other,was};
+      out.none=await run([]);out.noneLog=log.slice();
+      out.first=await run([0,1]);out.log1=log.slice();const it1=await items();out.lk=[it1.vl1.lk,it1.vl2.lk,it1.vl4.lk];
+      const f1=files.get(it1.vl1.lk)||{},f2=files.get(it1.vl2.lk)||{};out.f=[f1.name,f1.type,f1.permissions,files.get((f1.parents||[])[0])?.name,f1.bytes,f2.bytes,snd.byteLength];
+      out.second=await run([]);out.log2=log.slice(out.log1.length);
+      // a big book gets its writing added at the end: the link is there too, in the same place, beside the book's own link
+      await (await import('/js/util.js')).loadScript('vendor/pdf-lib.min.js');const L=window.PDFLib,bk=await L.PDFDocument.create();bk.addPage([400,600]);bk.addPage([400,600]);
+      bk.getPage(0).node.addAnnot(bk.context.register(bk.context.obj({Type:'Annot',Subtype:'Link',Rect:[50,490,250,530],Border:[0,0,0],Dest:[bk.getPage(1).ref,'Fit']})));
+      const bb=await bk.save(),aid='vlbook'+Date.now();await D.db.put('assets',{id:aid,mime:'application/pdf',name:'b.pdf',data:bb.buffer.slice(0),modified:Date.now()});
+      const bp=[{id:'b1',w:440,h:630,pm:{l:20,t:10,r:20,b:20},pdf:{a:aid,i:0},items:[{...it1.vl1,x:100,y:50}]}],url=new Map([['vl1','https://drive.google.com/file/d/x/view']]),look=async min=>{X._setAppendMin(min);const b=await X.buildPdf({title:'B'},bp,null,null,url);X._setAppendMin(40*1048576);const P=await openPdf(new Uint8Array(await b.arrayBuffer())),p=await P.getPage(1),an=(await p.getAnnotations()).filter(a=>a.subtype==='Link');
+        const u=an.find(a=>a.url);return {n:an.length,at:u&&[Math.round(u.rect[0]-p.view[0]),Math.round(p.view[3]-u.rect[3])]};};
+      out.big=await look(1);out.usual=await look(Infinity);
+      // "Stop link": nobody can open it any more, then the copy goes to the bin. Without Drive it is kept and tried again.
+      const done=X.exportFlow(d.id);await wait(()=>rows().length);down=true;let n=log.length;rows()[0].querySelector('.btn').click();await wait(async()=>!(await items()).vl1.lk);await wait(()=>localStorage.getItem('inkleaf.voiceUnlink'));out.waits=log.length===n;
+      down=false;await S.sweepVoiceLinks();out.stopped=log.slice(n);out.open1=(f1.permissions||[]).length;out.left=localStorage.getItem('inkleaf.voiceUnlink');
+      dlg().querySelector('.modal-head .ic').click();await done;out.closed=!document.querySelector('dialog');
+      // deleting the voice note ends its link; nothing else is touched
+      n=log.length;out.nothing=await S.sweepVoiceLinks();await V.changeItem(d.id,pg.id,'vl2',()=>null);out.swept=await S.sweepVoiceLinks();out.log3=log.slice(n);
+      // Drive does not answer: the PDF is not made without asking
+      down=true;const d2=X.exportFlow(d.id);await wait(()=>rows().length);rows().find(r=>/Secret/.test(r.textContent)).querySelector('input').click();btn('Make the PDF').click();out.asks=!!await wait(()=>dlg()&&/Some links are missing/.test(dlg().textContent));
+      btn('Cancel')?.click();await d2;down=false;out.noPdf=!btn('Download');out.noLk=!(await items()).vl4.lk;
+      URL.createObjectURL=real;localStorage.removeItem('inkleaf.voiceLinks');document.querySelector('dialog .modal-head .ic')?.click();
+      S._setHttp(async()=>new Response('{"items":[]}',{status:200,headers:{'Content-Type':'application/json'}}));
+      return out;`);
+    const lk1 = vk.lk || [];
+    ok('a PDF with voice notes asks which get a link: nothing is ticked, nothing goes to Drive by itself, a sound that is not here cannot be ticked',
+      vk.none.before.length === 4 && vk.none.before.every(b => !b[0]) && vk.none.before.map(b => b[1]).join() === 'false,false,true,false' && vk.none.links.length === 0 && vk.noneLog.length === 0 && vk.other.every(x => (x[1] || [])[0] === 'appDataFolder' || /\.pdf$/.test(x[0])), { none: vk.none, log: vk.noneLog, other: vk.other });
+    ok('a ticked recording is copied to Drive, opened for everyone with the link, and its sign in the PDF is that link; a marked part gives only that part',
+      vk.log1.join() === `new ${lk1[0]},open ${lk1[0]},new ${lk1[1]},open ${lk1[1]}` && !lk1[2] && vk.first.links.map(x => x[0]).join() === `https://drive.google.com/file/d/${lk1[0]}/view,https://drive.google.com/file/d/${lk1[1]}/view`
+      && Math.abs(vk.first.links[0][1] - 60) < 8 && Math.abs(vk.first.links[0][2] - 80) < 8 && vk.f[0] === 'Wetlands - Ramsar (1.00).m4a' && vk.f[1] === 'audio/mp4' && vk.f[2].length === 1 && vk.f[2][0].role === 'reader' && vk.f[3] === 'Shared recordings' && vk.f[5] < vk.f[6] / 2, vk);
+    ok('the next PDF has the same links and sends nothing again', vk.second.before.map(b => b[0]).join() === 'true,true,false,false' && vk.log2.length === 0 && JSON.stringify(vk.second.links) === JSON.stringify(vk.first.links), { s: vk.second, log: vk.log2 });
+    ok('a big book has the link in the same place, beside the book\'s own link', vk.big.n === 2 && vk.usual.n === 1 && vk.big.at.join() === vk.usual.at.join(), { big: vk.big, usual: vk.usual });
+    ok('"Stop link" closes the copy for everyone, then bins it; without Drive it is tried again later', vk.waits && vk.stopped.join() === `close ${lk1[0]},bin ${lk1[0]}` && vk.open1 === 0 && !vk.left && vk.closed, vk);
+    ok('deleting a voice note ends its link, and no other', vk.nothing === 0 && vk.swept === 1 && vk.log3.join() === `close ${lk1[1]},bin ${lk1[1]}`, vk);
+    ok('when Drive does not answer, the PDF is not made without asking', vk.asks && vk.noPdf && vk.noLk, vk);
     // Owner, 2026-11-28: a big book's annotated PDF crashed Chrome (Out of Memory). Big books now get the writing added
     // to the end of their own file (pdfappend.js). It must look the same as the usual way, page for page.
     const ap = await c.ev(`const E=await import('/js/export.js'),{openPdf}=await import('/js/pdfrender.js'),{db}=await import('/js/db.js'),U=await import('/js/util.js');
