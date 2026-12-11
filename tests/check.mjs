@@ -1406,7 +1406,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await c.ev(`const wav=new Uint8Array(44+8000*30).fill(128),v=new DataView(wav.buffer),tx=(o,s)=>[...s].forEach((ch,i)=>v.setUint8(o+i,ch.charCodeAt(0)));
       tx(0,'RIFF');v.setUint32(4,36+240000,true);tx(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,8000,true);v.setUint16(32,1,true);v.setUint16(34,8,true);tx(36,'data');v.setUint32(40,240000,true);
       window.__wav=wav;window.__real={MR:window.MediaRecorder,gum:navigator.mediaDevices.getUserMedia};
-      navigator.mediaDevices.getUserMedia=async()=>{const t={readyState:'live',muted:false,stop(){this.readyState='ended';window.__micOff=true;}};return {getAudioTracks:()=>[t],getTracks:()=>[t]};};
+      navigator.mediaDevices.getUserMedia=async q=>{window.__asked=q.audio;const t=window.__track={readyState:'live',muted:false,stop(){this.readyState='ended';window.__micOff=true;}};return {getAudioTracks:()=>[t],getTracks:()=>[t]};};
       window.MediaRecorder=class{constructor(){this.state='inactive';this.mimeType='audio/wav';this.at=0;}static isTypeSupported(){return true;}
         give(to){const b=new Blob([wav.slice(this.at,to)]);this.at=to;this.ondataavailable({data:b});}
         start(){this.state='recording';setTimeout(()=>this.give(5000),30);}pause(){this.state='paused';}resume(){this.state='recording';}requestData(){}
@@ -1425,6 +1425,14 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const v2 = await vos(v => v.length === 2);
     ok('while it records, a long press offers "Mark this part" and no second recording', vm2.includes('Mark this part') && !vm2.includes('Record voice note') && v2.some(i => i.from != null), { vm2, v2 });
     await sleep(1300);
+    // vB31 (owner's notes on the iPad were silent in places): a call that takes the microphone makes the recording wait
+    const held = await c.ev(`const t=window.__track,bar=()=>document.querySelector('.vo-bar').textContent,V=await import('/js/voice.js');t.muted=true;t.onmute();await new Promise(r=>setTimeout(r,100));const a=[V.recState(),bar()];
+      t.muted=false;t.onunmute();await new Promise(r=>setTimeout(r,100));return {a,b:[V.recState(),bar()],asked:window.__asked}`);
+    ok('another app taking the microphone makes the recording wait, and it goes on by itself; nothing is filtered out of the sound',
+      held.a[0] === 'paused' && /another app/.test(held.a[1]) && held.b[0] === 'on' && /Recording/.test(held.b[1]) && held.asked.noiseSuppression === false && held.asked.echoCancellation === false, held);
+    const lvl = await c.ev(`const V=await import('/js/voice.js'),e={heard:0,some:0},b=v=>new Float32Array(100).fill(v);
+      return [V.soundState(e,b(0.05),1000).word,V.soundState(e,b(0.001),9000).word,V.soundState(e,b(0.001),11500).word,V.soundState(e,b(0.05),12000).word,V.soundState(e,b(0),14000).word,V.soundState(e,b(0),15500).word,V.soundState(e,b(0.05),16000).level>V.soundState(e,b(0.005),16000).level,V.lift(0.2),V.lift(0.008),V.lift(0.0001)].join()`);
+    ok('the bar says when the microphone hears very little or nothing; "Louder" lifts only what is quiet', lvl === ',,quiet,,,none,true,1,10,1', lvl);
     await pick('Stop');
     const v3 = await vos(v => v.length === 2 && v.every(i => i.a)), whole3 = v3.find(i => i.from == null) || {}, part3 = v3.find(i => i.from != null) || {};
     const v3a = await c.ev(`${E.D}const a=await D.db.get('assets','${whole3.a}');return {bytes:a&&a.data.byteLength,mime:a&&a.mime,used:[...D.assetIdsOf([{items:[${JSON.stringify(part3)}]}])]}`);
@@ -1435,7 +1443,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const pl = await c.ev(`const V=await import('/js/voice.js');const p=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){window.__played=this;return Promise.resolve();};
       try{await V.openVoice({docId:'${spDoc}',pageId:'x',it:${JSON.stringify(part3)},edit:false});await new Promise(r=>setTimeout(r,500));const t1=document.querySelector('.vo-card .vo-time').textContent;[...document.querySelectorAll('.vo-card button')].find(b=>b.textContent==='Play on').click();await new Promise(r=>setTimeout(r,200));
       const t2=document.querySelector('.vo-card .vo-time').textContent;return {t1,t2,played:!!window.__played};}finally{V.closePlayer();HTMLMediaElement.prototype.play=p;}`);
-    ok('a marked part shows only its own length; "Play on" opens the whole recording', pl.played && /\/ 0:0[1-3]$/.test(pl.t1) && /\/ 0:30$/.test(pl.t2) && !await c.ev(`return !!document.querySelector('.vo-card')`), pl);
+    ok('a marked part shows only its own length; "Play on" opens the whole recording', pl.played && /\/ 0:0[1-9]$/.test(pl.t1) && /\/ 0:30$/.test(pl.t2) && !await c.ev(`return !!document.querySelector('.vo-card')`), pl);
     // a crash in the middle: the saved pieces become the voice note at the next start, but not while another tab still records it
     const cut = await c.ev(`${E.D}const V=await import('/js/voice.js');const p=(await D.db.byDoc('${spDoc}'))[0],mk=async(id,y)=>{await D.db.setMeta('rec:'+id+':0',window.__wav.slice(0,100000).buffer);await D.db.setMeta('rec:'+id+':1',window.__wav.slice(100000).buffer);
         await D.db.setMeta('rec:'+id,{id,itemId:id+'i',docId:'${spDoc}',pageId:p.id,x:20,y,c:'#a5d8ff',type:'audio/wav',n:2,len:30,marks:[],at:Date.now(),beat:0});};

@@ -105,13 +105,62 @@ function pickType() {
 }
 async function mic() {
   if (stream && stream.getAudioTracks().some(t => t.readyState === 'live')) return stream;
-  stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, noiseSuppression: true, autoGainControl: true, echoCancellation: false } });
+  // Nothing is taken out of the sound (vB31): noise suppression treats a lecture, a video or a voice from across the
+  // room as noise, and the owner's first notes on the iPad were quiet or silent in places.
+  stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, noiseSuppression: false, autoGainControl: true, echoCancellation: false } });
+  deaf();
   return stream;
+}
+// How loud the microphone is now, beside the recording and not part of it: for the bar, and to say so at once when
+// nothing is heard, instead of finding out when listening.
+const QUIET = 0.004, QUIET_FOR = 10e3, ZERO_FOR = 3e3;
+let ear = null; // { ctx, an, buf, heard: last time something was loud enough, some: last time there was any sound at all }
+function deaf() { if (ear) ear.ctx.close().catch(() => {}); ear = null; }
+function hear() {
+  if (!stream) return null;
+  if (!ear) {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)(), an = ctx.createAnalyser();
+      an.fftSize = 8192;
+      ctx.createMediaStreamSource(stream).connect(an);
+      ear = { ctx, an, buf: new Float32Array(an.fftSize), heard: Date.now(), some: Date.now() };
+    } catch { return null; }
+  }
+  if (ear.ctx.state !== 'running') { // it cannot tell: then nothing is said
+    ear.ctx.resume().catch(() => {});
+    ear.heard = ear.some = Date.now();
+    return null;
+  }
+  ear.an.getFloatTimeDomainData(ear.buf);
+  return soundState(ear, ear.buf, Date.now());
+}
+// { level: 0..1 for the bar, word: '' | 'quiet' | 'none' }
+export function soundState(e, buf, now) {
+  let q = 0;
+  for (const v of buf) q += v * v;
+  const rms = Math.sqrt(q / buf.length);
+  if (rms > 0) e.some = now;
+  if (rms > QUIET) e.heard = now;
+  return { level: clamp(1 + Math.log10(Math.max(rms, 1e-6) / 0.15) / 2.2, 0, 1), word: now - e.some > ZERO_FOR ? 'none' : now - e.heard > QUIET_FOR ? 'quiet' : '' };
+}
+const taken = () => !!stream && stream.getAudioTracks().some(t => t.muted);
+// Another app (a call) took the microphone: what would be recorded is silence, so the recording waits (r.held) and goes
+// on by itself when the microphone is back.
+function micChanged() {
+  const r = top();
+  if (!r) return;
+  if (taken() && r.run) {
+    pauseRecording();
+    r.held = true;
+    toast('Another app is using the microphone. The recording waits until it is free.', 5000);
+  } else if (!taken() && r.held) resumeRecording();
+  drawBar();
 }
 function micOff() {
   if (recs.length || !stream) return;
   for (const t of stream.getTracks()) t.stop();
   stream = null;
+  deaf();
 }
 // The screen stays on while recording: a sleeping iPad stops the sound.
 async function awake() {
@@ -167,7 +216,7 @@ export async function startRecording(where) {
     };
     mr.onstop = () => { pauseClock(r); drawBar(); finish(r); };
     mr.onerror = e => console.warn('Recorder', e.error || e);
-    for (const t of s.getAudioTracks()) t.onmute = t.onunmute = () => drawBar();
+    for (const t of s.getAudioTracks()) t.onmute = t.onunmute = micChanged;
     mr.start(SLICE);
     recs.push(r);
     hold(r);
@@ -201,6 +250,9 @@ export function pauseRecording() {
 export function resumeRecording() {
   const r = top();
   if (!r || r.run || r.mr.state === 'inactive') return;
+  if (taken()) { r.held = true; toast('Another app still has the microphone. Close the call there first; the recording then goes on.', 4500); drawBar(); return; }
+  r.held = false;
+  if (ear) ear.heard = ear.some = Date.now();
   r.mr.resume();
   r.run = Date.now();
   awake(); drawBar(); told();
@@ -316,7 +368,7 @@ export async function recoverRecordings(stale = STALE) {
 document.addEventListener('visibilitychange', () => {
   for (const r of recs) if (r.mr.state === 'recording') try { r.mr.requestData(); } catch { /* stopped */ }
   awake();
-  if (recs.length) drawBar();
+  if (recs.length) micChanged();
 });
 addEventListener('beforeunload', e => { if (recs.length) { e.preventDefault(); e.returnValue = ''; } });
 
@@ -336,15 +388,20 @@ function drawBar() {
   if (!bar) { bar = h('div', { class: 'vo-bar', role: 'status' }); inDock(bar, true); }
   const time = h('span', { class: 'vo-time' }), part = tb('End the marked part', '', () => endMark(), 'vo-part');
   const saving = r.mr.state === 'inactive';
-  const muted = r.run && stream && stream.getAudioTracks().some(t => t.muted);
+  const held = !r.run && r.held, level = h('i'), word = h('span', { class: 'vo-word' });
   const show = () => {
+    const s = r.run && !saving ? hear() : null, bad = s ? s.word : '';
+    level.style.width = Math.round((s ? s.level : 0) * 100) + '%';
+    word.textContent = saving ? 'Saving…' : held ? 'Waiting: another app has the microphone' : !r.run ? 'Paused'
+      : bad === 'none' ? 'No sound! Is a call using the microphone?' : bad === 'quiet' ? 'Very quiet: bring it closer' : 'Recording';
+    word.classList.toggle('bad', held || !!bad);
     time.textContent = fmtTime(len(r));
     if (r.mark) part.textContent = `End the part (${fmtTime(len(r) - r.mark.from)})`;
   };
   bar.classList.toggle('paused', !r.run);
   bar.replaceChildren(...[
     h('span', { class: 'vo-dot' }), time,
-    h('span', { class: 'vo-word' }, saving ? 'Saving…' : muted ? 'The microphone is in use elsewhere' : r.run ? 'Recording' : 'Paused'),
+    r.run && !saving ? h('span', { class: 'vo-level', title: 'How loud the microphone hears it' }, level) : null, word,
     r.guest ? h('span', { class: 'vo-who' }, 'Everyone in this notebook can hear it')
       : r.shared && !saving ? tb('Who may hear this recording', r.sh ? 'Friends can hear' : 'Only me', () => { r.sh = !r.sh; localStorage.setItem(SHARE_KEY, r.sh ? '1' : '0'); drawBar(); }, 'vo-who' + (r.sh ? ' on' : '')) : null,
     r.mark && !saving ? part : null,
@@ -352,7 +409,7 @@ function drawBar() {
     saving ? null : tb('Stop and save', 'Stop', () => stopRecording(), 'vo-stop')
   ].filter(Boolean));
   show();
-  tick = setInterval(show, 500);
+  tick = setInterval(show, 200);
 }
 
 // ------------------------------------------------------------------ playing
@@ -367,6 +424,32 @@ function unlock() {
   const p = player.play();
   if (p) p.catch(() => {});
 }
+// "Louder" (vB31): quiet stretches are lifted while playing (up to 25 times), loud ones stay as they are; the file is not
+// changed. Only made when it is asked for: from then on the player's sound goes through it.
+let amp = null, louder = false;
+const LIFT_TO = 0.08, LIFT_MAX = 25;
+export const lift = rms => (rms < 0.0004 ? 1 : clamp(LIFT_TO / rms, 1, LIFT_MAX)); // silence is not lifted
+function setLouder(on) {
+  if (on && !amp) {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)(), src = ctx.createMediaElementSource(player);
+    const an = ctx.createAnalyser(), gain = ctx.createGain(), top = ctx.createDynamicsCompressor();
+    an.fftSize = 4096;
+    top.threshold.value = -12; top.ratio.value = 12; top.attack.value = 0.003;
+    src.connect(an); src.connect(gain); gain.connect(top); top.connect(ctx.destination);
+    amp = { ctx, gain, buf: new Float32Array(an.fftSize) };
+    setInterval(() => {
+      if (!louder || player.paused) return;
+      an.getFloatTimeDomainData(amp.buf);
+      let q = 0;
+      for (const v of amp.buf) q += v * v;
+      const want = lift(Math.sqrt(q / amp.buf.length));
+      gain.gain.setTargetAtTime(want, ctx.currentTime, want < gain.gain.value ? 0.03 : 0.4);
+    }, 80);
+  }
+  louder = on;
+  if (amp) { amp.ctx.resume().catch(() => {}); if (!on) amp.gain.gain.setTargetAtTime(1, amp.ctx.currentTime, 0.05); }
+}
+export const _amp = () => amp && { gain: amp.gain.gain.value, state: amp.ctx.state }; // for trying it out
 let play = null; // { audio, url, it, save }
 export const playing = () => (play ? { id: play.it.id, at: play.audio.currentTime, paused: play.audio.paused, rate: play.audio.playbackRate } : null);
 export function closePlayer() {
@@ -456,6 +539,7 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
   const go = t => { audio.currentTime = clamp(t, start(), Math.max(start(), end() - 0.05)); draw(); };
   const begin = () => {
     if (audio.currentTime < start() - 0.3 || audio.currentTime >= end() - 0.1) go(start());
+    if (amp) amp.ctx.resume().catch(() => {}); // a call or the lock screen may have stopped it
     return audio.play().catch(() => draw()); // the browser wants one more tap: the Play button is there
   };
   range.oninput = () => go(start() + range.value / 1000 * (end() - start()));
@@ -475,6 +559,10 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
     localStorage.setItem(RATE_KEY, r);
     rateB.textContent = r + 'x';
   }, 'vo-rate');
+  const loudB = tb('Make quiet parts louder', 'Louder', () => {
+    try { setLouder(!louder); } catch (e) { console.warn('Louder', e); toast('This browser cannot make it louder.'); }
+    loudB.classList.toggle('on', louder);
+  }, 'vo-loud' + (louder ? ' on' : ''));
   const name = edit
     ? h('input', { class: 'inp sm vo-name', type: 'text', maxlength: 120, value: it.s || '', placeholder: 'Title, e.g. Article 21 exceptions' })
     : h('b', { class: 'vo-name' }, it.s || 'Voice note');
@@ -532,7 +620,7 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
       tb('Back 10 seconds', '−10', () => go(audio.currentTime - 10)), playB, tb('Forward 10 seconds', '+10', () => go(audio.currentTime + 10)),
       time, h('div', { class: 'grow' }),
       isPart ? tb('Do not stop at the end of this part', 'Play on', e => { const at = audio.currentTime; on = true; e.currentTarget.remove(); go(at); begin(); }, 'vo-on') : null,
-      rateB, edit ? more : null));
+      loudB, rateB, edit ? more : null));
   inDock(card);
   told(); // the list shows at once which one it is, before the sound starts
   if (isPart && audio.readyState < 1) audio.onloadedmetadata = () => { audio.onloadedmetadata = null; if (play === p) begin(); };

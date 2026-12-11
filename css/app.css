@@ -2772,6 +2772,34 @@ button.pageind:hover {
   text-overflow: ellipsis;
 }
 
+.vo-word.bad {
+  color: #e8590c;
+  font-weight: 600;
+}
+
+.vo-level {
+  flex: none;
+  width: 54px;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.vo-level i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 4px;
+  background: #37b24d;
+  transition: width .15s linear;
+}
+
+.vo-loud.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .vo-who {
   color: var(--muted);
   font-size: 13px;
@@ -2799,6 +2827,11 @@ button.pageind:hover {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.vo-row:last-child {
+  flex-wrap: wrap; /* a phone has no room for all the buttons in one line */
+  row-gap: 4px;
 }
 
 .vo-mic {
