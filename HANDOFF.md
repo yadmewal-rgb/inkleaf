@@ -1,6 +1,29 @@
 # Handoff
 
-**Written:** 2026-12-11 (late night), by Claude Code. **State:** **vB33 LIVE** (bec7db5, 361/361, `after-publish` ALL GOOD). vB34
+**Written:** 2026-12-11 (night), by Claude Code. **State:** **vB34 LIVE**. vB35 is committed LOCALLY (ba163c0), FULL CHECK 365/365, **not
+pushed**: waiting for the owner's word. Owner's words: "listen to my new recording".
+
+**What the owner says in the recordings (Environment Saarthi, 5:05 and 5:07 pm):** the one made with the iPad's own microphone "was
+terrible", "I think you used some noise cancellation filter"; with EarPods okay, "but there is possibility to improve it ...
+is it size of recording or what, why this noise".
+
+**Measured (0.1 s pieces of total silence = holes):** iPad with the voice filter: 19-98% holes (5:00 pm note 75%), without it 0-1% but
+30 dB too quiet and left side only. So vB32's "fix" (echo cancellation on) was WRONG for the iPad's own microphone; the loud notes
+before were the filtered ones. Follow the page: the 5:00 note has 13 places, 5:05 has 16: the iPad records them.
+
+**vB35:** iPad: no filter; `lifted` in js/voice.js makes one channel, lifts it up to 100 times by the voice level of the last
+seconds, limiter, and records that. A call or a stopped AudioContext makes the recording wait; a pulled-out microphone saves it.
+96 kbps everywhere (was 32: likely the noise with EarPods; 43 MB an hour). If the lift cannot start, the raw sound is recorded.
+Transcribe: Google had answered word by word ("word for word" in the instruction): new instruction, and `joinLines` joins short
+bits, also in texts made before. The text of the 5:00 pm note is partly invented by Google: its sound has too many holes.
+Tried only in Chrome with a made-up quiet one-sided microphone (`_setNatural`), **not on a real iPad**.
+
+**Next:** owner records on the iPad with and without EarPods. Too much room noise -> lower GAIN_MAX or offer a choice of the filter.
+Not reported yet: does playing move the page on the iPad.
+
+---
+
+**Earlier,** 2026-12-11 (late night), by Claude Code. **State:** **vB33 LIVE** (bec7db5, 361/361, `after-publish` ALL GOOD). vB34
 (follow the page) is **LIVE** (697a750, pushed as 6866ac8, FULL CHECK 364/364, `after-publish` ALL GOOD).
 Owner's words: "yes push it, then build follow the page" (the idea is in the owner's 4:22 recording, see below).
 
