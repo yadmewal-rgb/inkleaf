@@ -1,6 +1,28 @@
 # Handoff
 
-**Written:** 2026-12-11 (night), by Claude Code. **State:** **vB32 LIVE**. vB33 (Transcribe, one level bar again) is committed LOCALLY (54452a7), FULL CHECK 361/361, **not pushed**: waiting for the owner's word.
+**Written:** 2026-12-11 (late night), by Claude Code. **State:** **vB33 LIVE** (bec7db5, 361/361, `after-publish` ALL GOOD). vB34
+(follow the page) is committed LOCALLY (697a750), FULL CHECK 364/364, **not pushed**: waiting for the owner's word.
+Owner's words: "yes push it, then build follow the page" (the idea is in the owner's 4:22 recording, see below).
+
+**vB34:** while recording, a voice note keeps the point of the page in the middle of the screen whenever it changes (looked at
+about every 0.4 s): `pl = { p: [page ids], a: [[second, index in p, x, y]] }` (js/voice.js, "the place on the screen"). It is in
+the safety copy (`rec:*`) too; a marked part takes its own places. Nothing is noted while another notebook is open or while paused.
+- Player: the notebook glides there (`voiceHost.place` / `show` in editor.js), the lines in the middle of the free part above
+  the player. Far away: it jumps. Zoom is not changed, so it works on a screen of another size.
+- Button "Follow": on by default, kept per device. Touching or scrolling the page, its scroll bar or the side panel, and the
+  arrow/page keys turn it off ('view-by-hand') until it is tapped or another voice note is opened. In Play all it stays off.
+- Play all closes the list, so the pages are seen; a note without places (recorded before) shows the page where its sign is.
+- Recall: its picture goes along with the voice. In the list, a tap on "Follow" closes the list.
+- Highlights are not replayed stroke by stroke (not asked for).
+
+**Tried** in a hidden Chrome only (4 pages, scrolling, a pause with a jump, phone width). **Not tried:** iPad, a long PDF.
+
+**Next:** owner records on the iPad while scrolling and plays it. Open question to the owner: were they speaking in the silent
+stretches of the 3:49 pm note (earphones)? Transcribe on a real iPad not reported yet.
+
+---
+
+**Earlier,** 2026-12-11 (night), by Claude Code. **State:** **vB32 LIVE**. vB33 (Transcribe, one level bar again) is committed LOCALLY (54452a7), FULL CHECK 361/361, **not pushed**: waiting for the owner's word.
 Owner's words: "okay, if we can not get stereo sound then remove left right sound bar from recordings, listen to my new recording".
 
 **Done after the handoff below:** L and R lines, "Mono"/"Stereo" and stereo recording are gone: one level bar, one channel,
