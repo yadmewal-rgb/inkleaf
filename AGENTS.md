@@ -122,8 +122,10 @@ v200 is vC00 (CACHE `inkleaf-vB11`). In chat, HANDOFF and commit messages use th
 - Folders (owner, 2026-11-26): one colour per folder everywhere (`folderColorOf(id)`, never by list position), and the
   WHOLE folder is coloured (cover and folder signs), not a dot. Don't bring the dots back. A chosen colour lives in the
   folder record (`color`) and syncs (v100).
-- Voice notes on the iPad: ask for the microphone WITH echo cancellation. Without it Safari's engine may give a very quiet
-  sound on the left side only (measured in the owner's notes, 2026-12-11). iPad and Android give a web page one channel: no stereo.
+- Voice notes on the iPad: echo cancellation OFF (vB35). With it iPadOS filters the voice and cut 75% of the owner's quiet
+  reading to silence ("terrible"). Without it the built-in microphone is very quiet and on the left side only: voice.js
+  (`lifted`) makes it louder before it is recorded. Measure holes (0.1 s below -85 dB) per recording, not only loudness.
+  iPad and Android give a web page one channel: no stereo.
 - Apple Pencil double-tap/squeeze are not available to web apps (pressure, tilt, hover are).
 - Screenshots for chat: Always capture and resize website/desktop screenshots at full 1000px width with high DPI (`shots.ps1 ... -Width 1000` or `--force-device-scale-factor=1.5`) so all menus, text, and labels are crisp and easy to read.
 - Pomodoro & Clock Widget specifications (owner chosen):

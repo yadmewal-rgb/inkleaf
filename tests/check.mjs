@@ -1435,6 +1435,10 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const st = await c.ev(`const V=await import('/js/voice.js'),b=v=>new Float32Array(100).fill(v);
       return {lines:document.querySelectorAll('.vo-bar .vo-level i').length,bar:document.querySelector('.vo-bar').textContent,sides:[V.oneSide(b(0.01),b(0)),V.oneSide(b(0.0001),b(0.03)),V.oneSide(b(0.1),b(0.01)),V.oneSide(b(0),b(0))].join()}`);
     ok('the recording bar has one line for the level; a recording with one empty side is found', st.lines === 1 && !/Mono|Stereo|LR/.test(st.bar) && st.sides === '0,1,-1,-1', st);
+    // vB35 (owner: "recorded on iPad with its own mics and it was terrible"): no voice filter on the iPad, Inkleaf lifts the sound itself
+    const lf = await c.ev(`const V=await import('/js/voice.js'),T=await import('/js/transcribe.js');let l={voice:0.003};const run=(n,r)=>{for(let i=0;i<n;i++)l=V.liftFor(l.voice,r);return Math.round(l.gain);};
+      return {quiet:run(1200,0.001),pause:(run(5,0.002),run(20,0.0001)),loud:run(1,0.2),words:JSON.stringify(T.joinLines([[1,'recording'],[2,'on'],[3,'iPad.'],[4,'It'],[5,'is'],[20,'okay']]))}`);
+    ok('the quiet sound of the iPad is lifted, a pause between words is not, a loud voice is left alone; single words from Google become sentences', lf.quiet === 70 && lf.pause < 40 && lf.loud === 1 && lf.words === '[[1,"recording on iPad."],[4,"It is"],[20,"okay"]]', lf);
     const lvl = await c.ev(`const V=await import('/js/voice.js'),e={heard:0,some:0},b=v=>new Float32Array(100).fill(v);
       return [V.soundState(e,b(0.05),1000).word,V.soundState(e,b(0.001),9000).word,V.soundState(e,b(0.001),11500).word,V.soundState(e,b(0.05),12000).word,V.soundState(e,b(0),14000).word,V.soundState(e,b(0),15500).word,V.soundState(e,b(0.05),16000).level>V.soundState(e,b(0.005),16000).level,V.lift(0.2),V.lift(0.008),V.lift(0.0001)].join()`);
     ok('the bar says when the microphone hears very little or nothing; "Louder" lifts only what is quiet', lvl === ',,quiet,,,none,true,1,10,1', lvl);

@@ -71,7 +71,7 @@ export function cutSound(buf, from = 0, to = Infinity, sec = PIECE_SEC, bytes = 
 }
 
 // ------------------------------------------------------------------ asking Google
-const PROMPT = 'Transcribe this recording word for word. The speaker mixes English and Hindi in one sentence. Keep each word in the script of its own language: English words in Latin letters (filter, sediment, recycle, PDF), Hindi words in Devanagari (करता है, इस तरीके से). Example: "migrate birds को filter करता है, ground water को recharge करता है". Do not translate, shorten, explain or correct anything, and never invent words. Give the second at which each sentence starts.';
+const PROMPT = 'Transcribe this recording completely. The speaker mixes English and Hindi in one sentence. Keep each word in the script of its own language: English words in Latin letters (filter, sediment, recycle, PDF), Hindi words in Devanagari (करता है, इस तरीके से). Example: "migrate birds को filter करता है, ground water को recharge करता है". Do not translate, shorten, explain or correct anything, and never invent words. One list item is one sentence of about 5 to 20 words, never a single word. Give the second at which each sentence starts.';
 const ANSWER = { type: 'ARRAY', items: { type: 'OBJECT', properties: { t: { type: 'NUMBER' }, s: { type: 'STRING' } }, required: ['t', 's'], propertyOrdering: ['t', 's'] } };
 
 const seconds = t => {
@@ -92,6 +92,17 @@ export function readLines(raw, long = Infinity) {
     if (!s) continue;
     last = Math.max(last, Number.isFinite(t) ? Math.min(Math.max(0, t), long) : last); // never backwards
     out.push([last, s]);
+  }
+  return joinLines(out);
+}
+// Google sometimes answers word by word (the owner's notes of 2026-12-11): short bits that follow each other become one line.
+export function joinLines(lines) {
+  const out = [];
+  let last = -9;
+  for (const [t, s] of lines) {
+    const cur = out[out.length - 1];
+    if (cur && t - last <= 4 && cur[1].split(' ').length < 8 && !/[.?!।]$/.test(cur[1])) cur[1] += ' ' + s; else out.push([t, s]);
+    last = t;
   }
   return out;
 }
@@ -212,7 +223,7 @@ export function textPanel({ item, others, range, go, time, note, edit }) {
     button.classList.toggle('on', !el.hidden);
     if (!src && !job) el.hidden = true;
     if (el.hidden) return;
-    const list = src ? src.tr.filter(l => l[0] >= a - 1 && l[0] <= b + 0.5) : [];
+    const list = src ? joinLines(src.tr.filter(l => l[0] >= a - 1 && l[0] <= b + 0.5)) : [];
     rows = list.map(([t, s]) => ({ t, el: h('button', { class: 'vo-line', type: 'button', title: 'Play from here', onclick: () => go(Math.max(a, t)) }, h('span', null, time(Math.max(0, t - a))), s) }));
     lines.replaceChildren(...rows.map(r => r.el));
     if (!rows.length) lines.append(h('p', { class: 'vo-size' }, job ? '' : 'No words were heard.'));

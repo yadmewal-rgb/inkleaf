@@ -25,7 +25,7 @@ import { textPanel } from './transcribe.js';
 const SLICE = 5000;        // ms of sound saved at a time
 const LEAD = 10;           // a marked part starts this many seconds early: one notices a good point after it has begun
 const STALE = 120e3;       // only for browsers without locks: a recording not heard of for this long was cut off
-const BITS = 32000;        // asked for; Chrome on Windows records AAC at 96000 whatever is asked (measured: 43 MB an hour)
+const BITS = 96000;        // 43 MB an hour. With 32000 the iPad and the phone made small files with a noise in the voice (owner, vB35)
 const p2 = n => String(n).padStart(2, '0');
 export function fmtTime(sec) {
   const s = Math.max(0, Math.round(sec || 0)), m = Math.floor(s / 60), hours = Math.floor(m / 60);
@@ -140,29 +140,69 @@ function pickType() {
   return '';
 }
 async function mic() {
-  if (stream && stream.getAudioTracks().some(t => t.readyState === 'live')) return stream;
+  if (stream && stream.getAudioTracks().some(t => t.readyState === 'live')) return boost ? boost.out : stream;
   // One channel: the owner's iPad and phone give a web page no stereo, so it went again in vB33, with its L and R lines.
-  // Safari's engine (every browser on the iPad): without echo cancellation it may give the raw microphone, very quiet and
-  // only on the left side (WebKit bug 281978). All 4 quiet notes of the owner had an empty right side (vB32).
-  // Elsewhere nothing is taken out of the sound (vB31): noise suppression treats a lecture or a voice from across the room
-  // as noise.
-  stream = await navigator.mediaDevices.getUserMedia({ audio: SAFARI ? { echoCancellation: true, autoGainControl: true }
+  // Nothing is taken out of the sound (vB31): a voice filter treats quiet reading, a lecture or a voice from across the room
+  // as noise. On the iPad (Safari's engine) it comes with echo cancellation and cut 75% of the owner's reading to silence
+  // ("terrible"), so it is off there too; what the microphone gives then is very quiet and only on the left side (WebKit
+  // bug 281978), so Inkleaf lifts it itself (vB35).
+  const s = await navigator.mediaDevices.getUserMedia({ audio: natural ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
     : { channelCount: 1, noiseSuppression: false, autoGainControl: true, echoCancellation: false } });
   deaf();
-  return stream;
+  stream = s;
+  if (natural) await lifted(s).catch(e => console.warn('The sound is not lifted', e)); // then it is recorded as it comes
+  return boost ? boost.out : stream;
+}
+// Lifts the raw sound of the iPad's microphone before it is recorded: by how loud the voice was in the last seconds, so
+// pauses between words are not blown up, and a limiter for what is suddenly loud.
+const VOICE_TO = 0.07, GAIN_MAX = 100;
+let natural = SAFARI, boost = null; // boost: { ctx, out: the stream to record, an: hears what is recorded, timer }
+export const _setNatural = on => { natural = on; }; // the checks run in Chrome
+// voice: how loud the voice is (it fades slowly); rms: now. -> { voice, gain }
+export function liftFor(voice, rms) {
+  const v = Math.max(rms, voice * 0.995, 0.0005);
+  return { voice: v, gain: clamp(VOICE_TO / v, 1, GAIN_MAX) };
+}
+async function lifted(s) {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume().catch(() => {});
+  for (let i = 0; i < 40 && ctx.state !== 'running'; i++) await new Promise(r => setTimeout(r, 25));
+  if (ctx.state !== 'running') { ctx.close().catch(() => {}); return; } // silence would be recorded
+  const one = ctx.createGain(), raw = ctx.createAnalyser(), gain = ctx.createGain(), top = ctx.createDynamicsCompressor(), an = ctx.createAnalyser(), out = ctx.createMediaStreamDestination();
+  one.channelCount = out.channelCount = 1;
+  one.channelCountMode = out.channelCountMode = 'explicit';
+  raw.fftSize = 4096; an.fftSize = 8192;
+  top.threshold.value = -10; top.ratio.value = 20; top.attack.value = 0.003;
+  ctx.createMediaStreamSource(s).connect(one);
+  one.connect(raw); one.connect(gain); gain.connect(top); top.connect(an); top.connect(out);
+  const buf = new Float32Array(raw.fftSize);
+  let l = liftFor(0.0012, 0);
+  gain.gain.value = l.gain;
+  const timer = setInterval(() => {
+    raw.getFloatTimeDomainData(buf);
+    l = liftFor(l.voice, rmsOf(buf));
+    gain.gain.setTargetAtTime(l.gain, ctx.currentTime, l.gain < gain.gain.value ? 0.03 : 0.5);
+  }, 100);
+  boost = { ctx, out: out.stream, an, timer };
+  ctx.onstatechange = () => { if (boost && boost.ctx === ctx) micChanged(); }; // a call stops it: then the recording waits
 }
 // How loud the microphone is now, beside the recording and not part of it: for the bar, and to say so at once when
 // nothing is heard, instead of finding out when listening.
 const QUIET = 0.004, QUIET_FOR = 10e3, ZERO_FOR = 3e3;
 let ear = null; // { ctx, an, buf, heard: last time something was loud enough, some: last time there was any sound at all }
-function deaf() { if (ear) ear.ctx.close().catch(() => {}); ear = null; }
+function deaf() {
+  const old = boost;
+  boost = null;
+  if (old) { clearInterval(old.timer); old.ctx.close().catch(() => {}); }
+  if (ear && !(old && ear.ctx === old.ctx)) ear.ctx.close().catch(() => {});
+  ear = null;
+}
 function hear() {
   if (!stream) return null;
   if (!ear) {
     try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)(), an = ctx.createAnalyser();
-      an.fftSize = 8192;
-      ctx.createMediaStreamSource(stream).connect(an);
+      const ctx = boost ? boost.ctx : new (window.AudioContext || window.webkitAudioContext)(), an = boost ? boost.an : ctx.createAnalyser();
+      if (!boost) { an.fftSize = 8192; ctx.createMediaStreamSource(stream).connect(an); }
       ear = { ctx, an, buf: new Float32Array(an.fftSize), heard: Date.now(), some: Date.now() };
     } catch { return null; }
   }
@@ -182,12 +222,13 @@ export function soundState(e, buf, now) {
   if (rms > QUIET) e.heard = now;
   return { level: clamp(1 + Math.log10(Math.max(rms, 1e-6) / 0.15) / 2.2, 0, 1), word: now - e.some > ZERO_FOR ? 'none' : now - e.heard > QUIET_FOR ? 'quiet' : '' };
 }
-const taken = () => !!stream && stream.getAudioTracks().some(t => t.muted);
+const taken = () => !!stream && (stream.getAudioTracks().some(t => t.muted) || (!!boost && boost.ctx.state !== 'running'));
 // Another app (a call) took the microphone: what would be recorded is silence, so the recording waits (r.held) and goes
 // on by itself when the microphone is back.
 function micChanged() {
   const r = top();
   if (!r) return;
+  if (boost && boost.ctx.state !== 'running') boost.ctx.resume().catch(() => {});
   if (taken() && r.run) {
     pauseRecording();
     r.held = true;
@@ -255,7 +296,10 @@ export async function startRecording(where) {
     };
     mr.onstop = () => { pauseClock(r); drawBar(); finish(r); };
     mr.onerror = e => console.warn('Recorder', e.error || e);
-    for (const t of s.getAudioTracks()) t.onmute = t.onunmute = micChanged;
+    for (const t of stream.getAudioTracks()) {
+      t.onmute = t.onunmute = micChanged;
+      t.onended = () => { for (const x of recs) if (x.mr.state !== 'inactive') x.mr.stop(); }; // pulled out: what there is, is saved
+    }
     mr.start(SLICE);
     recs.push(r);
     hold(r);
