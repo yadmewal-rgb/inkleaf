@@ -1438,6 +1438,8 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const lvl = await c.ev(`const V=await import('/js/voice.js'),e={heard:0,some:0},b=v=>new Float32Array(100).fill(v);
       return [V.soundState(e,b(0.05),1000).word,V.soundState(e,b(0.001),9000).word,V.soundState(e,b(0.001),11500).word,V.soundState(e,b(0.05),12000).word,V.soundState(e,b(0),14000).word,V.soundState(e,b(0),15500).word,V.soundState(e,b(0.05),16000).level>V.soundState(e,b(0.005),16000).level,V.lift(0.2),V.lift(0.008),V.lift(0.0001)].join()`);
     ok('the bar says when the microphone hears very little or nothing; "Louder" lifts only what is quiet', lvl === ',,quiet,,,none,true,1,10,1', lvl);
+    // vB34: the page is moved while it records
+    const moved = await c.ev(`const w=document.querySelector('.world'),a=w.style.transform;document.querySelector('.vp').dispatchEvent(new WheelEvent('wheel',{deltaY:260,bubbles:true,cancelable:true}));await new Promise(r=>setTimeout(r,900));return a!==w.style.transform`);
     await pick('Stop');
     const v3 = await vos(v => v.length === 2 && v.every(i => i.a)), whole3 = v3.find(i => i.from == null) || {}, part3 = v3.find(i => i.from != null) || {};
     const v3a = await c.ev(`${E.D}const a=await D.db.get('assets','${whole3.a}');return {bytes:a&&a.data.byteLength,mime:a&&a.mime,used:[...D.assetIdsOf([{items:[${JSON.stringify(part3)}]}])]}`);
@@ -1458,6 +1460,16 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('a recording cut off by a crash is put together at the next start; one that another tab still records is left alone', cut.n === 1 && cut.bytes === 240044 && cut.left.length === 3 && cut.left.every(k => /other1/.test(k)) && v4.length === 3, { cut, v4 });
     const far = await c.ev(`const V=await import('/js/voice.js');return [V.fitted({w:50},{x:500,w:158},595).x,V.fitted({w:158},{x:500,w:158},595).x]`);
     ok('a long title does not push a voice note off the page', far[0] === 433 && far[1] === 500, far);
+    // vB34 (owner, in a recording: "the page which was on the screen will appear ... with lines the page will also scroll")
+    const plc = await c.ev(`const V=await import('/js/voice.js'),p={p:[],a:[]};V.addPlace(p,0,{pageId:'a',x:300,y:100});V.addPlace(p,1,{pageId:'a',x:303,y:104});V.addPlace(p,2,{pageId:'a',x:300,y:400});V.addPlace(p,9,{pageId:'b',x:300,y:50});
+      return JSON.stringify([p,V.cutPlaces(p,5,20),V.placeAt(p,1.9),V.placeAt(p,2),V.cutPlaces({p:[],a:[]},0,9)])`);
+    ok('the place on the screen is kept only when it changes; a marked part takes its own places along', plc === '[{"p":["a","b"],"a":[[0,0,300,100],[2,0,300,400],[9,1,300,50]]},{"p":["a","b"],"a":[[5,0,300,400],[9,1,300,50]]},0,1,null]', plc);
+    const fw = await c.ev(`const V=await import('/js/voice.js'),pl=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){return Promise.resolve();};const it=${JSON.stringify(whole3)},w=document.querySelector('.world'),at=()=>Number(w.style.transform.match(/, (-?[\\d.]+)px/)[1]),near=(a,b)=>Math.abs(a-b)<=5,wait=ms=>new Promise(r=>setTimeout(r,ms)),btn=()=>document.querySelector('.vo-follow'),lit=()=>btn().classList.contains('on'),seek=async v=>{const r=document.querySelector('.vo-range');r.value=v;r.oninput();await wait(900);return at();},wheel=d=>document.querySelector('.vp').dispatchEvent(new WheelEvent('wheel',{deltaY:d,bubbles:true,cancelable:true}));
+      const last=it.pl?it.pl.a[it.pl.a.length-1][0]:0,o={n:it.pl&&it.pl.a.length};
+      try{await V.openVoice({docId:'${spDoc}',pageId:(await (async()=>{${E.D}return D.db.byDoc('${spDoc}')})())[0].id,it,edit:true});await wait(900);o.lit=lit();o.start=at();o.end=await seek(Math.min(999,(last+0.5)/it.d*1000));o.back=await seek(0);
+      wheel(120);await wait(400);o.off=!lit();const mine=at();o.stays=await seek(Math.min(999,(last+0.5)/it.d*1000))===mine;btn().click();await wait(600);o.again=lit()&&near(at(),o.end);}
+      finally{V.closePlayer();HTMLMediaElement.prototype.play=pl;localStorage.removeItem('inkleaf.voiceFollow');}return o;`);
+    ok('playing a voice note moves the page as it was while recording; moving it by hand ends that until "Follow" is tapped', moved && fw.n >= 2 && fw.lit && Math.abs(fw.start - fw.end) > 50 && Math.abs(fw.back - fw.start) <= 5 && fw.off && fw.stays && fw.again, { moved, fw });
     // vB33 (owner: "build transcribe"): a long recording goes to Google in pieces, the words are kept in the voice note
     const tr = await c.ev(`${E.D}const T=await import('/js/transcribe.js'),V=await import('/js/voice.js');T._setWait(1);
       const box=(t,...k)=>{const n=8+k.reduce((s,x)=>s+x.length,0),o=new Uint8Array(n);new DataView(o.buffer).setUint32(0,n);[...t].forEach((ch,i)=>o[4+i]=ch.charCodeAt(0));let p=8;for(const x of k){o.set(x,p);p+=x.length;}return o;};
@@ -1491,14 +1503,18 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const vl = await c.ev(`return {rows:window.__rows,shown:document.querySelectorAll('.vo-item').length,text:document.querySelector('.vo-view .hlv-list').textContent,ver:document.querySelector('.vo-view .hlv-title').textContent}`);
     ok('More > Voice notes lists every voice note; a long recording with marked parts is not played twice', vl.shown === 3 && vl.rows.filter(r => r.split).length === 1 && /marked part/.test(vl.text) && vl.ver === 'Voice notes (3)' && !/not on this device/.test(vl.text), vl);
     const vb = t => c.ev(`const b=[...document.querySelectorAll('.vo-view button,.vo-card button')].find(b=>b.textContent.trim()==='${t}');if(b)b.click();await new Promise(r=>setTimeout(r,500));return !!b`);
-    const stepNow = () => c.ev(`const s=document.querySelector('.vo-step b'),on=document.querySelector('.vo-item.on');return (s?s.textContent:'none')+' '+(on?on.dataset.id:'')`);
-    await vb('Play all'); const pa1 = await stepNow();
-    const onTopNow = await c.ev(`const b=[...document.querySelectorAll('.vo-card button')].find(b=>b.textContent==='Next'),q=b.getBoundingClientRect();return document.elementFromPoint(q.left+q.width/2,q.top+q.height/2)===b`);
+    const stepNow = () => c.ev(`const s=document.querySelector('.vo-step b'),on=(await import('/js/voice.js')).playing();return (s?s.textContent:'none')+' '+(on?on.id:'')`);
+    await c.ev(`document.querySelector('.vo-item .vo-go').click();await new Promise(r=>setTimeout(r,500))`);
+    const onTopNow = await c.ev(`const b=[...document.querySelectorAll('.vo-card button')].find(b=>b.textContent==='Louder'),q=b.getBoundingClientRect();return document.elementFromPoint(q.left+q.width/2,q.top+q.height/2)===b`);
     ok('the player stands over the list of voice notes, not behind it', onTopNow);
+    await c.ev(`window.__starts.length=0`);
+    await vb('Play all'); const pa1 = await stepNow();
+    ok('Play all gives the view free for the pages', await c.ev(`return !document.querySelector('.vo-view')`));
     await c.ev(`window.__el.onended();await new Promise(r=>setTimeout(r,500));`); const pa2 = await stepNow();
     await c.ev(`window.__el.onended();await new Promise(r=>setTimeout(r,500));`); const pa3 = await stepNow();
     const oneEl = await c.ev(`return new Set(window.__starts).size`);
     ok('Play all goes from one voice note to the next by itself and then stops, always with the same player (Safari)', /^1 of 2/.test(pa1) && /^2 of 2/.test(pa2) && pa1.slice(7) !== pa2.slice(7) && /^none/.test(pa3) && oneEl === 1, { pa1, pa2, pa3, oneEl });
+    await c.ev(`const V=await import('/js/voicelist.js');const {D}=await (async()=>{${E.D}return {D};})();const pages=await D.db.byDoc('${spDoc}');V.openVoiceList({docId:'${spDoc}',getPages:()=>pages,edit:true,guest:false,goTo:(p,r)=>{window.__went=r;}});await new Promise(r=>setTimeout(r,400));`);
     await vb('Recall'); await vb('Listen'); await vb('Missed it'); // the missed one comes again at the end
     const rc = []; for (let i = 0; i < 2; i++) { await vb('Listen'); rc.push(await c.ev(`return !!document.querySelector('.vo-card')`)); await vb('I remembered'); }
     const rcEnd = await c.ev(`return document.querySelector('.vo-recall').textContent`);

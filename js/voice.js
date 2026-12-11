@@ -34,7 +34,7 @@ export function fmtTime(sec) {
 
 // ------------------------------------------------------------------ where the notes are put
 // An open notebook changes its own page (undo, drawing, saving); otherwise the saved page is changed.
-const hosts = new Set(); // { docId, change(pageId, id, fn, undo) -> did it }
+const hosts = new Set(); // { docId, change(pageId, id, fn, undo) -> did it, place() -> what is on the screen, show(place, ms) }
 export const addVoiceHost = x => { hosts.add(x); return () => hosts.delete(x); };
 // fn(old item or null) -> new item, or null to take it away.
 // A title makes the bubble longer: it moves left rather than off the page.
@@ -93,6 +93,34 @@ export async function shareVoice(docId, file, on) {
   for (const [pid, id] of all) await changeItem(docId, pid, id, o => o && { ...withShare(o, on), m: Date.now() }, true);
 }
 const SHARE_KEY = 'inkleaf.voiceShare'; // the last choice for a shared notebook; "Only me" until something else is chosen
+
+// ------------------------------------------------------------------ the place on the screen while it was recorded (vB34)
+// Owner: "with reading and highlighting I will speak ... when I play the recording, the page which was on the screen will
+// appear ... with lines the page will also scroll". A voice note keeps pl = { p: [page ids], a: [[second, index in p, x, y]] }:
+// the point of the page in the middle of the screen, in page units (so it fits a screen of another size), whenever it changed.
+const MOVED = 10, PLACES = 6000;
+export function addPlace(pl, t, at) {
+  const last = pl.a[pl.a.length - 1], x = Math.round(at.x), y = Math.round(at.y);
+  if (last && pl.p[last[1]] === at.pageId && Math.abs(last[2] - x) < MOVED && Math.abs(last[3] - y) < MOVED) return;
+  if (pl.a.length >= PLACES) return;
+  let i = pl.p.indexOf(at.pageId);
+  if (i < 0) i = pl.p.push(at.pageId) - 1;
+  pl.a.push([Math.round(t * 10) / 10, i, x, y]);
+}
+// The places of one part of a recording: from where the screen was when it starts.
+export function cutPlaces(pl, from, to) {
+  if (!pl || !pl.a.length) return null;
+  const first = Math.max(0, pl.a.findLastIndex(q => q[0] <= from)), out = { p: [], a: [] };
+  for (const [t, i, x, y] of pl.a.slice(first)) if (t <= to) addPlace(out, Math.max(t, from), { pageId: pl.p[i], x, y });
+  return out.a.length ? out : null;
+}
+export const placeAt = (pl, t) => (pl && pl.a.length ? Math.max(0, pl.a.findLastIndex(q => q[0] <= t)) : -1);
+const hostOf = docId => [...hosts].find(x => x.docId === docId && x.place);
+function notePlace(r) {
+  const x = r.run && hostOf(r.docId), at = x && x.place(); // another notebook is open meanwhile: nothing is noted
+  if (at) addPlace(r.pl, len(r), at);
+}
+const withPlaces = (o, pl) => { const n = { ...o }; if (pl) n.pl = pl; return n; };
 
 // ------------------------------------------------------------------ recording
 const recs = []; // the last one is the one the bar shows
@@ -191,7 +219,7 @@ const lockName = id => 'inkleaf-rec-' + id;
 const hold = r => { if (navigator.locks) navigator.locks.request(lockName(r.id), () => new Promise(res => { r.letGo = res; })).catch(() => {}); };
 const stateOf = r => ({
   id: r.id, itemId: r.itemId, docId: r.docId, pageId: r.pageId, x: r.x, y: r.y, c: r.c, type: r.type, n: r.n,
-  sh: r.sh, len: len(r), marks: r.marks.map(m => ({ ...m })), at: r.at, beat: Date.now()
+  sh: r.sh, len: len(r), marks: r.marks.map(m => ({ ...m })), pl: r.pl, at: r.at, beat: Date.now()
 });
 
 // where: { docId, pageId, x, y } in page units
@@ -209,7 +237,7 @@ export async function startRecording(where) {
     const shared = !where.guest && await isSharedDoc(where.docId).catch(() => false);
     const r = {
       ...where, shared, sh: !!where.guest || (shared && localStorage.getItem(SHARE_KEY) === '1'), id: uid(), itemId: uid(), c: '#a5d8ff', type: (mr.mimeType || type || 'audio/mp4').split(';')[0],
-      mr, parts: [], n: 0, acc: 0, run: Date.now(), at: Date.now(), marks: [], mark: null, saving: Promise.resolve(), ended: null
+      mr, parts: [], n: 0, acc: 0, run: Date.now(), at: Date.now(), marks: [], mark: null, pl: { p: [], a: [] }, saving: Promise.resolve(), ended: null
     };
     mr.ondataavailable = e => {
       if (!e.data || !e.data.size) return;
@@ -344,10 +372,10 @@ async function keep(r, blob, clock) {
   } else {
     const d = (await soundLength(blob)) || clock;
     await db.put('assets', { id: r.id, mime: r.type, name: 'Voice note ' + new Date(r.at).toLocaleString(), data: await blob.arrayBuffer(), modified: Date.now() });
-    await placeSafely(r, r.itemId, o => withShare(sized({ ...(o || { id: r.itemId, t: 'vo', x: r.x, y: r.y, c: r.c, s: '', z: nextZ() }), ra: r.id, a: r.id, d, m: Date.now() }), r.sh));
+    await placeSafely(r, r.itemId, o => withPlaces(withShare(sized({ ...(o || { id: r.itemId, t: 'vo', x: r.x, y: r.y, c: r.c, s: '', z: nextZ() }), ra: r.id, a: r.id, d, m: Date.now() }), r.sh), cutPlaces(r.pl, 0, d)));
     for (const m of r.marks) {
       const to = Math.min(m.to == null ? d : m.to, d), from = Math.min(m.from, Math.max(0, to - 1));
-      await changeItem(m.docId, m.pageId, m.itemId, o => o && withShare(sized({ ...o, a: r.id, from, to, d: to - from, m: Date.now() }), r.sh)); // taken away meanwhile: stays away
+      await changeItem(m.docId, m.pageId, m.itemId, o => o && withPlaces(withShare(sized({ ...o, a: r.id, from, to, d: to - from, m: Date.now() }), r.sh), cutPlaces(r.pl, from, to))); // taken away meanwhile: stays away
     }
   }
   await db.delMeta(['rec:' + r.id, ...Array.from({ length: r.n }, (_, n) => `rec:${r.id}:${n}`)]);
@@ -400,7 +428,9 @@ function drawBar() {
   const time = h('span', { class: 'vo-time' }), part = tb('End the marked part', '', () => endMark(), 'vo-part');
   const saving = r.mr.state === 'inactive';
   const held = !r.run && r.held, level = h('i'), word = h('span', { class: 'vo-word' });
+  let n = 0;
   const show = () => {
+    if (n++ % 2 === 0) notePlace(r);
     const s = r.run && !saving ? hear() : null, bad = s ? s.word : '';
     level.style.width = Math.round((s ? s.level : 0) * 100) + '%';
     word.textContent = saving ? 'Saving…' : held ? 'Waiting: another app has the microphone' : !r.run ? 'Paused'
@@ -500,6 +530,10 @@ async function sideOf(id, data) {
   return n;
 }
 export const _amp = () => amp && { gain: amp.gain.gain.value, state: amp.ctx.state, side: amp.from, ctx: amp.ctx, out: amp.gain }; // for trying it out
+// Following: the notebook goes to the place that was on the screen when this was said. Moving the page by hand ends it
+// ('view-by-hand' from the editor) until "Follow" is tapped or another voice note is opened.
+const FOLLOW_KEY = 'inkleaf.voiceFollow', followWish = () => localStorage.getItem(FOLLOW_KEY) !== '0';
+let follow = true;
 let play = null; // { audio, url, it, save }
 export const playing = () => (play ? { id: play.it.id, at: play.audio.currentTime, paused: play.audio.paused, rate: play.audio.playbackRate } : null);
 export function closePlayer() {
@@ -518,6 +552,7 @@ export function closePlayer() {
 }
 // Plays voice notes one after the other: rows = [{ pageId, it }]. Closing the player ends it.
 export function playList(rows, opts) {
+  follow = followWish(); // where the person scrolls away by hand, it stays away for the rest of the list
   const run = async k => {
     if (k >= rows.length) { closePlayer(); toast(rows.length === 1 ? 'The voice note has been played.' : `All ${rows.length} voice notes have been played.`, 2500); return; }
     const next = () => run(k + 1);
@@ -529,10 +564,11 @@ export function playList(rows, opts) {
 // edit: the person may change this notebook. guest: a friend's notebook (its sound is not sent to friends yet).
 // again: from the start, even if it is the one being played. onEnd: called when it has been played to its end.
 // step: { text, next } for Play all. Resolves to false if there was nothing to play.
-export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, step }) {
+// covered: something lies over the notebook (the list), so it is not moved until "Follow" is tapped.
+export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, step, covered }) {
   unlock();
   const mine = ++opening;
-  if (!again && play && play.it.id === it.id) { if (play.audio.paused) play.audio.play().catch(() => {}); else play.audio.pause(); return; }
+  if (!again && play && play.it.id === it.id) { if (play.audio.paused) { play.audio.play().catch(() => {}); if (followWish()) play.follow(true); } else play.audio.pause(); return; }
   closePlayer();
   if (recState() === 'on') { toast(isRecording(it.ra) ? 'This is being recorded now. Stop it first, then listen.' : 'Pause or stop the recording first, then listen.', 3000); return false; }
   const id = it.a || it.ra;
@@ -591,12 +627,34 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
     const s = start(), e = end();
     time.textContent = `${fmtTime(audio.currentTime - s)} / ${fmtTime(e - s)}`;
     words.tick(audio.currentTime);
+    if (audio.readyState) goThere(false); // before that the time is 0, also for a part that starts later
     if (!range.matches(':active')) range.value = e > s ? clamp((audio.currentTime - s) / (e - s), 0, 1) * 1000 : 0;
     if (shown === audio.paused) return;
     shown = audio.paused;
     playB.innerHTML = shown ? I.play : I.pause;
     playB.title = shown ? 'Play' : 'Pause';
   };
+  // --- following
+  if (!step) follow = followWish() && !covered;
+  let at = -1;
+  const goThere = jump => {
+    const k = placeAt(it.pl, audio.currentTime + 0.3), q = k < 0 ? null : it.pl.a[k];
+    if (!q || (k === at && !jump)) return;
+    at = k;
+    const spot = { pageId: it.pl.p[q[1]], x: q[2], y: q[3] };
+    bus.emit('voice-place', spot); // Recall shows it in its own picture
+    const x = follow && hostOf(docId);
+    if (x) x.show(spot, jump ? 0 : 450 / audio.playbackRate);
+  };
+  const followB = tb('The page goes along with the voice', 'Follow', () => {
+    const on = !follow;
+    localStorage.setItem(FOLLOW_KEY, on ? '1' : '0');
+    if (on) bus.emit('voice-follow'); // the list gives the view free
+    p.follow(on);
+  }, 'vo-follow');
+  p.follow = on => { follow = on; followB.classList.toggle('on', on); if (on) goThere(true); };
+  followB.classList.toggle('on', follow);
+  followB.hidden = !it.pl || !hostOf(docId);
   const told = () => { draw(); bus.emit('voice-play', it.id); };
   const go = t => { audio.currentTime = clamp(t, start(), Math.max(start(), end() - 0.05)); draw(); };
   const begin = () => {
@@ -611,12 +669,14 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
     go: t => { go(t); begin(); },
     note: () => ({ id: it.id, data: a.data, mime: a.mime, from: start(), to: end(), len: Number.isFinite(audio.duration) ? audio.duration : 0, it, save: fn => changeItem(docId, pageId, it.id, fn) })
   });
-  p.off = bus.on('voice-text', async x => {
+  const byHand = bus.on('view-by-hand', id => { if (id === docId && follow) p.follow(false); });
+  const offText = bus.on('voice-text', async x => {
     if (x !== it.id) return;
     const nu = (await notesOf(docId, pageId)).find(o => o.id === x);
     if (nu) { it = { ...it, tr: nu.tr, tf: nu.tf, tu: nu.tu }; p.it = it; }
     if (play === p) words.draw();
   });
+  p.off = () => { byHand(); offText(); };
   if (isPart) notesOf(docId).then(all => { same = all.filter(o => (o.a || o.ra) === id && o.id !== it.id); if (play === p) words.draw(); }).catch(() => {});
   range.oninput = () => go(start() + range.value / 1000 * (end() - start()));
   audio.ontimeupdate = () => {
@@ -699,10 +759,11 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
       tb('Back 10 seconds', '−10', () => go(audio.currentTime - 10)), playB, tb('Forward 10 seconds', '+10', () => go(audio.currentTime + 10)),
       time, h('div', { class: 'grow' }),
       isPart ? tb('Do not stop at the end of this part', 'Play on', e => { const at = audio.currentTime; on = true; e.currentTarget.remove(); go(at); begin(); words.draw(); }, 'vo-on') : null,
-      words.button, loudB, rateB));
+      followB, words.button, loudB, rateB));
   inDock(card);
   words.draw();
   told(); // the list shows at once which one it is, before the sound starts
+  if (!it.pl && step && follow) { const x = hostOf(docId); if (x) x.show({ pageId, x: it.x, y: it.y }, 0); } // Play all: an older one shows its own page
   if (isPart && audio.readyState < 1) audio.onloadedmetadata = () => { audio.onloadedmetadata = null; if (play === p) begin(); };
   else begin();
   return true;

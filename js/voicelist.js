@@ -54,6 +54,7 @@ export function openVoiceList({ docId, getPages, edit, guest, goTo }) {
   document.addEventListener('keydown', onEsc, true);
   window.addEventListener('hashchange', close);
   offs.push(() => document.removeEventListener('keydown', onEsc, true), () => window.removeEventListener('hashchange', close));
+  offs.push(bus.on('voice-follow', close), bus.on('voice-place', at => { if (recall && recall.show) recall.show(at); }));
   offs.push(bus.on('voice-play', mark), bus.on('voice-changed', () => { if (!recall) drawList(); }));
   const ready = () => {
     if (recState() === 'on') { toast('Pause or stop the recording first, then listen.', 3000); return null; }
@@ -78,11 +79,11 @@ export function openVoiceList({ docId, getPages, edit, guest, goTo }) {
       h('b', { class: 'hlv-title' }, `Voice notes (${rows.length})`),
       h('span', { class: 'vo-size' }, fmtTime(total) + ' in all'),
       h('div', { class: 'hlv-acts' },
-        btn('Play all', () => { const r = ready(); if (r) playList(r, { docId, edit, guest }); }, 'primary'),
+        btn('Play all', () => { const r = ready(); if (r) { close(); playList(r, { docId, edit, guest }); } }, 'primary'), // the notebook shows the pages (vB34)
         btn('Recall', () => { const r = ready(); if (r) startRecall(r); })),
       h('button', { class: 'ic hlv-x', type: 'button', title: 'Close (Esc)', html: I.close, onclick: close }));
     list.replaceChildren(...rows.map(({ pg, i, it, split }) => h('div', { class: 'hlv-card vo-item', 'data-id': it.id },
-      h('button', { class: 'ic vo-go', type: 'button', title: 'Play', html: I.play, onclick: () => openVoice({ docId, pageId: pg.id, it, edit, guest }) }),
+      h('button', { class: 'ic vo-go', type: 'button', title: 'Play', html: I.play, onclick: () => openVoice({ docId, pageId: pg.id, it, edit, guest, covered: true }) }),
       h('span', { class: 'tag-dot', style: { background: it.c || '#a5d8ff' } }),
       h('div', { class: 'vo-text' },
         h('b', { class: it.s ? '' : 'none' }, it.s || 'No title'),
@@ -123,19 +124,28 @@ export function openVoiceList({ docId, getPages, edit, guest, goTo }) {
     };
     const listen = () => {
       foot.replaceChildren(btn('Hear it again', listen), btn('Missed it', () => next(false), 'danger'), btn('I remembered', () => next(true), 'primary'));
-      openVoice({ docId, pageId: pg.id, it, edit, guest, again: true });
+      openVoice({ docId, pageId: pg.id, it, edit, guest, again: true, covered: true });
     };
     foot.append(btn('Listen', listen, 'primary'));
     list.replaceChildren(h('div', { class: 'vo-recall' },
       h('p', { class: 'card-q' }, it.s || 'What did you say about this place?'),
       h('p', { class: 'vo-size' }, `Page ${r.i + 1} · ${fmtTime(it.d)}. Say it aloud in your own words first, then listen.`),
       foot, h('div', { class: 'hlv-card' }, pic)));
-    const y = Math.max(0, it.y - 90);
-    regionCanvas(pg, { x: 0, y, w: pg.w, h: Math.min(pg.h - y, 230) }, 2, 0).then(c => {
+    // The picture shows the place, and while listening it goes along with the voice (one picture at a time, the newest wins).
+    let drawing = null, want = null;
+    const paint = async (page, mid, high) => {
+      const y = Math.max(0, Math.min(page.h - high, mid - high / 2)), c = await regionCanvas(page, { x: 0, y, w: page.w, h: Math.min(page.h - y, high) }, 2, 0);
       pic.width = c.width; pic.height = c.height;
       pic.getContext('2d').drawImage(c, 0, 0);
       c.width = c.height = 0;
-    }).catch(() => pic.parentNode && pic.parentNode.remove()); // the PDF is not on this device: the title is enough
+    };
+    R.show = at => {
+      want = at;
+      if (!drawing) drawing = (async () => {
+        while (want && pic.isConnected) { const a = want, page = getPages().find(p => p.id === a.pageId); want = null; if (page) await paint(page, a.y, 330); await new Promise(r => setTimeout(r, 300)); }
+      })().catch(() => {}).finally(() => { drawing = null; });
+    };
+    paint(pg, it.y + 25, 230).catch(() => pic.parentNode && pic.parentNode.remove()); // the PDF is not on this device: the title is enough
   }
 
   openView = close;

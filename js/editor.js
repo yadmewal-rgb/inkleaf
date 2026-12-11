@@ -271,6 +271,12 @@ export async function mountEditor(root, docId, opts = {}) {
     fileInp, scanInp, scanMultiInp);
   if (split) el.classList.add('in-split');
   el.addEventListener('pointerdown', () => { activeEd = me; }, true);
+  // The person moves the page: a voice note that is being played no longer takes it along (voice.js).
+  const byHand = e => { if (e.target.closest && e.target.closest('.vp,.vscroll,.panel')) bus.emit('view-by-hand', doc.id); };
+  const byKey = e => { if (/^(Page|Arrow|Home|End)/.test(e.key) && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) bus.emit('view-by-hand', doc.id); };
+  el.addEventListener('pointerdown', byHand, true);
+  el.addEventListener('wheel', byHand, { capture: true, passive: true });
+  document.addEventListener('keydown', byKey, true);
   root.append(el);
 
   // ------------------------------------------------------------------ view state
@@ -827,11 +833,11 @@ export async function mountEditor(root, docId, opts = {}) {
   }
 
   // Glide the view to a position (used to settle on a page when they are side by side).
-  function animateTo(x1, y1) {
+  function animateTo(x1, y1, ms = 230) {
     stopInertia();
     const x0 = tx, y0 = ty, t0 = performance.now();
     const step = () => {
-      const k = Math.min(1, (performance.now() - t0) / 230), e = 1 - Math.pow(1 - k, 3);
+      const k = Math.min(1, (performance.now() - t0) / ms), e = 1 - Math.pow(1 - k, 3);
       tx = x0 + (x1 - x0) * e;
       ty = y0 + (y1 - y0) * e;
       applyView();
@@ -4615,6 +4621,25 @@ export async function mountEditor(root, docId, opts = {}) {
   const voiceHost = {
     docId: doc.id,
     pages: () => pages,
+    // The point of the page in the middle of the screen (vB34: a voice note remembers it, and the player goes there again).
+    place() {
+      if (destroyed || docGone || !pvs.length || document.hidden) return null;
+      const pv = currentPv(), [x, y] = viewCentre(pv);
+      return { pageId: pv.page.id, x: clamp(x, 0, pv.page.w), y: clamp(y, 0, pv.page.h) };
+    },
+    show(at, ms) {
+      const pv = pvs.find(v => v.page.id === at.pageId);
+      if (!pv || destroyed || action || pinch) return false;
+      measure();
+      const dock = document.querySelector('.vo-dock'), vw = vpRect.width, vh = vpRect.height;
+      const free = Math.max(vh * 0.4, vh - (zw ? zwin.offsetHeight : 0) - (dock ? dock.offsetHeight : 0)); // the player does not lie over the lines
+      const y1 = free / 2 - (pv.y + at.y) * scale;
+      const across = !hz && Math.abs(at.x - pv.page.w / 2) < 8; // the whole width was on the screen: whoever is zoomed in stays at the side they chose
+      const x1 = pv.page.w * scale > vw + 2 && !across ? vw / 2 - (pv.x + at.x) * scale : hz ? pageTx(pv) : tx;
+      if (ms && Math.abs(y1 - ty) < vh * 1.5 && Math.abs(x1 - tx) < vw * 1.5) animateTo(x1, y1, ms);
+      else { stopInertia(); tx = x1; ty = y1; applyView(); }
+      return true;
+    },
     change(pageId, id, fn, undoable) {
       const pg = pages.find(p => p.id === pageId);
       if (!pg || destroyed || docGone) return false;
@@ -7989,7 +8014,7 @@ export async function mountEditor(root, docId, opts = {}) {
   if (prefs.spellcheck !== false) loadDictionary(); // read once per app start; marks appear when it is ready
   const offs = [
     ...badgeOffs,
-    addVoiceHost(voiceHost), closeVoiceList,
+    addVoiceHost(voiceHost), closeVoiceList, () => document.removeEventListener('keydown', byKey, true),
     (drawMic(), bus.on('voice', drawMic)),
     bus.on('remote-record', onRemote),
     bus.on('sync-status', showSync),
