@@ -113,42 +113,29 @@ function pickType() {
 }
 async function mic() {
   if (stream && stream.getAudioTracks().some(t => t.readyState === 'live')) return stream;
-  const ask = audio => navigator.mediaDevices.getUserMedia({ audio });
-  let s;
-  if (SAFARI) {
-    // Safari's engine (every browser on the iPad): without echo cancellation it may give the raw microphone, very quiet
-    // and only on the left side (WebKit bug 281978). All 4 quiet notes of the owner had an empty right side, the 5 good
-    // ones the same sound on both (vB32). It gives a web page no real stereo.
-    s = await ask({ echoCancellation: true, autoGainControl: true });
-  } else {
-    // Stereo (vB32, owner). Chrome's automatic volume makes both sides the same (measured), so it is off. Nothing else is
-    // taken out either (vB31): noise suppression treats a lecture or a voice from across the room as noise.
-    s = await ask({ channelCount: 2, noiseSuppression: false, autoGainControl: false, echoCancellation: false });
-    if (s.getAudioTracks()[0].getSettings().channelCount === 1) { // no stereo here: then rather the automatic volume
-      for (const t of s.getTracks()) t.stop();
-      s = await ask({ channelCount: 1, noiseSuppression: false, autoGainControl: true, echoCancellation: false });
-    }
-  }
-  stream = s;
+  // One channel: the owner's iPad and phone give a web page no stereo, so it went again in vB33, with its L and R lines.
+  // Safari's engine (every browser on the iPad): without echo cancellation it may give the raw microphone, very quiet and
+  // only on the left side (WebKit bug 281978). All 4 quiet notes of the owner had an empty right side (vB32).
+  // Elsewhere nothing is taken out of the sound (vB31): noise suppression treats a lecture or a voice from across the room
+  // as noise.
+  stream = await navigator.mediaDevices.getUserMedia({ audio: SAFARI ? { echoCancellation: true, autoGainControl: true }
+    : { channelCount: 1, noiseSuppression: false, autoGainControl: true, echoCancellation: false } });
   deaf();
   return stream;
 }
 // How loud the microphone is now, beside the recording and not part of it: for the bar, and to say so at once when
 // nothing is heard, instead of finding out when listening.
 const QUIET = 0.004, QUIET_FOR = 10e3, ZERO_FOR = 3e3;
-let ear = null; // { ctx, left, right, l, r, heard: last time something was loud enough, some: last time there was any sound at all, kind }
+let ear = null; // { ctx, an, buf, heard: last time something was loud enough, some: last time there was any sound at all }
 function deaf() { if (ear) ear.ctx.close().catch(() => {}); ear = null; }
 function hear() {
   if (!stream) return null;
   if (!ear) {
     try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)(), two = ctx.createGain(), split = ctx.createChannelSplitter(2);
-      const left = ctx.createAnalyser(), right = ctx.createAnalyser();
-      left.fftSize = right.fftSize = 8192;
-      two.channelCount = 2; two.channelCountMode = 'explicit'; // a one-channel microphone arrives the same on both sides
-      ctx.createMediaStreamSource(stream).connect(two);
-      two.connect(split); split.connect(left, 0); split.connect(right, 1);
-      ear = { ctx, left, right, l: new Float32Array(8192), r: new Float32Array(8192), heard: Date.now(), some: Date.now() };
+      const ctx = new (window.AudioContext || window.webkitAudioContext)(), an = ctx.createAnalyser();
+      an.fftSize = 8192;
+      ctx.createMediaStreamSource(stream).connect(an);
+      ear = { ctx, an, buf: new Float32Array(an.fftSize), heard: Date.now(), some: Date.now() };
     } catch { return null; }
   }
   if (ear.ctx.state !== 'running') { // it cannot tell: then nothing is said
@@ -156,20 +143,16 @@ function hear() {
     ear.heard = ear.some = Date.now();
     return null;
   }
-  ear.left.getFloatTimeDomainData(ear.l);
-  ear.right.getFloatTimeDomainData(ear.r);
-  return soundState(ear, ear.l, Date.now(), ear.r);
+  ear.an.getFloatTimeDomainData(ear.buf);
+  return soundState(ear, ear.buf, Date.now());
 }
 const rmsOf = buf => { let q = 0; for (const v of buf) q += v * v; return Math.sqrt(q / buf.length); };
-const barOf = rms => clamp(1 + Math.log10(Math.max(rms, 1e-6) / 0.15) / 2.2, 0, 1);
-// { level, right: 0..1 for the two lines, word: '' | 'quiet' | 'none', kind: what the sound really is, '' until some is heard }
-// Two channels are not yet stereo: many devices send the same sound twice, or leave one side empty.
-export function soundState(e, l, now, r = l) {
-  const a = rmsOf(l), b = rmsOf(r), loud = Math.max(a, b);
-  if (loud > 0) e.some = now;
-  if (loud > QUIET) e.heard = now;
-  if (loud > 0 && e.kind !== 'Stereo') e.kind = b < a / 100 ? 'Left side only' : a < b / 100 ? 'Right side only' : l.some((v, i) => Math.abs(v - r[i]) > 1e-6) ? 'Stereo' : 'Mono';
-  return { level: barOf(a), right: barOf(b), kind: e.kind || '', word: now - e.some > ZERO_FOR ? 'none' : now - e.heard > QUIET_FOR ? 'quiet' : '' };
+// { level: 0..1 for the bar, word: '' | 'quiet' | 'none' }
+export function soundState(e, buf, now) {
+  const rms = rmsOf(buf);
+  if (rms > 0) e.some = now;
+  if (rms > QUIET) e.heard = now;
+  return { level: clamp(1 + Math.log10(Math.max(rms, 1e-6) / 0.15) / 2.2, 0, 1), word: now - e.some > ZERO_FOR ? 'none' : now - e.heard > QUIET_FOR ? 'quiet' : '' };
 }
 const taken = () => !!stream && stream.getAudioTracks().some(t => t.muted);
 // Another app (a call) took the microphone: what would be recorded is silence, so the recording waits (r.held) and goes
@@ -416,13 +399,12 @@ function drawBar() {
   if (!bar) { bar = h('div', { class: 'vo-bar', role: 'status' }); inDock(bar, true); }
   const time = h('span', { class: 'vo-time' }), part = tb('End the marked part', '', () => endMark(), 'vo-part');
   const saving = r.mr.state === 'inactive';
-  const held = !r.run && r.held, level = h('i'), right = h('i'), word = h('span', { class: 'vo-word' });
+  const held = !r.run && r.held, level = h('i'), word = h('span', { class: 'vo-word' });
   const show = () => {
     const s = r.run && !saving ? hear() : null, bad = s ? s.word : '';
     level.style.width = Math.round((s ? s.level : 0) * 100) + '%';
-    right.style.width = Math.round((s ? s.right : 0) * 100) + '%';
     word.textContent = saving ? 'Saving…' : held ? 'Waiting: another app has the microphone' : !r.run ? 'Paused'
-      : bad === 'none' ? 'No sound! Is a call using the microphone?' : bad === 'quiet' ? 'Very quiet: bring it closer' : s && s.kind ? s.kind : 'Recording';
+      : bad === 'none' ? 'No sound! Is a call using the microphone?' : bad === 'quiet' ? 'Very quiet: bring it closer' : 'Recording';
     word.classList.toggle('bad', held || !!bad);
     time.textContent = fmtTime(len(r));
     if (r.mark) part.textContent = `End the part (${fmtTime(len(r) - r.mark.from)})`;
@@ -430,8 +412,7 @@ function drawBar() {
   bar.classList.toggle('paused', !r.run);
   bar.replaceChildren(...[
     h('span', { class: 'vo-dot' }), time,
-    r.run && !saving ? h('span', { class: 'vo-lr', title: 'How loud the microphone hears the left and the right side' },
-      h('b', null, 'L'), h('span', { class: 'vo-level' }, level), h('b', null, 'R'), h('span', { class: 'vo-level' }, right)) : null, word,
+    r.run && !saving ? h('span', { class: 'vo-level', title: 'How loud the microphone hears it' }, level) : null, word,
     r.guest ? h('span', { class: 'vo-who' }, 'Everyone in this notebook can hear it')
       : r.shared && !saving ? tb('Who may hear this recording', r.sh ? 'Friends can hear' : 'Only me', () => { r.sh = !r.sh; localStorage.setItem(SHARE_KEY, r.sh ? '1' : '0'); drawBar(); }, 'vo-who' + (r.sh ? ' on' : '')) : null,
     r.mark && !saving ? part : null,

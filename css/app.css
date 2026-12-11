@@ -2777,22 +2777,10 @@ button.pageind:hover {
   font-weight: 600;
 }
 
-.vo-lr {
-  flex: none;
-  display: grid;
-  grid-template-columns: auto 60px;
-  align-items: center;
-  gap: 1px 5px;
-}
-
-.vo-lr b {
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 12px;
-}
-
 .vo-level {
-  height: 6px;
+  flex: none;
+  width: 60px;
+  height: 7px;
   border-radius: 4px;
   background: var(--line);
   overflow: hidden;

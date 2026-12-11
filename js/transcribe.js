@@ -1,6 +1,6 @@
 // Voice notes as text (vB33, owner: "what about transcribe?" -> "okay then build transcribe").
 //
-// The sound goes to Google (Gemini, with the key of this device) in pieces of a few minutes, as it was recorded: nothing
+// The sound goes to Google (Gemini, with the key of this device) in pieces of a minute, as it was recorded: nothing
 // is decoded here, so an hour of sound does not fill an iPad's memory. Only the small "Lite" models are used: the bigger
 // ones allow 20 calls a day on the free plan, and Ask AI needs them.
 // The text is kept in the voice note itself: tr = [[second in the recording, 'sentence'], ...], tf/tu = from where to
@@ -11,7 +11,8 @@ import { countedFetch } from './meters.js';
 import { isModelUsable, markModelSpent, noteGeminiRefusal, readLimitAnswer, reportDirectAi } from './hwsearch.js';
 import { DEEP_MODELS } from './deepindex.js';
 
-const PIECE_SEC = 300, PIECE_BYTES = 12e6; // Google takes 20 MB in one question, and the sound grows by a third on the way
+// A minute: in a piece of 4 minutes Google's times ran away (second 412 in a recording of 262, the owner's, 2026-12-11).
+const PIECE_SEC = 60, PIECE_BYTES = 12e6; // Google takes 20 MB in one question, and the sound grows by a third on the way
 const TEXT_MAX = 600e3;                    // of one note: the server keeps a page in one row of 2 MB
 const OK_KEY = 'inkleaf.voiceToGoogle';
 
@@ -70,7 +71,8 @@ export function cutSound(buf, from = 0, to = Infinity, sec = PIECE_SEC, bytes = 
 }
 
 // ------------------------------------------------------------------ asking Google
-const PROMPT = 'Write down exactly what is said in this recording, in the language it is spoken in: Hindi in Devanagari, English words in English letters, also when both are mixed. Do not translate, shorten, explain or correct it. Never invent words: leave out what cannot be understood, and return [] if nobody speaks. Return ONLY a JSON array of objects {"t": seconds from the start of the recording (a number), "s": "one sentence"}.';
+const PROMPT = 'Transcribe this recording word for word. The speaker mixes English and Hindi in one sentence. Keep each word in the script of its own language: English words in Latin letters (filter, sediment, recycle, PDF), Hindi words in Devanagari (करता है, इस तरीके से). Example: "migrate birds को filter करता है, ground water को recharge करता है". Do not translate, shorten, explain or correct anything, and never invent words. Give the second at which each sentence starts.';
+const ANSWER = { type: 'ARRAY', items: { type: 'OBJECT', properties: { t: { type: 'NUMBER' }, s: { type: 'STRING' } }, required: ['t', 's'], propertyOrdering: ['t', 's'] } };
 
 const seconds = t => {
   if (typeof t === 'number') return t;
@@ -103,14 +105,14 @@ const stopWith = (message, code) => Object.assign(new Error(message), { code });
 let waitUnit = 1000;
 export const _setWait = ms => { waitUnit = ms; }; // the checks do not wait for real
 
-async function askGoogle(job, data, mime) {
+async function askGoogle(job, data, mime, models = DEEP_MODELS) {
   const body = JSON.stringify({
-    contents: [{ parts: [{ text: PROMPT }, { inline_data: { mime_type: mime, data: await base64(data) } }] }],
-    generationConfig: { temperature: 0, responseMimeType: 'application/json' }
+    contents: [{ parts: [{ inline_data: { mime_type: mime, data: await base64(data) } }, { text: PROMPT }] }],
+    generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: ANSWER }
   });
   for (let round = 0; ; round++) {
     let wait = 0;
-    for (const model of DEEP_MODELS) {
+    for (const model of models) {
       if (job.stop) throw stopWith('', 'stopped');
       if (!isModelUsable(model)) continue;
       const key = localStorage.getItem('inkleaf.geminiKey');
@@ -171,7 +173,9 @@ export async function writeDown(note, again = false) {
     for (let i = 0; i < pieces.length; i++) {
       job.say(pieces.length > 1 ? `Writing it down… part ${i + 1} of ${pieces.length}` : 'Writing it down…');
       const p = pieces[i], end = i + 1 < pieces.length ? pieces[i + 1].at : to;
-      const got = readLines(await askGoogle(job, p.data, mime), Math.max(0, (note.len || to) - p.at));
+      const long = (i + 1 < pieces.length ? pieces[i + 1].at : note.len || Infinity) - p.at; // of the sound sent: a marked part may end before it
+      let got = readLines(await askGoogle(job, p.data, mime), long);
+      if (!got.length) got = readLines(await askGoogle(job, p.data, mime, DEEP_MODELS.slice().reverse()), long); // now and then empty though somebody speaks
       for (const [t, s] of got) { const at = Math.round((p.at + t) * 10) / 10; if (at >= start - 1 && at <= to + 0.5) lines.push([at, s]); }
       if (JSON.stringify(lines).length > TEXT_MAX) throw stopWith('The text has become too long for one voice note. The first part is kept.', 'long');
       const tr = lines.slice();

@@ -233,7 +233,8 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 // covers only /app/: never this check tab, nor the other parts at /. swVer = pretend a new release.
 // /sw.js is a copy-keeper that removes itself and all copies: one left from an older check (an old check tab keeps it
 // alive) is replaced by it as soon as the app starts at /, so the other parts never get files from an old copy.
-const KILL = "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.map(x=>caches.delete(x)))).then(()=>self.registration.unregister())));";
+// Like the app's own sw.js it leaves 'inkleaf-shared' alone: it sometimes took the photos of the Share Target check away.
+const KILL = "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!=='inkleaf-shared').map(x=>caches.delete(x)))).then(()=>self.registration.unregister())));";
 const net = { sw: false, delay: 0, mode: '', swVer: '', hung: [] };
 const netReset = () => { Object.assign(net, { sw: false, delay: 0, mode: '', swVer: '' }); for (const r of net.hung.splice(0)) r.destroy(); };
 const site = http.createServer(async (q, r) => {
@@ -1429,12 +1430,11 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const held = await c.ev(`const t=window.__track,bar=()=>document.querySelector('.vo-bar').textContent,V=await import('/js/voice.js');t.muted=true;t.onmute();await new Promise(r=>setTimeout(r,100));const a=[V.recState(),bar()];
       t.muted=false;t.onunmute();await new Promise(r=>setTimeout(r,100));return {a,b:[V.recState(),bar()],asked:window.__asked}`);
     ok('another app taking the microphone makes the recording wait, and it goes on by itself; nothing is filtered out of the sound',
-      held.a[0] === 'paused' && /another app/.test(held.a[1]) && held.b[0] === 'on' && /Recording/.test(held.b[1]) && held.asked.noiseSuppression === false && held.asked.echoCancellation === false && held.asked.channelCount === 2 && held.asked.autoGainControl === false, held);
-    // vB32 (owner: "stereo sound ... L and R with green line according to their level"); the owner's quiet iPad notes had an empty right side
-    const st = await c.ev(`const V=await import('/js/voice.js'),b=v=>new Float32Array(100).fill(v),k=(l,r)=>V.soundState({heard:0,some:0},b(l),1,b(r)),s=k(0.1,0.01);
-      return {lines:document.querySelectorAll('.vo-lr .vo-level i').length,names:[...document.querySelectorAll('.vo-lr b')].map(x=>x.textContent).join(''),more:s.level>s.right&&s.right>0,
-        kinds:[s.kind,k(0.1,0.1).kind,k(0.1,0).kind,k(0,0.1).kind,k(0,0).kind].join(),quiet:V.soundState({heard:0,some:0},b(0.001),11e3,b(0.05)).word,sides:[V.oneSide(b(0.01),b(0)),V.oneSide(b(0.0001),b(0.03)),V.oneSide(b(0.1),b(0.01)),V.oneSide(b(0),b(0))].join()}`);
-    ok('the recording bar has a line for L and one for R, and says "Stereo" only when the two sides differ; an empty side is found', st.lines === 2 && st.names === 'LR' && st.more && st.kinds === 'Stereo,Mono,Left side only,Right side only,' && st.quiet === '' && st.sides === '0,1,-1,-1', st);
+      held.a[0] === 'paused' && /another app/.test(held.a[1]) && held.b[0] === 'on' && /Recording/.test(held.b[1]) && held.asked.noiseSuppression === false && held.asked.echoCancellation === false && held.asked.autoGainControl === true, held);
+    // vB33: no stereo on the owner's devices, so no L and R lines; the owner's quiet iPad notes had an empty right side (vB32)
+    const st = await c.ev(`const V=await import('/js/voice.js'),b=v=>new Float32Array(100).fill(v);
+      return {lines:document.querySelectorAll('.vo-bar .vo-level i').length,bar:document.querySelector('.vo-bar').textContent,sides:[V.oneSide(b(0.01),b(0)),V.oneSide(b(0.0001),b(0.03)),V.oneSide(b(0.1),b(0.01)),V.oneSide(b(0),b(0))].join()}`);
+    ok('the recording bar has one line for the level; a recording with one empty side is found', st.lines === 1 && !/Mono|Stereo|LR/.test(st.bar) && st.sides === '0,1,-1,-1', st);
     const lvl = await c.ev(`const V=await import('/js/voice.js'),e={heard:0,some:0},b=v=>new Float32Array(100).fill(v);
       return [V.soundState(e,b(0.05),1000).word,V.soundState(e,b(0.001),9000).word,V.soundState(e,b(0.001),11500).word,V.soundState(e,b(0.05),12000).word,V.soundState(e,b(0),14000).word,V.soundState(e,b(0),15500).word,V.soundState(e,b(0.05),16000).level>V.soundState(e,b(0.005),16000).level,V.lift(0.2),V.lift(0.008),V.lift(0.0001)].join()`);
     ok('the bar says when the microphone hears very little or nothing; "Louder" lifts only what is quiet', lvl === ',,quiet,,,none,true,1,10,1', lvl);
@@ -1469,7 +1469,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       out.read=JSON.stringify(T.readLines('[{"t":1.5,"s":"एक  two"},{"t":"1:05","s":"b"},{"t":9,"s":""},{"t":70,"s":"half',60));
       const real=window.fetch,keep=['inkleaf.geminiKey','inkleaf.voiceToGoogle','inkleaf.geminiSpent'].map(k=>[k,localStorage.getItem(k)]);localStorage.setItem('inkleaf.geminiKey','k');localStorage.setItem('inkleaf.voiceToGoogle','1');
       const pg=(await D.db.byDoc('${spDoc}'))[0],asked=[];let no=1;
-      window.fetch=async(u,o)=>{if(!/generativelanguage/.test(u))return real(u,o);if(no-->0)return new Response('{}',{status:503});const b=JSON.parse(o.body);asked.push([/lite/.test(u),b.contents[0].parts[1].inline_data.mime_type]);return new Response(JSON.stringify({candidates:[{content:{parts:[{text:'[{"t":2,"s":"Article twenty one"},{"t":12,"s":"समता means equality"}]'}]}}]}));};
+      window.fetch=async(u,o)=>{if(!/generativelanguage/.test(u))return real(u,o);if(no-->0)return new Response('{}',{status:503});const b=JSON.parse(o.body);asked.push([/lite/.test(u),b.contents[0].parts[0].inline_data.mime_type]);return new Response(JSON.stringify({candidates:[{content:{parts:[{text:'[{"t":2,"s":"Article twenty one"},{"t":12,"s":"समता means equality"}]'}]}}]}));};
       const whole=${JSON.stringify(whole3)},card=()=>document.querySelector('.vo-card'),press=async t=>{const b=[...document.querySelectorAll('.vo-card button')].find(b=>b.textContent===t);if(b)b.click();await new Promise(r=>setTimeout(r,60));return !!b;};
       const p=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=()=>Promise.resolve();
       try{await V.openVoice({docId:'${spDoc}',pageId:pg.id,it:whole,edit:true});out.button=await press('Transcribe');for(let i=0;i<60&&!document.querySelector('.vo-line');i++)await new Promise(r=>setTimeout(r,50));
