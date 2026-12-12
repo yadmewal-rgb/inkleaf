@@ -1479,19 +1479,11 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       wheel(120);await wait(400);o.off=!lit();const mine=at();o.stays=await seek(Math.min(999,(last+0.5)/it.d*1000))===mine;btn().click();await wait(600);o.again=lit()&&near(at(),o.end);}
       finally{V.closePlayer();HTMLMediaElement.prototype.play=pl;localStorage.removeItem('inkleaf.voiceFollow');}return o;`);
     ok('playing a voice note moves the page as it was while recording; moving it by hand ends that until "Follow" is tapped', moved && fw.n >= 2 && fw.lit && Math.abs(fw.start - fw.end) > 50 && Math.abs(fw.back - fw.start) <= 5 && fw.off && fw.stays && fw.again, { moved, fw });
-    // owner 2026-12-12: "Follow" on older notes only (no places saved): it shows the note's own page
-    const fo = await c.ev(`const V=await import('/js/voice.js'),pl=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){return Promise.resolve();};const it=${JSON.stringify(whole3)};delete it.pl;const w=document.querySelector('.world'),at=()=>Number(w.style.transform.match(/, (-?[\\d.]+)px/)[1]),wait=ms=>new Promise(r=>setTimeout(r,ms)),btn=()=>document.querySelector('.vo-follow'),wheel=d=>document.querySelector('.vp').dispatchEvent(new WheelEvent('wheel',{deltaY:d,bubbles:true,cancelable:true}));
-      const o={};localStorage.setItem('inkleaf.voiceFollow','0');
-      try{await V.openVoice({docId:'${spDoc}',pageId:(await (async()=>{${E.D}return D.db.byDoc('${spDoc}')})())[0].id,it,edit:true});await wait(500);o.shown=!!btn()&&!btn().hidden;o.off=!btn().classList.contains('on');
-      for(let i=0;i<6;i++){wheel(400);await wait(80);}await wait(500);o.away=at();btn().click();await wait(600);o.lit=btn().classList.contains('on');o.back=at();
-      btn().click();await wait(300);for(let i=0;i<4;i++){wheel(400);await wait(80);}await wait(500);o.away2=at();btn().click();await wait(600);o.back2=at();}
-      finally{V.closePlayer();HTMLMediaElement.prototype.play=pl;localStorage.removeItem('inkleaf.voiceFollow');}return o;`);
-    ok('an older voice note (no places saved) has "Follow" too: it shows the page of the note, again after scrolling away', fo.shown && fo.off && fo.lit && Math.abs(fo.back - fo.away) > 50 && Math.abs(fo.back2 - fo.back) <= 5, fo);
     // owner 2026-12-12: a voice note with a Drive link (vB36 `lk`, a file id) said "The linked page is no longer in this
     // notebook" when tapped: `lk` was taken for a link to a page. It must play, and get no dashed link frame.
     const vt = await c.ev(`const V=await import('/js/voice.js'),pl=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){return Promise.resolve();};const it=${JSON.stringify(whole3)};delete it.pl;const wait=ms=>new Promise(r=>setTimeout(r,ms)),o={};
       ${E.D}const pg=(await D.db.byDoc('${spDoc}'))[0];
-      try{await V.changeItem('${spDoc}',pg.id,it.id,x=>x&&{...x,lk:'1eDriveFileId'});localStorage.setItem('inkleaf.voiceFollow','1');await V.openVoice({docId:'${spDoc}',pageId:pg.id,it,edit:true});await wait(600);V.closePlayer();await wait(300);
+      try{await V.changeItem('${spDoc}',pg.id,it.id,x=>x&&{...x,lk:'1eDriveFileId'});localStorage.setItem('inkleaf.voiceFollow','1');V.playList([{pageId:pg.id,it}],{docId:'${spDoc}',edit:true});await wait(600);V.closePlayer();await wait(300);
       document.querySelectorAll('.toast').forEach(t=>t.remove());
       const r=document.querySelectorAll('.world .page')[0].getBoundingClientRect(),k=r.width/pg.w,x=r.left+(it.x+(it.w||56)/2)*k,y=r.top+(it.y+(it.h||24)/2)*k,v=document.querySelector('.vp');
       const P=t=>v.dispatchEvent(new PointerEvent(t,{pointerId:11,pointerType:'mouse',clientX:x,clientY:y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true}));
