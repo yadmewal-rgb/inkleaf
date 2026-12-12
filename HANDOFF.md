@@ -1,6 +1,13 @@
 # Handoff
 
-**Newest 2026-12-12, by Claude Code. State: vB38 LIVE** (b7fbf98, FULL CHECK 376/376 in the owner's Chrome, `after-publish`
+**Last, 2026-12-12, by Claude Code. State: vB38 LIVE; vB39 committed LOCALLY (96bbb74), NOT pushed.** Owner: "not working,
+leave it, if you put any code lines in app then you can remove those for FOLLOW". vB39 = js/voice.js exactly as before vB37
+(Follow only on notes with saved places, as built in vB34) + the vB37 check removed; the vB38 tap check now scrolls with
+Play all. Kept: the vB38 Drive-link tap fix and the check tab's mouse pointer. What "not working" meant (the tap or Follow)
+was not asked: the owner said leave it. Hidden Chrome writing part: Follow + Drive-link tap checks pass; marked-part and
+Translate failed there (hidden-Chrome flakes). Needs the full check in the owner's Chrome before the push.
+
+**Newest before that, 2026-12-12, by Claude Code. State: vB38 LIVE** (b7fbf98, FULL CHECK 376/376 in the owner's Chrome, `after-publish`
 ALL GOOD). Owner: the 99-minute note "is not opening", it says "The linked page is no longer in this notebook". Cause (vB36
 bug): a voice note keeps its Drive copy's id in `lk`, the same field page links use ({d,p} or {u}); a tap followed it as a
 page link, and it got the dashed link frame. Fix: `pageLink(it)` in editor.js (objects only, never t 'vo') for the frame,
