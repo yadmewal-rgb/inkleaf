@@ -1,6 +1,16 @@
 # Handoff
 
-**Written:** 2026-12-11 (evening), by Claude Code. **State:** **vB35 LIVE**. vB36 is committed LOCALLY (0392d42), FULL CHECK 374/374, **not
+**Written:** 2026-12-12, by Claude Code. **State:** **vB36 LIVE** (pushed as e8d455a on the owner's "publish",
+`after-publish` ALL GOOD). Owner: "in B35 follow option is not there".
+**Found (laptop's synced library):** the 99-minute note of 2026-12-11 6:45 pm (Constitutional_Admin_Law_Notes_Syllabuswise,
+asset mxj0e2uf05uhhyv2, audio/mp4, 73.6 MB, saved 8:27 pm) has NO `pl`, so the player hides "Follow"
+(`followB.hidden = !it.pl`). The three 5:4x pm notes (Environment Saarthi) do have `pl`. The code saves places only while that
+notebook is open and the page is visible (`voiceHost.place`, `document.hidden`). Asked the owner which device recorded it and
+whether that notebook stayed on screen. Not built yet; idea: show "Follow" anyway for a note without places (go to its page).
+
+---
+
+**Earlier,** 2026-12-11 (evening), by Claude Code. **State:** **vB35 LIVE**. vB36 is committed LOCALLY (0392d42), FULL CHECK 374/374, **not
 pushed**: waiting for the owner's word. Owner's words: "yes build it", and two iPad screenshots of the recording bar.
 
 **vB36 recording links (js/voicelinks.js, sync.js "recording links" block):** Export as PDF with voice notes first shows a list; the
