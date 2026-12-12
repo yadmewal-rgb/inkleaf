@@ -685,6 +685,11 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
   if (!step) follow = followWish() && !covered;
   let at = -1;
   const goThere = jump => {
+    if (!it.pl) { // recorded before vB34 (or by a tab still on an older version): Follow shows the note's own page (owner, 2026-12-12)
+      const x = jump && follow && hostOf(docId);
+      if (x) x.show({ pageId, x: it.x, y: it.y }, 0);
+      return;
+    }
     const k = placeAt(it.pl, audio.currentTime + 0.3), q = k < 0 ? null : it.pl.a[k];
     if (!q || (k === at && !jump)) return;
     at = k;
@@ -693,7 +698,7 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
     const x = follow && hostOf(docId);
     if (x) x.show(spot, jump ? 0 : 450 / audio.playbackRate);
   };
-  const followB = tb('The page goes along with the voice', 'Follow', () => {
+  const followB = tb(it.pl ? 'The page goes along with the voice' : 'Show the page of this voice note', 'Follow', () => {
     const on = !follow;
     localStorage.setItem(FOLLOW_KEY, on ? '1' : '0');
     if (on) bus.emit('voice-follow'); // the list gives the view free
@@ -701,7 +706,7 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
   }, 'vo-follow');
   p.follow = on => { follow = on; followB.classList.toggle('on', on); if (on) goThere(true); };
   followB.classList.toggle('on', follow);
-  followB.hidden = !it.pl || !hostOf(docId);
+  followB.hidden = !hostOf(docId);
   const told = () => { draw(); bus.emit('voice-play', it.id); };
   const go = t => { audio.currentTime = clamp(t, start(), Math.max(start(), end() - 0.05)); draw(); };
   const begin = () => {
@@ -811,7 +816,7 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
   inDock(card);
   words.draw();
   told(); // the list shows at once which one it is, before the sound starts
-  if (!it.pl && step && follow) { const x = hostOf(docId); if (x) x.show({ pageId, x: it.x, y: it.y }, 0); } // Play all: an older one shows its own page
+  if (!it.pl && follow) goThere(true); // an older one shows its own page (also in Play all)
   if (isPart && audio.readyState < 1) audio.onloadedmetadata = () => { audio.onloadedmetadata = null; if (play === p) begin(); };
   else begin();
   return true;

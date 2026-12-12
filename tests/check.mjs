@@ -1479,6 +1479,14 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       wheel(120);await wait(400);o.off=!lit();const mine=at();o.stays=await seek(Math.min(999,(last+0.5)/it.d*1000))===mine;btn().click();await wait(600);o.again=lit()&&near(at(),o.end);}
       finally{V.closePlayer();HTMLMediaElement.prototype.play=pl;localStorage.removeItem('inkleaf.voiceFollow');}return o;`);
     ok('playing a voice note moves the page as it was while recording; moving it by hand ends that until "Follow" is tapped', moved && fw.n >= 2 && fw.lit && Math.abs(fw.start - fw.end) > 50 && Math.abs(fw.back - fw.start) <= 5 && fw.off && fw.stays && fw.again, { moved, fw });
+    // owner 2026-12-12: "Follow" on older notes only (no places saved): it shows the note's own page
+    const fo = await c.ev(`const V=await import('/js/voice.js'),pl=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){return Promise.resolve();};const it=${JSON.stringify(whole3)};delete it.pl;const w=document.querySelector('.world'),at=()=>Number(w.style.transform.match(/, (-?[\\d.]+)px/)[1]),wait=ms=>new Promise(r=>setTimeout(r,ms)),btn=()=>document.querySelector('.vo-follow'),wheel=d=>document.querySelector('.vp').dispatchEvent(new WheelEvent('wheel',{deltaY:d,bubbles:true,cancelable:true}));
+      const o={};localStorage.setItem('inkleaf.voiceFollow','0');
+      try{await V.openVoice({docId:'${spDoc}',pageId:(await (async()=>{${E.D}return D.db.byDoc('${spDoc}')})())[0].id,it,edit:true});await wait(500);o.shown=!!btn()&&!btn().hidden;o.off=!btn().classList.contains('on');
+      for(let i=0;i<6;i++){wheel(400);await wait(80);}await wait(500);o.away=at();btn().click();await wait(600);o.lit=btn().classList.contains('on');o.back=at();
+      btn().click();await wait(300);for(let i=0;i<4;i++){wheel(400);await wait(80);}await wait(500);o.away2=at();btn().click();await wait(600);o.back2=at();}
+      finally{V.closePlayer();HTMLMediaElement.prototype.play=pl;localStorage.removeItem('inkleaf.voiceFollow');}return o;`);
+    ok('an older voice note (no places saved) has "Follow" too: it shows the page of the note, again after scrolling away', fo.shown && fo.off && fo.lit && Math.abs(fo.back - fo.away) > 50 && Math.abs(fo.back2 - fo.back) <= 5, fo);
     // vB33 (owner: "build transcribe"): a long recording goes to Google in pieces, the words are kept in the voice note
     const tr = await c.ev(`${E.D}const T=await import('/js/transcribe.js'),V=await import('/js/voice.js');T._setWait(1);
       const box=(t,...k)=>{const n=8+k.reduce((s,x)=>s+x.length,0),o=new Uint8Array(n);new DataView(o.buffer).setUint32(0,n);[...t].forEach((ch,i)=>o[4+i]=ch.charCodeAt(0));let p=8;for(const x of k){o.set(x,p);p+=x.length;}return o;};
