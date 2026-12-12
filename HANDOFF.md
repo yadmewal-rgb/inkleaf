@@ -1,6 +1,15 @@
 # Handoff
 
-**Latest 2026-12-12, by Claude Code. State: vB37 LIVE** (83f6ec5 + check fix f9d9038, FULL CHECK 375/375 in the owner's
+**Newest 2026-12-12, by Claude Code. State: vB38 LIVE** (b7fbf98, FULL CHECK 376/376 in the owner's Chrome, `after-publish`
+ALL GOOD). Owner: the 99-minute note "is not opening", it says "The linked page is no longer in this notebook". Cause (vB36
+bug): a voice note keeps its Drive copy's id in `lk`, the same field page links use ({d,p} or {u}); a tap followed it as a
+page link, and it got the dashed link frame. Fix: `pageLink(it)` in editor.js (objects only, never t 'vo') for the frame,
+tap, menu, Link button/dialog; the Link dialog never puts a page link on a voice note nor removes its Drive id. Saved data
+unchanged. New check "a voice note with a Drive link plays when its sign is tapped". Lesson: the marked-part check
+("shows only its own length") fails whenever the check tab is hidden or in a headless Chrome (timers slowed), not a bug.
+**Next:** owner taps the 99-minute note on the laptop (after Reload) and tries Follow.
+
+**Latest before that, 2026-12-12, by Claude Code. State: vB37 LIVE** (83f6ec5 + check fix f9d9038, FULL CHECK 375/375 in the owner's
 Chrome, `after-publish` ALL GOOD). Owner: "yes run it and publish". The first two runs in the owner's Chrome failed 19
 writing checks: Chrome there says "touch only, no mouse" (`pointer: coarse`, `any-pointer: fine` false, a normal tab too),
 although Windows is in laptop mode with mice present (SM_CONVERTIBLESLATEMODE 1); so notebooks open view-only and keys do
