@@ -1,5 +1,12 @@
 # Handoff
 
+**Later 2026-12-12:** owner: laptop, notebook open the whole time -> most likely that laptop tab still ran a version before
+vB34 (live 4:55 pm; the note began 6:45 pm; offline-first keeps an open tab's version until Reload). Not proven. Owner chose
+"1. Show Follow on older notes only": **vB37 committed LOCALLY (83f6ec5), not pushed**: a note without `pl` shows "Follow",
+which shows the note's own page (also when it opens with Follow on). New check passes; with the old voice.js it fails.
+Hidden (headless) Chrome full check: 374/375, the one failure ("a marked part shows only its own length", part 0:21) also
+fails there with the OLD code = hidden-Chrome timing, not vB37. Needs `tests/check.cmd` in the owner's Chrome before the push.
+
 **Written:** 2026-12-12, by Claude Code. **State:** **vB36 LIVE** (pushed as e8d455a on the owner's "publish",
 `after-publish` ALL GOOD). Owner: "in B35 follow option is not there".
 **Found (laptop's synced library):** the 99-minute note of 2026-12-11 6:45 pm (Constitutional_Admin_Law_Notes_Syllabuswise,
