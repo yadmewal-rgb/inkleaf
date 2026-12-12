@@ -102,6 +102,8 @@ v200 is vC00 (CACHE `inkleaf-vB11`). In chat, HANDOFF and commit messages use th
 - Testing: `?profile=a` / `?profile=b` give separate local libraries (two iframes = two devices);
   `sync.js` has `_setHttp`, `_setSocket`, `_setBig` test switches. Make a test PDF in the page with the vendored
   pdf-lib and feed it to the PDF file input with a DataTransfer.
+- The owner's laptop has a touch screen; Chrome there can report "touch only, no mouse" even in laptop mode (2026-12-12).
+  The check tab therefore answers JS pointer/hover media queries as a mouse (tests/lib.mjs INJECT); keep that.
 - **`node --check js/x.js` says nothing and exits 0 even for a broken file here** (no "type": "module"; seen
   2026-12-06). Copy the file to a `.mjs` name and check that, or run `tests/check.cmd --only=code`.
 - Never give an element the plain class `busy` (the full-screen wait cover; vB14), and in server SQL do not add a

@@ -1,6 +1,14 @@
 # Handoff
 
-**Later 2026-12-12:** owner: laptop, notebook open the whole time -> most likely that laptop tab still ran a version before
+**Latest 2026-12-12, by Claude Code. State: vB37 LIVE** (83f6ec5 + check fix f9d9038, FULL CHECK 375/375 in the owner's
+Chrome, `after-publish` ALL GOOD). Owner: "yes run it and publish". The first two runs in the owner's Chrome failed 19
+writing checks: Chrome there says "touch only, no mouse" (`pointer: coarse`, `any-pointer: fine` false, a normal tab too),
+although Windows is in laptop mode with mice present (SM_CONVERTIBLESLATEMODE 1); so notebooks open view-only and keys do
+nothing. tests/lib.mjs INJECT now makes JS pointer/hover queries answer as a mouse. Not done: a Chrome restart (Chrome 159
+is waiting to install) would likely bring the mouse back; while Chrome says touch only, the owner's real Inkleaf on the
+laptop also opens notebooks view-only (Settings can change it). **Next:** owner tries Follow on the 99-minute note.
+
+**Before that, 2026-12-12:** owner: laptop, notebook open the whole time -> most likely that laptop tab still ran a version before
 vB34 (live 4:55 pm; the note began 6:45 pm; offline-first keeps an open tab's version until Reload). Not proven. Owner chose
 "1. Show Follow on older notes only": **vB37 committed LOCALLY (83f6ec5), not pushed**: a note without `pl` shows "Follow",
 which shows the note's own page (also when it opens with Follow on). New check passes; with the old voice.js it fails.
