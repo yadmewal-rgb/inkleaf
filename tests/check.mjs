@@ -1487,6 +1487,18 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       btn().click();await wait(300);for(let i=0;i<4;i++){wheel(400);await wait(80);}await wait(500);o.away2=at();btn().click();await wait(600);o.back2=at();}
       finally{V.closePlayer();HTMLMediaElement.prototype.play=pl;localStorage.removeItem('inkleaf.voiceFollow');}return o;`);
     ok('an older voice note (no places saved) has "Follow" too: it shows the page of the note, again after scrolling away', fo.shown && fo.off && fo.lit && Math.abs(fo.back - fo.away) > 50 && Math.abs(fo.back2 - fo.back) <= 5, fo);
+    // owner 2026-12-12: a voice note with a Drive link (vB36 `lk`, a file id) said "The linked page is no longer in this
+    // notebook" when tapped: `lk` was taken for a link to a page. It must play, and get no dashed link frame.
+    const vt = await c.ev(`const V=await import('/js/voice.js'),pl=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){return Promise.resolve();};const it=${JSON.stringify(whole3)};delete it.pl;const wait=ms=>new Promise(r=>setTimeout(r,ms)),o={};
+      ${E.D}const pg=(await D.db.byDoc('${spDoc}'))[0];
+      try{await V.changeItem('${spDoc}',pg.id,it.id,x=>x&&{...x,lk:'1eDriveFileId'});localStorage.setItem('inkleaf.voiceFollow','1');await V.openVoice({docId:'${spDoc}',pageId:pg.id,it,edit:true});await wait(600);V.closePlayer();await wait(300);
+      document.querySelectorAll('.toast').forEach(t=>t.remove());
+      const r=document.querySelectorAll('.world .page')[0].getBoundingClientRect(),k=r.width/pg.w,x=r.left+(it.x+(it.w||56)/2)*k,y=r.top+(it.y+(it.h||24)/2)*k,v=document.querySelector('.vp');
+      const P=t=>v.dispatchEvent(new PointerEvent(t,{pointerId:11,pointerType:'mouse',clientX:x,clientY:y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true}));
+      P('pointerdown');await wait(60);P('pointerup');await wait(700);
+      o.player=!!document.querySelector('.vo-card');o.toasts=[...document.querySelectorAll('.toast')].map(t=>t.textContent);o.lk=((await D.db.byDoc('${spDoc}'))[0].items.find(i=>i.id===it.id)||{}).lk;}
+      finally{V.closePlayer();HTMLMediaElement.prototype.play=pl;localStorage.removeItem('inkleaf.voiceFollow');await V.changeItem('${spDoc}',pg.id,it.id,x=>{if(!x)return x;const n={...x};delete n.lk;return n;});}return o;`);
+    ok('a voice note with a Drive link plays when its sign is tapped (its link is not taken for a link to a page)', vt.player && !vt.toasts.some(t => /linked page/i.test(t)) && vt.lk === '1eDriveFileId', vt);
     // vB33 (owner: "build transcribe"): a long recording goes to Google in pieces, the words are kept in the voice note
     const tr = await c.ev(`${E.D}const T=await import('/js/transcribe.js'),V=await import('/js/voice.js');T._setWait(1);
       const box=(t,...k)=>{const n=8+k.reduce((s,x)=>s+x.length,0),o=new Uint8Array(n);new DataView(o.buffer).setUint32(0,n);[...t].forEach((ch,i)=>o[4+i]=ch.charCodeAt(0));let p=8;for(const x of k){o.set(x,p);p+=x.length;}return o;};

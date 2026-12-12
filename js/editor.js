@@ -32,6 +32,10 @@ let activeEd = null; // with two notebooks side by side, the one last touched ge
 // vB18: a pasted photo as it came, kept only in memory until Inkleaf closes (never saved or synced), so "Photo size"
 // can still go back up to it in this session. Asset id of the saved (smaller) photo -> the original file.
 const photoOriginals = new Map();
+// The link of an item to a page or a web address ({ d, p } or { u }). A voice note's `lk` is something else: the id of
+// its copy in Google Drive (vB36), never a page link (it made a tap on the sign say "The linked page is no longer in
+// this notebook" instead of playing, 2026-12-12).
+const pageLink = it => (it && it.t !== 'vo' && it.lk && typeof it.lk === 'object' ? it.lk : null);
 const fmtBytes = n => n >= 1048576 ? (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 
 export async function mountEditor(root, docId, opts = {}) {
@@ -665,7 +669,7 @@ export async function mountEditor(root, docId, opts = {}) {
     xf(c, pv);
     R.drawItems(c, pv.page.items, hiddenIds(pv), false, pv.clip);
     // Linked items get a faint dashed frame (on screen only, never in exports).
-    const linked = pv.page.items.filter(it => it.lk);
+    const linked = pv.page.items.filter(pageLink);
     if (linked.length) {
       const px = (window.devicePixelRatio || 1) / pv.rs;
       c.save();
@@ -3707,7 +3711,7 @@ export async function mountEditor(root, docId, opts = {}) {
     if (one && one.t === 'tb') {
       kids.push(h('button', { class: 'ic', type: 'button', title: 'Type in the cells', html: I.edit, onclick: () => { const pv = sel.pv; clearSel(); boxStart(pv, one, 'tb', 0, 0); } }));
     }
-    kids.push(h('button', { class: 'ic' + (sel.items.some(it => it.lk) ? ' on-link' : ''), type: 'button', title: 'Link', html: I.link, onclick: linkDialog }));
+    kids.push(h('button', { class: 'ic' + (sel.items.some(pageLink) ? ' on-link' : ''), type: 'button', title: 'Link', html: I.link, onclick: linkDialog }));
     kids.push(h('button', {
       class: 'ic' + (sel.items.some(it => it.tg) ? ' on-link' : ''), type: 'button', title: 'Tag', html: I.tag,
       onclick: e => popMenu(e.currentTarget, [
@@ -3739,7 +3743,7 @@ export async function mountEditor(root, docId, opts = {}) {
       h('button', {
         class: 'ic', type: 'button', title: 'More', html: I.more,
         onclick: e => popMenu(e.currentTarget, [
-          one && one.lk ? { label: 'Follow the link', icon: I.link, onClick: () => followItemLink(one.lk) } : null,
+          pageLink(one) ? { label: 'Follow the link', icon: I.link, onClick: () => followItemLink(one.lk) } : null,
           selHwText ? {
             label: 'Translate handwriting',
             icon: I.translate,
@@ -4752,7 +4756,7 @@ export async function mountEditor(root, docId, opts = {}) {
     const tol = 6 / scale;
     for (let i = pv.page.items.length - 1; i >= 0; i--) {
       const it = pv.page.items[i];
-      if (!it.lk) continue;
+      if (!pageLink(it)) continue;
       const b = R.bounds(it);
       if (x >= b.x - tol && x <= b.x + b.w + tol && y >= b.y - tol && y <= b.y + b.h + tol) return it.lk;
     }
@@ -4787,7 +4791,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   async function linkDialog() {
     if (!sel) return;
-    const items = sel.items, cur = items.find(it => it.lk);
+    const items = sel.items, cur = items.find(pageLink);
     const st = { kind: cur ? (cur.lk.u ? 'url' : cur.lk.d && cur.lk.d !== doc.id ? 'doc' : 'page') : 'page', other: null };
     if (st.kind === 'doc') st.other = await db.get('docs', cur.lk.d);
     const pageNo = h('input', { class: 'inp', type: 'number', min: 1, value: '1' });
@@ -4810,7 +4814,8 @@ export async function mountEditor(root, docId, opts = {}) {
       st.kind !== 'url' ? h('div', { class: 'field' }, h('label', null, 'Page number'), pageNo) : null,
       st.kind === 'page' && named.childElementCount ? h('div', { class: 'field' }, h('label', null, 'Named and bookmarked pages'), named) : null);
     draw();
-    const apply = lk => { const old = sel.items; replaceSel(old, old.map(it => { const o = { ...it, m: Date.now() }; if (lk) o.lk = lk; else delete o.lk; return o; })); };
+    // A voice note keeps its own lk (its Drive copy): a page link is not put on it, nor is its Drive link taken away.
+    const apply = lk => { const old = sel.items; replaceSel(old, old.map(it => { if (it.t === 'vo') return it; const o = { ...it, m: Date.now() }; if (lk) o.lk = lk; else delete o.lk; return o; })); };
     modal({
       title: 'Link', body,
       actions: [
