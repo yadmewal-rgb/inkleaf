@@ -38,6 +38,16 @@ export const INJECT = `<script>
 (() => {
   window.__noDeepAuto = true; // Deep AI Indexing must not start by itself during a check
   window.__deepGap = 0; // no 4.5 s gap between Gemini calls during a check (vB24 pacing)
+  // The checks are for a laptop with a mouse. The owner's touch-screen laptop sometimes gets "touch only, no mouse" from
+  // Chrome (2026-12-12, Windows itself in laptop mode): notebooks then open view-only, as on a phone, and the writing
+  // checks fail. So in JavaScript the pointer is always a mouse here (CSS media queries cannot be changed this way).
+  const realMM = window.matchMedia.bind(window);
+  const mouse = q => /hover\\s*:\\s*none|pointer\\s*:\\s*(coarse|none)/.test(q) ? false : /hover\\s*:\\s*hover|pointer\\s*:\\s*fine/.test(q) ? true : null;
+  window.matchMedia = q => {
+    const m = realMM(q), v = mouse(String(q));
+    if (v === null) return m;
+    return { matches: v, media: m.media, onchange: null, addEventListener: m.addEventListener.bind(m), removeEventListener: m.removeEventListener.bind(m), addListener: m.addListener.bind(m), removeListener: m.removeListener.bind(m), dispatchEvent: m.dispatchEvent.bind(m) };
+  };
 
   const tell = m => { if (!/ResizeObserver loop/.test(m)) top.postMessage({ inkleafError: m }, location.origin); };
   addEventListener('error', e => { if (e.message) tell(String(e.error && e.error.stack || e.message).split('\\n').slice(0, 2).join(' | ')); });
