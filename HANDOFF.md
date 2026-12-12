@@ -6,6 +6,9 @@ leave it, if you put any code lines in app then you can remove those for FOLLOW"
 Play all. Kept: the vB38 Drive-link tap fix and the check tab's mouse pointer. What "not working" meant (the tap or Follow)
 was not asked: the owner said leave it. Hidden Chrome writing part: Follow + Drive-link tap checks pass; marked-part and
 Translate failed there (hidden-Chrome flakes). Needs the full check in the owner's Chrome before the push.
+**Owner's decision: vB39 goes out WITH THE NEXT BIG UPDATE, not on its own.** Next agent: build the next update on top of
+96bbb74 (do not drop it), raise the version past vB39, run `tests/check.cmd` in the owner's Chrome (ask them to leave the
+laptop alone, Chrome in front: the marked-part check fails when the tab is hidden), then push both together.
 
 **Newest before that, 2026-12-12, by Claude Code. State: vB38 LIVE** (b7fbf98, FULL CHECK 376/376 in the owner's Chrome, `after-publish`
 ALL GOOD). Owner: the 99-minute note "is not opening", it says "The linked page is no longer in this notebook". Cause (vB36
