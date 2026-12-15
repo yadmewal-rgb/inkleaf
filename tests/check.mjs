@@ -1601,12 +1601,15 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       const Y=()=>+(/translate\\([^,]+,\\s*(-?[\\d.]+)px/.exec(w.style.transform)||[0,0])[1];
       const flick=async(pause)=>{let y=700;P('pointerdown',600,y);const t0=performance.now();for(let i=0;i<8;i++){y-=40;P('pointermove',600,y);await wait(10);}
         o.v=+(320/(performance.now()-t0)).toFixed(2);
-        if(pause){await wait(pause);}else{for(let i=0;i<2;i++){y-=1;P('pointermove',600,y);await wait(8);}}P('pointerup',600,y);return Y();};
-      const o={};let a=await flick(0);await wait(1500);o.glide=Math.round(a-Y());o.v1=o.v;
+        if(pause){await wait(pause);}else{for(let i=0;i<2;i++){y-=1;P('pointermove',600,y);}}P('pointerup',600,y);return Y();};
+      const o={};const fr=[];let fl=performance.now(),fon=true;const tick=()=>{const t=performance.now();fr.push(t-fl);fl=t;if(fon)requestAnimationFrame(tick);};requestAnimationFrame(tick);
+      let a=await flick(0);await wait(1500);fon=false;o.glide=Math.round(a-Y());o.v1=o.v;
+      fr.shift();o.frames={n:fr.length,avg:Math.round(fr.reduce((s,x)=>s+x,0)/fr.length),max:Math.round(Math.max(...fr)),over30:fr.filter(x=>x>30).length};
       await wait(3000);a=await flick(300);await wait(800);o.paused=Math.round(Math.abs(a-Y()));
       await wait(200);a=await flick(0);await wait(250);P('pointerdown',600,500);P('pointerup',600,500);const s=Y();await wait(500);o.stopped=Math.round(Math.abs(s-Y()));o.ran=Math.round(a-s);
       return o`);
     // A phone-like glide covers about 475 x the finger's speed (px/ms) in 1.5 s; the old one about 120 x.
+    console.log('        flick: ' + JSON.stringify(fl));
     ok('a fast flick glides on after the finger lifts (several screens)', fl && fl.glide > 250 * fl.v1, fl);
     ok('a finger that stops before lifting leaves the page still', fl && fl.paused < 5, fl);
     ok('a touch during the glide stops it', fl && fl.ran > 100 && fl.stopped < 2, fl);
@@ -1887,7 +1890,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     // Owner, 2026-11-28: "its own data meter, speed meter, ram usage ... progress bar". Inkleaf counts its own bytes.
     const mtr = await c.ev(`const S=await import('/js/sync.js'),M=await import('/js/meters.js');M.resetData();
       const big=new Uint8Array(400*1024),back=new Uint8Array(300*1024);
-      S._setHttp(async(u,o={})=>{await new Promise(r=>setTimeout(r,60));return new Response(o.body?'{"items":[]}':back,{status:200,headers:{'Content-Type':'application/octet-stream'}});});
+      S._setHttp(async(u,o={})=>{await new Promise(r=>setTimeout(r,60));return new Response(o.body||!String(u).startsWith('https://x.test/')?'{"items":[]}':back,{status:200,headers:{'Content-Type':'application/octet-stream'}});}); // (only the test's own address gets the big answer: a sync request in the same moment counted 300 KB more)
       const r1=await S._http('https://x.test/blob/x',{method:'PUT',body:big}).catch(e=>e);
       const r2=await (await S._http('https://x.test/blob/y')).arrayBuffer().catch(()=>null);
       const sock={sent:[],l:{},send(d){this.sent.push(d);},addEventListener(t,f){this.l[t]=f;}};

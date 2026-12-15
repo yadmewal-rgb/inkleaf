@@ -1879,12 +1879,12 @@ export async function mountEditor(root, docId, opts = {}) {
       hist: [{ t, x: p.x, y: p.y }], caught: caught ? flingCut : null };
   }
 
-  // How fast the finger was moving as it lifted (px/ms): from where it was 0.1 s before, not from the last tiny step
+  // How fast the finger was moving as it lifted (px/ms): from where it was 0.08 s before, not from the last tiny step
   // (the last steps of a lifting finger are short, and reading only those stopped fast flicks dead).
   function panSpeed(pn, t, x, y) {
     const h = pn.hist;
     let i = h.length - 1;
-    while (i > 0 && t - h[i - 1].t <= 100) i--;
+    while (i > 0 && t - h[i - 1].t <= 80) i--;
     if (t - h[i].t < 10 && i > 0 && t - h[i - 1].t <= 200) i--; // too short a stretch to judge: one step further back
     const a = h[i], dt = t - a.t;
     if (dt < 10 || dt > 200) return { vx: 0, vy: 0 }; // the finger had stopped before it lifted: no glide
@@ -1947,7 +1947,7 @@ export async function mountEditor(root, docId, opts = {}) {
     let last = performance.now();
     const step = () => {
       if (fling !== f0 || destroyed) return;
-      const t = performance.now(), dt = Math.min(50, t - last);
+      const t = performance.now(), dt = Math.min(100, t - last); // a slow frame does not slow the glide down
       last = t;
       const bx = tx, by = ty;
       tx += f0.vx * dt;
