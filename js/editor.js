@@ -290,6 +290,9 @@ export async function mountEditor(root, docId, opts = {}) {
 
   let ptrs = new Map();
   let action = null, pan = null, pinch = null, spaceDown = false, inertiaRaf = 0;
+  let fling = null;     // the glide after a flick: {vx, vy} in px/ms while it runs (vB40)
+  let flingCut = null;  // {vx, vy, t} the glide a new touch stopped: a flick that follows goes on from its speed
+  let moveDir = 0, moveT = -1e9, lastTx = 0, lastTy = 0; // which way the view travels (+1 = towards later pages), and when it last moved
   let tsel = null;   // hold-to-select: { page, group, a, b, runs } words a..b of one group of that page
   let tsDrag = null; // { pid, fixed, ox, oy, el } the pointer moving one end; fixed = the word the other end stays on
   let penSeen = !!prefs.penSeen;
@@ -464,6 +467,9 @@ export async function mountEditor(root, docId, opts = {}) {
 
   function applyView() {
     clampView();
+    const mv = hz ? lastTx - tx : lastTy - ty; // > 0: later pages are coming onto the screen
+    if (Math.abs(mv) > 0.5) { moveDir = Math.sign(mv); moveT = performance.now(); }
+    lastTx = tx; lastTy = ty;
     if (!zooming && ls !== scale) relayout();
     if (ls === scale) {
       const d = window.devicePixelRatio || 1; // whole device pixels keep the ink crisp
@@ -519,12 +525,13 @@ export async function mountEditor(root, docId, opts = {}) {
     return !p.clip !== !c || Math.abs(pv.rs - p.rs) / pv.rs > 0.04;
   }
 
-  function inRange(pv, margin) {
+  // margin = room before the screen (earlier pages), after = room past it (later pages); after defaults to margin.
+  function inRange(pv, margin, after = margin) {
     if (hz) {
-      const l = (-tx - margin) / scale, r = (-tx + vpRect.width + margin) / scale;
+      const l = (-tx - margin) / scale, r = (-tx + vpRect.width + after) / scale;
       return pv.x + pv.page.w > l && pv.x < r;
     }
-    const top = (-ty - margin) / scale, bot = (-ty + vpRect.height + margin) / scale;
+    const top = (-ty - margin) / scale, bot = (-ty + vpRect.height + after) / scale;
     return pv.y + pv.page.h > top && pv.y < bot;
   }
 
@@ -534,11 +541,19 @@ export async function mountEditor(root, docId, opts = {}) {
     // Tablets and phones allow a web page only so much canvas memory, after which canvases silently go blank
     // (writing "disappears"). So fewer pages are kept drawn there.
     const near = COARSE ? 0.25 : 0.5, far = COARSE ? 0.7 : 1.5;
+    // While scrolling, the pages coming next are drawn a screen ahead (vB40: they used to start only a quarter
+    // screen before they came into view, so a quick scroll met blank pages); the side left behind keeps less.
+    const going = performance.now() - moveT < 400 ? moveDir : 0;
+    const ahead = COARSE ? 1 : 1.5;
+    const nb = going < 0 ? ahead : near, na = going > 0 ? ahead : near;
+    const behind = Math.max(near, Math.min(far, 0.4));
+    const fb = going < 0 ? ahead + 0.4 : going > 0 ? behind : far;
+    const fa = going > 0 ? ahead + 0.4 : going < 0 ? behind : far;
     const need = [];
     for (const pv of pvs) {
-      if (inRange(pv, vh * near)) {
+      if (inRange(pv, vh * nb, vh * na)) {
         if (!pv.rs || stale(pv)) need.push(pv);
-      } else if (pv.rs && !inRange(pv, vh * far) && !(sel && sel.pv === pv) && !(action && action.pv === pv) && !(textEd && textEd.pv === pv)) {
+      } else if (pv.rs && !inRange(pv, vh * fb, vh * fa) && !(sel && sel.pv === pv) && !(action && action.pv === pv) && !(textEd && textEd.pv === pv)) {
         releasePv(pv);
       }
     }
@@ -1797,7 +1812,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   function onWheel(e) {
     e.preventDefault(); // (no measure() here: the resize observer keeps vpRect current, and measuring forces a layout per wheel tick)
-    if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = 0; }
+    if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = 0; fling = null; }
     if (e.ctrlKey || e.metaKey) { stopInertia(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.01)); return; }
     const k = e.deltaMode === 1 ? 32 : 1;
     // A mouse wheel (big, whole steps) glides and goes a little further per step; a touchpad (many small steps)
@@ -1830,6 +1845,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   // --- pan / pinch
   function stopInertia() {
+    if (fling) { flingCut = { vx: fling.vx, vy: fling.vy, t: performance.now() }; fling = null; }
     if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = 0; }
     if (glide) { cancelAnimationFrame(glide.raf); glide = null; }
   }
@@ -1856,14 +1872,30 @@ export async function mountEditor(root, docId, opts = {}) {
   }
 
   function startPan(p) {
-    pan = { pid: p.id, x: p.x, y: p.y, vx: 0, vy: 0, t: performance.now(), t0: performance.now(), moved: 0, pull: 0, i0: hz ? pvs.indexOf(currentPv()) : null };
+    const t = performance.now();
+    // A touch that lands while the page is still gliding only stops it: lifting it is not a tap.
+    const caught = !!flingCut && t - flingCut.t < 40 && Math.hypot(flingCut.vx, flingCut.vy) > 0.1;
+    pan = { pid: p.id, x: p.x, y: p.y, t, t0: t, moved: caught ? 99 : 0, pull: 0, i0: hz ? pvs.indexOf(currentPv()) : null,
+      hist: [{ t, x: p.x, y: p.y }], caught: caught ? flingCut : null };
+  }
+
+  // How fast the finger was moving as it lifted (px/ms): from where it was 0.1 s before, not from the last tiny step
+  // (the last steps of a lifting finger are short, and reading only those stopped fast flicks dead).
+  function panSpeed(pn, t, x, y) {
+    const h = pn.hist;
+    let i = h.length - 1;
+    while (i > 0 && t - h[i - 1].t <= 100) i--;
+    if (t - h[i].t < 10 && i > 0 && t - h[i - 1].t <= 200) i--; // too short a stretch to judge: one step further back
+    const a = h[i], dt = t - a.t;
+    if (dt < 10 || dt > 200) return { vx: 0, vy: 0 }; // the finger had stopped before it lifted: no glide
+    return { vx: (x - a.x) / dt, vy: (y - a.y) / dt };
   }
 
   function movePan(e) {
-    const t = performance.now(), dt = Math.max(1, t - pan.t);
+    const t = performance.now();
     const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
-    pan.vx = pan.vx * 0.6 + (dx / dt) * 0.4;
-    pan.vy = pan.vy * 0.6 + (dy / dt) * 0.4;
+    pan.hist.push({ t, x: e.clientX, y: e.clientY });
+    if (pan.hist.length > 40) pan.hist.splice(0, pan.hist.length - 40);
     pan.x = e.clientX;
     pan.y = e.clientY;
     pan.t = t;
@@ -1890,22 +1922,43 @@ export async function mountEditor(root, docId, opts = {}) {
     if (pn.pull >= PULL_PX) { addPageAfter(pvs[pvs.length - 1]); return; }
     const now = performance.now();
     if ((p.type === 'touch' || readOnly) && pn.moved < 8 && now - pn.t0 < 350) { tapAt(e.clientX, e.clientY); return; }
-    if (snapPage(now - pn.t > 90 ? 0 : pn.vx, pn.i0)) return;
-    if (p.type !== 'touch' || now - pn.t > 90) return;
-    let vx = pn.vx, vy = pn.vy;
-    if (Math.hypot(vx, vy) < 0.15) return;
-    let last = now;
+    let { vx, vy } = panSpeed(pn, now, e.clientX, e.clientY);
+    if (snapPage(vx, pn.i0)) return;
+    if (p.type !== 'touch' && p.type !== 'pen') return;
+    if (Math.hypot(vx, vy) < 0.12) return;
+    // Flick again while it still glides the same way: the speeds add up, as on a phone, so a few quick flicks
+    // travel through many pages.
+    const c = pn.caught;
+    if (c && now - pn.t0 < 600) {
+      if (Math.sign(c.vy) === Math.sign(vy) && Math.abs(vy) > 0.3) vy += c.vy;
+      if (Math.sign(c.vx) === Math.sign(vx) && Math.abs(vx) > 0.3) vx += c.vx;
+    }
+    const sp = Math.hypot(vx, vy), MAXV = 12;
+    if (sp > MAXV) { vx *= MAXV / sp; vy *= MAXV / sp; }
+    flingGo(vx, vy);
+  }
+
+  // The glide after a flick: slows down like a phone's scrolling (0.998 a millisecond), so a fast flick
+  // runs through several pages and a gentle one only a little way.
+  function flingGo(vx, vy) {
+    stopInertia();
+    flingCut = null;
+    const f0 = fling = { vx, vy };
+    let last = performance.now();
     const step = () => {
-      const t = performance.now(), dt = Math.min(40, t - last);
+      if (fling !== f0 || destroyed) return;
+      const t = performance.now(), dt = Math.min(50, t - last);
       last = t;
       const bx = tx, by = ty;
-      tx += vx * dt;
-      ty += vy * dt;
+      tx += f0.vx * dt;
+      ty += f0.vy * dt;
       applyView();
-      const f = Math.pow(0.997, dt);
-      vx *= f;
-      vy *= f;
-      if (Math.hypot(vx, vy) < 0.02 || (tx === bx && ty === by)) { inertiaRaf = 0; return; }
+      const k = Math.pow(0.998, dt);
+      f0.vx *= k;
+      f0.vy *= k;
+      if (tx === bx) f0.vx = 0; // reached an end on that side
+      if (ty === by) f0.vy = 0;
+      if (Math.hypot(f0.vx, f0.vy) < 0.015) { inertiaRaf = 0; fling = null; return; }
       inertiaRaf = requestAnimationFrame(step);
     };
     inertiaRaf = requestAnimationFrame(step);

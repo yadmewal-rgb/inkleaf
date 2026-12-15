@@ -1585,7 +1585,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     }
     // side by side pages, and turning the iPad
     await reopen();
-    await c.ev(`${E.D}const d=await D.db.get('docs','${id}');for(let i=0;i<3;i++){const p=D.newPage(d.id,{w:d.w,h:d.h});await D.db.put('pages',p);d.pages.push(p.id);}d.modified=Date.now();await D.db.put('docs',d)`);
+    await c.ev(`${E.D}const d=await D.db.get('docs','${id}');for(let i=0;i<7;i++){const p=D.newPage(d.id,{w:d.w,h:d.h});await D.db.put('pages',p);d.pages.push(p.id);}d.modified=Date.now();await D.db.put('docs',d)`);
     await c.ev(`location.hash='#/'`); await closed();
     await c.ev(`${E.D}const d=await D.db.get('docs','${id}');const p=(await D.db.byDoc('${id}')).filter(x=>!d.pages.includes(x.id));return p.length`);
     await c.ev(`${E.D}const d=await D.db.get('docs','${id}');d.thumb=null;await D.db.put('docs',d)`);
@@ -1595,6 +1595,21 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await c.ev(`Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>'hidden'});document.dispatchEvent(new Event('visibilitychange'));delete document.visibilityState;`);
     const bgThumb = await until(() => c.ev(`${E.D}const d=await D.db.get('docs','${id}');return !!(d&&d.thumb)`), 5000);
     ok('the notebook picture is remade when the app goes to the background', bgThumb === true, bgThumb);
+    // vB40 (owner: "scrolling feels laggy and stops when I lift"): the speed of a flick is read from its last 0.1 s, not
+    // from the last tiny steps of the lifting finger; the glide runs on like a phone's; a touch during the glide stops it.
+    const fl = await c.ev(`${pointer(81, 'touch')}const w=document.querySelector('.world'),wait=ms=>new Promise(r=>setTimeout(r,ms));
+      const Y=()=>+(/translate\\([^,]+,\\s*(-?[\\d.]+)px/.exec(w.style.transform)||[0,0])[1];
+      const flick=async(pause)=>{let y=700;P('pointerdown',600,y);const t0=performance.now();for(let i=0;i<8;i++){y-=40;P('pointermove',600,y);await wait(10);}
+        o.v=+(320/(performance.now()-t0)).toFixed(2);
+        if(pause){await wait(pause);}else{for(let i=0;i<2;i++){y-=1;P('pointermove',600,y);await wait(8);}}P('pointerup',600,y);return Y();};
+      const o={};let a=await flick(0);await wait(1500);o.glide=Math.round(a-Y());o.v1=o.v;
+      await wait(3000);a=await flick(300);await wait(800);o.paused=Math.round(Math.abs(a-Y()));
+      await wait(200);a=await flick(0);await wait(250);P('pointerdown',600,500);P('pointerup',600,500);const s=Y();await wait(500);o.stopped=Math.round(Math.abs(s-Y()));o.ran=Math.round(a-s);
+      return o`);
+    // A phone-like glide covers about 475 x the finger's speed (px/ms) in 1.5 s; the old one about 120 x.
+    ok('a fast flick glides on after the finger lifts (several screens)', fl && fl.glide > 250 * fl.v1, fl);
+    ok('a finger that stops before lifting leaves the page still', fl && fl.paused < 5, fl);
+    ok('a touch during the glide stops it', fl && fl.ran > 100 && fl.stopped < 2, fl);
     await c.ev(more + `const m=[...document.querySelectorAll('.pop .mi')].find(b=>/^Pages: down/.test(b.textContent.trim()));m.click()`); await sleep(900);
     const where = () => c.ev(`await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const n=document.querySelector('.pageind').textContent.trim();const vr=document.querySelector('.vp').getBoundingClientRect();const pg=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50&&r.height>50);const mid=vr.left+vr.width/2;const off=Math.min(...pg.map(r=>Math.abs(r.left+r.width/2-mid)));return {n,off:Math.round(off)}`);
     const a = await where();
