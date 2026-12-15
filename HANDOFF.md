@@ -1,6 +1,12 @@
 # Handoff
 
-**Newest, 2026-12-15, by Claude Code. State: vB38 LIVE; vB39 (96bbb74) + vB40 (28663c7) committed LOCALLY, NOT pushed.**
+**Newest, 2026-12-15, by Claude Code. State: vB39 + vB40 LIVE** (ecae9a0, owner: "yes run it and publish"; FULL CHECK
+378/378 in the owner's Chrome, `after-publish` ALL GOOD). Same flick: glide 1,090 px (old code ~370), frames ~17 ms.
+After the first full run: glide moves up to 100 ms per slow frame (was 50), speed window 0.08 s; check's last finger
+steps now come at once (Windows timers ~15 ms made them 45 ms); data meter check: only x.test gets the 300 KB answer
+(a background sync request in the same moment doubled "down": it was the check, not the app).
+**Next:** owner tries fast finger scrolling on the iPad/phone (Reload first) and says if it is smooth now.
+
 Owner: "scrolling feels laggy and stops when I lift; it should scroll smoothly when I scroll fast to move multiple pages".
 vB40 (editor.js `panSpeed`, `flingGo`, `updateVisible` look-ahead): flick speed from the last 0.1 s of the path (the old
 smoothing read the lifting finger's tiny last steps and killed the glide), friction 0.998/ms, flicks in a row add up, a touch
