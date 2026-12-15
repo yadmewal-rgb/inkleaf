@@ -1,5 +1,15 @@
 # Handoff
 
+**Newest, 2026-12-15, by Claude Code. State: vB38 LIVE; vB39 (96bbb74) + vB40 (28663c7) committed LOCALLY, NOT pushed.**
+Owner: "scrolling feels laggy and stops when I lift; it should scroll smoothly when I scroll fast to move multiple pages".
+vB40 (editor.js `panSpeed`, `flingGo`, `updateVisible` look-ahead): flick speed from the last 0.1 s of the path (the old
+smoothing read the lifting finger's tiny last steps and killed the glide), friction 0.998/ms, flicks in a row add up, a touch
+during a glide only stops it, pages ahead drawn 1 screen early (tablets: was 0.25) and less kept behind. 3 new checks in
+the writing part; the glide check fails with the old code (370 px vs > 665). Hidden-Chrome writing part: all pass except
+"the data meter counts..." (fails with the old code too there: background traffic). Not felt on a real iPad/phone yet.
+**Next:** owner's OK -> `tests/check.cmd` in the owner's Chrome (Chrome in front, laptop left alone), push vB39+vB40
+together, `tests/after-publish.cmd`; then the owner tries fast scrolling on the iPad and says if it is smooth.
+
 **Last, 2026-12-12, by Claude Code. State: vB38 LIVE; vB39 committed LOCALLY (96bbb74), NOT pushed.** Owner: "not working,
 leave it, if you put any code lines in app then you can remove those for FOLLOW". vB39 = js/voice.js exactly as before vB37
 (Follow only on notes with saved places, as built in vB34) + the vB37 check removed; the vB38 tap check now scrolls with
