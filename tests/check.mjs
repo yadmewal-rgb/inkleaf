@@ -2113,6 +2113,17 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       await until(async () => await cards() > 0, 8000);
       ok('the new device\'s library shows the notebooks (vB47)', await cards() > 0, await cards() + ' cards');
       await c.ev(`document.getElementById('nc').remove()`);
+      // vB48: the notebook open on screen comes first (pages of another device that starts with sync off, then on)
+      const s4 = await auth(me, 'owner');
+      await c.ev(`const o=indexedDB.open('inkleaf-dd${run}',1);await new Promise((r,j)=>{o.onupgradeneeded=()=>{const d=o.result;for(const n of ['folders','docs','assets'])d.createObjectStore(n,{keyPath:'id'});d.createObjectStore('pages',{keyPath:'id'}).createIndex('docId','docId');d.createObjectStore('meta',{keyPath:'k'});};o.onsuccess=r;o.onerror=j;});const t=o.result.transaction('meta','readwrite');t.objectStore('meta').put({k:'cloud',v:${JSON.stringify(s4)}});t.objectStore('meta').put({k:'cloudServer',v:'${API}'});t.objectStore('meta').put({k:'sync',v:{off:true}});await new Promise(r=>t.oncomplete=r);o.result.close();
+        const f=document.createElement('iframe');f.id='nd';f.style.cssText='width:600px;height:500px;position:fixed;left:0;bottom:0;opacity:.01';f.src='/?profile=dd${run}';document.body.append(f);`);
+      await until(() => on('nd', `return !!document.querySelector('.lib-head')`).catch(() => false), 15000);
+      await on('nd', `${E.D}window.__pullLog=[];const S=await import('/js/sync.js');S._focusDoc('${three}');await D.db.setMeta('sync',{});await S.initSync();`);
+      const log = () => on('nd', `return JSON.stringify(window.__pullLog||[])`).then(JSON.parse).catch(() => []);
+      await until(async () => (await log()).length >= 16, 15000);
+      const first = (await log()).slice(0, 4);
+      ok('a new device fetches the pages of the notebook open on screen first (vB48)', first.length === 4 && first.every(d => d === three), JSON.stringify(first.map(d => names[d] || d)));
+      await c.ev(`document.getElementById('nd').remove()`);
     }
     const whole = await on('b', `let n=0;const g=IDBObjectStore.prototype.getAll;IDBObjectStore.prototype.getAll=function(...a){if(this.name==='pages'&&!a[1])n++;return g.apply(this,a);};
       try{const S=await import('/js/sync.js'),H=await import('/js/hwsearch.js');${E.D}await S.syncNow(false);await D.purgeTrash(false);await H.indexAll();}finally{IDBObjectStore.prototype.getAll=g;}return n;`);

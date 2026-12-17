@@ -23,7 +23,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB47';
+export const APP_VER = 'vB48';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -1994,7 +1994,27 @@ async function pool(n, items, fn) {
 // records to fetch. They came one by one (~0.8 s each = ~53 min) and the library was redrawn only at the very end.
 // Now the whole list is read first (a few calls), folders and notebooks come before pages, 8 at a time, the library
 // is redrawn as they arrive, and what has arrived is remembered after each step (a reload carries on, no fresh start).
-const PULL_AT_ONCE = 8, PULL_STEP = 120;
+const PULL_AT_ONCE = 8, PULL_STEP = 48;
+let focusFolder = null; // the folder open in the library (vB48)
+export const _focusDoc = id => { openDocs.add(id); }; // the check: as if this notebook were open
+// What to fetch first: page id -> place for the notebook(s) open in the editor, notebook id -> after them for the rest
+// of that notebook and for notebooks in the open folder (and its subfolders).
+async function focusOrder() {
+  const order = new Map();
+  let n = 0;
+  for (const id of openDocs) {
+    const d = await db.get('docs', id).catch(() => null);
+    for (const pid of (d && d.pages) || []) if (!order.has(pid)) order.set(pid, n++);
+    order.set(id, 1e6);
+  }
+  if (focusFolder) {
+    const folders = await db.all('folders').catch(() => []);
+    const inside = new Set([focusFolder]);
+    for (let grew = true; grew;) { grew = false; for (const f of folders) if (f.parentId && inside.has(f.parentId) && !inside.has(f.id)) { inside.add(f.id); grew = true; } }
+    for (const d of await db.all('docs').catch(() => [])) if (!d.deleted && inside.has(d.folderId) && !order.has(d.id)) order.set(d.id, 2e6);
+  }
+  return order;
+}
 async function pullChanges() {
   let changed = false;
   const list = [];
@@ -2010,12 +2030,29 @@ async function pullChanges() {
   const recs = items.filter(it => it.k !== 'a' && !(st[it.k + '_' + it.id] && st[it.k + '_' + it.id].s === it.s));
   const many = recs.length > 40; // a new device (or a long time away): show progress
   let done = 0, shownAt = Date.now();
-  for (let i = 0; i < recs.length; i += PULL_STEP) {
-    const part = recs.slice(i, i + PULL_STEP);
+  // vB48 (owner: "focus on the notebook or folder open on screen first"): before each step, pages of the notebook
+  // open in the editor (in its own page order), then of notebooks in the folder open in the library, jump the queue.
+  const docOf = it => { if (it.k !== 'p') return null; try { return JSON.parse(it.info || '{}').docId || null; } catch { return null; } };
+  const left = recs.slice();
+  while (left.length) {
+    let part = [];
+    const firstPage = left.findIndex(it => it.k === 'p');
+    if (firstPage !== 0) part = left.splice(0, Math.min(PULL_STEP, firstPage < 0 ? left.length : firstPage));
+    else {
+      const order = await focusOrder();
+      if (order.size) {
+        const want = left.filter(it => order.has(docOf(it)) || order.has(it.id));
+        want.sort((x, y) => (order.get(x.id) ?? order.get(docOf(x)) ?? 1e9) - (order.get(y.id) ?? order.get(docOf(y)) ?? 1e9));
+        part = want.slice(0, PULL_STEP);
+      }
+      if (!part.length) part = left.slice(0, PULL_STEP); // a step is only the open notebook's pages while it has any left
+      const took = new Set(part);
+      for (let i = left.length - 1; i >= 0; i--) if (took.has(left[i])) left.splice(i, 1);
+    }
     // folders before notebooks before pages: a step never mixes a kind with the ones before it still running
     const kinds = [...new Set(part.map(it => it.k))];
     for (const k of kinds) {
-      await pool(PULL_AT_ONCE, part.filter(it => it.k === k), async it => { if (await applyRemote(it)) changed = true; done++; });
+      await pool(PULL_AT_ONCE, part.filter(it => it.k === k), async it => { if (await applyRemote(it)) changed = true; done++; if (window.__pullLog && it.k === 'p') window.__pullLog.push(docOf(it)); });
     }
     saveState(); // remembered: after a reload these are not fetched again
     if (many) {
@@ -2464,6 +2501,7 @@ export async function initSync() {
     bus.on('editor-close', id => { openDocs.delete(id); if (liveShared.delete(id)) syncLiveSocket(); schedule(); annSoon(); sweepSoon(); }); // annotated PDF in Drive, soon after
     sweepSoon(); // links of deleted voice notes end
     bus.on('folder-open', async folderId => {
+      focusFolder = folderId || null; // vB48: its notebooks' pages are fetched first
       try {
         const docs = new Set((await db.all('docs')).filter(d => !d.deleted && !d.trashed && (folderId ? d.folderId === folderId : true)).map(d => d.id));
         await fetchMissingFiles((await db.pageList()).filter(p => docs.has(p.docId)), true); // Prioritize open folder's notebooks
