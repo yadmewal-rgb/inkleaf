@@ -2085,7 +2085,13 @@ export async function mountLibrary(root, folderId, opts = {}) {
     if (await promptImportPdf(f, folderId)) render();
   });
 
-  const offs = [bus.on('synced', render), bus.on('sync-status', showSync), bus.on('sync-targets', updateSyncMarks), ...badgeOffs];
+  const onSynced = () => {
+    fetchSharedWithMe().then(sh => {
+      if (Array.isArray(sh)) sharedItems = sh;
+      render();
+    }).catch(() => render());
+  };
+  const offs = [bus.on('synced', onSynced), bus.on('sync-status', showSync), bus.on('sync-targets', updateSyncMarks), ...badgeOffs];
   showSync(syncStatus());
   purgeTrash(false).catch(e => console.warn('Bin clean-up failed', e));
   bus.emit('folder-open', folderId);

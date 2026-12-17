@@ -23,7 +23,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB40';
+export const APP_VER = 'vB41';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -982,14 +982,14 @@ async function sendSharedToCf(docId) {
   const stamp = pages.reduce((m, p) => Math.max(m, p.modified || 0), doc.modified || 0);
   if (sharedSent.get(docId) === stamp) return;
   const onCf = (k, r) => !!st[k + '_' + r.id] && st[k + '_' + r.id].lm === r.modified;
+  const assetIds = new Set();
   for (const p of pages) {
-    const ids = new Set();
-    if (p.pdf && p.pdf.a) ids.add(p.pdf.a);
-    if (p.bg && p.bg.a) ids.add(p.bg.a);
-    for (const it of p.items || []) if (it.t === 'im' && it.a) ids.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) ids.add(q.a); else if (it.t === 'vo' && it.sh && it.a) ids.add(it.a); // "Only me" voice notes: not for friends
-    for (const id of ids) await assetToCf(id);
-    if (!onCf('p', p)) await pushRecordCf('p', p);
+    if (p.pdf && p.pdf.a) assetIds.add(p.pdf.a);
+    if (p.bg && p.bg.a) assetIds.add(p.bg.a);
+    for (const it of p.items || []) if (it.t === 'im' && it.a) assetIds.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) assetIds.add(q.a); else if (it.t === 'vo' && it.sh && it.a) assetIds.add(it.a); // "Only me" voice notes: not for friends
   }
+  await pool(6, [...assetIds], id => assetToCf(id));
+  await pool(6, pages.filter(p => !onCf('p', p)), p => pushRecordCf('p', p));
   const d = (await db.get('docs', docId)) || doc;
   if (!onCf('d', d)) await pushRecordCf('d', d);
   saveState();
@@ -2129,12 +2129,18 @@ export async function pushDoc(docId, only) {
     const pages = only
       ? (await Promise.all([...only].map(id => db.get('pages', id)))).filter(p => p && p.docId === docId)
       : await db.byDoc(docId);
+    const sharedDrive = viaDrive() && serviceOk('share') && await isSharedDoc(docId);
+    const cfAssets = new Set();
     for (const p of pages) {
       if (p.deleted) continue;
-      if (p.pdf && !st['a_' + p.pdf.a]) queueAsset(p.pdf.a, 'up', false, docId);
-      if (p.bg && !st['a_' + p.bg.a]) queueAsset(p.bg.a, 'up', false, docId);
-      for (const it of p.items || []) for (const id of itemFiles(it)) if (!st['a_' + id]) queueAsset(id, 'up', false, docId);
+      if (p.pdf && !st['a_' + p.pdf.a]) { queueAsset(p.pdf.a, 'up', false, docId); if (sharedDrive) cfAssets.add(p.pdf.a); }
+      if (p.bg && !st['a_' + p.bg.a]) { queueAsset(p.bg.a, 'up', false, docId); if (sharedDrive) cfAssets.add(p.bg.a); }
+      for (const it of p.items || []) for (const id of itemFiles(it)) if (!st['a_' + id]) {
+        queueAsset(id, 'up', false, docId);
+        if (sharedDrive && (it.t !== 'vo' || it.sh)) cfAssets.add(id);
+      }
     }
+    if (cfAssets.size) await pool(6, [...cfAssets], id => assetToCf(id).catch(() => {}));
     for (const p of pages) if (unsent('p', p)) await pushRecord('p', p);
     const doc = await db.get('docs', docId);
     if (doc && unsent('d', doc)) await pushRecord('d', doc);
@@ -2367,6 +2373,9 @@ export async function syncNow(interactive = false) {
     try { await driveDirect(); toast('Google Drive connected directly for about an hour.'); } catch (e) { toast(e.message, 6000); return; }
   }
   const ok = await fullRun(interactive);
+  if (interactive && ready() && serviceOk('view')) {
+    fetchSharedWithMe(true).then(() => bus.emit('synced')).catch(() => {});
+  }
   if (ok && interactive) toast('Synced');
   openLive();
   schedule();
@@ -2393,7 +2402,14 @@ export async function initSync() {
     bus.on('db-write', w => {                                                     // something was saved locally
       writeSeq++;
       if (w && w.s === 'assets') for (const id of w.ids || []) readyAssets.delete(id);
-      if (w && w.s === 'docs' && docFolderMap) for (const id of w.ids || []) staleDocMeta.add(id);
+      if (w && w.s === 'docs') {
+        if (docFolderMap) for (const id of w.ids || []) staleDocMeta.add(id);
+        for (const id of w.ids || []) {
+          db.get('docs', id).then(async d => {
+            if (d && d.deleted && await isSharedDoc(id)) stopLiveShare(id).catch(() => {});
+          }).catch(() => {});
+        }
+      }
       if (w && w.s === 'folders' && folderParentMap) for (const id of w.ids || []) staleFolderMeta.add(id);
       if (savedPages && w && w.s === 'pages') for (const id of w.ids) savedPages.add(id);
       if (w && w.s === 'folders') for (const id of w.ids || []) savedFolders.add(id);
@@ -2835,6 +2851,21 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
   want.sort((a, b) => (order.has(a.id) ? order.get(a.id) : 1e9) - (order.has(b.id) ? order.get(b.id) : 1e9));
   const total = want.length;
   let done = 0, failed = 0, firstDone = !onFirst;
+  const pendingAssets = new Map(); // aid -> Promise: avoid downloading the same PDF/image multiple times in parallel
+  const ensureAsset = (aid, pageId) => {
+    if (!pendingAssets.has(aid)) {
+      const p = (async () => {
+        const curAsset = await db.get('assets', aid);
+        if (curAsset && curAsset.data) return true;
+        const aBlob = await fetchBlob('a', aid, pageId);
+        await db.put('assets', { id: aid, data: aBlob.bytes.buffer.slice(aBlob.bytes.byteOffset, aBlob.bytes.byteOffset + aBlob.bytes.byteLength), mime: aBlob.info.mime || 'application/octet-stream', name: aBlob.info.name || '' }, true);
+        tell('a', { id: aid });
+        return true;
+      })().finally(() => pendingAssets.delete(aid));
+      pendingAssets.set(aid, p);
+    }
+    return pendingAssets.get(aid);
+  };
   const getPage = async pr => {
     try {
       const pBlob = await fetchBlob('p', pr.id);
@@ -2843,22 +2874,16 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
       if (pageData.pdf && pageData.pdf.a) assetIds.add(pageData.pdf.a);
       if (pageData.bg && pageData.bg.a) assetIds.add(pageData.bg.a);
       for (const it of pageData.items || []) if (it.t === 'im' && it.a) assetIds.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) assetIds.add(q.a);
+      let assetFailed = false;
       for (const aid of assetIds) {
-        const curAsset = await db.get('assets', aid);
-        if (!curAsset || !curAsset.data) {
-          try {
-            const aBlob = await fetchBlob('a', aid, pr.id);
-            await db.put('assets', { id: aid, data: aBlob.bytes.buffer.slice(aBlob.bytes.byteOffset, aBlob.bytes.byteOffset + aBlob.bytes.byteLength), mime: aBlob.info.mime || 'application/octet-stream', name: aBlob.info.name || '' }, true);
-            tell('a', { id: aid });
-          } catch { /* the page shows without it; fetched again next time */ }
-        }
+        try { await ensureAsset(aid, pr.id); } catch { assetFailed = true; }
       }
       // vB15: writing done here and not sent yet is merged in, not overwritten (and goes to the owner afterwards)
       const L = await db.get('pages', pr.id);
       const unsentHere = L && !L.deleted && seen.m[pr.id] != null && L.modified !== seen.m[pr.id];
       const m = unsentHere ? mergePage(L, pageData) : pageData;
       if (m !== L) await db.put('pages', m, true);
-      seen.p[pr.id] = pr.s;
+      if (!assetFailed) seen.p[pr.id] = pr.s; // only mark page as synced when its PDF/images also arrived
       if (m === pageData) seen.m[pr.id] = pageData.modified; else if (seen.m[pr.id] === m.modified) seen.m[pr.id] = -1;
       if (m !== L) tell('p', m);
     } catch (e) {

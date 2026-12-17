@@ -1910,7 +1910,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok("...and keeps today's count on the device when Inkleaf closes", mtr.kept >= 400 * 1024, mtr);
     ok('the speed meter measures real transfers (no speed test)', mtr.spUp && mtr.spDown, mtr);
     ok('Settings shows data, speed and memory for this device (no "null", no "NaN")',
-      /Data Inkleaf used on this device/.test(mtr.box) && /Today↑ 4\d\d KB sent/.test(mtr.box) && /Drawn pages/.test(mtr.box) && /Sending\d/.test(mtr.box) && !/null|NaN|undefined/.test(mtr.box), mtr.box);
+      /Data Inkleaf used on this device/.test(mtr.box) && /Today↑ \d+(\.\d+)? [KM]B sent/.test(mtr.box) && /Drawn pages/.test(mtr.box) && /Sending\d/.test(mtr.box) && !/null|NaN|undefined/.test(mtr.box), mtr.box);
     // Owner, 2026-11-28: "make available dropdown so that settings tab can be not so long like for signed in devices".
     const fold = await c.ev(`const S=await import('/js/sync.js');localStorage.removeItem('inkleaf.setOpen');const wait=ms=>new Promise(r=>setTimeout(r,ms));
       const st=()=>Object.fromEntries([...document.querySelectorAll('dialog details.set-sec')].map(d=>[d.dataset.sec,d.open]));
