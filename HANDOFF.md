@@ -1,6 +1,19 @@
 # Handoff
 
-**Newest, 2026-12-17 12:00 IST, by agy (Antigravity). State: vB43 LIVE** (`bcb61da`, FULL CHECK **379/379** in the owner's Chrome, `tests/after-publish.cmd` **ALL GOOD**).
+**Newest, 2026-12-17 14:44 IST, by agy (Antigravity). State: vB44 LIVE** (`e70d1cf`, FULL CHECK **376/376** in the owner's Chrome, `tests/after-publish.cmd` **ALL GOOD**).
+- **Owner's words:** "Okay, for now, you can slim down it. Also, there are many features which I am not going to use. So, we can also remove those also." -> "You can remove second [Flashcards], also eight [GoodNotes import]" -> "One more thing. You can remove keyboard shortcuts also." -> "ok" (run check & push).
+- **Done (pushed in `e70d1cf`):**
+  - Removed **Flashcards** (`js/flashcards.js` deleted; removed buttons/menus/auto-cards from `js/editor.js`, `js/editor-consts.js`, `sw.js`, `tests/check.mjs`) and **GoodNotes import** (`js/goodnotes.js` deleted; removed from `js/library.js`, `sw.js`).
+  - Removed **keyboard shortcuts** (`onKey`, `onKeyUp`, `byKey`, `spaceDown` in `js/editor.js`), keeping only `Escape` (`onEsc`) to close selections/find/fullscreen and `onNativePaste`; updated `tests/check.mjs` to click toolbar/menu buttons instead of pressing keys.
+  - **Lazy-loaded heavy modules at startup** (`js/app.js`, `js/library.js`, `js/editor.js`, `js/util.js`): `scan.js`, `export.js`, `studyguide.js`, `voicelist.js`, `pomodoro.js`, `voice.js` recovery, `deepindex.js` auto-start, and `spellcheck.js` + `vendor/words/en.txt` (skipped completely on read-only devices).
+  - **Tightened iPad canvas memory:** `MAXPX` lowered to `3.2e6` and `REGION_PX` to `4e6` on `COARSE` devices (`js/editor-consts.js`), and capped active rendered pages on `COARSE` devices to `6` in `updateVisible()` (`js/editor.js`).
+  - Bumped version to `vB44` in `sw.js` and `js/sync.js`.
+- **What is live:** **vB44** (`e70d1cf`) on both GitHub Pages (`inkleaf-vB44`) and Cloudflare Worker (`ALL GOOD`).
+- **Next / what the owner must do:** Reload Inkleaf on your iPad and your friends' iPads to **vB44** (check **Settings** at the bottom), then test opening, zooming, and scrolling a heavy PDF to see if hangs and blank pages are gone.
+
+---
+
+**Earlier, 2026-12-17 12:00 IST, by agy (Antigravity). State: vB43 LIVE** (`bcb61da`, FULL CHECK **379/379** in the owner's Chrome, `tests/after-publish.cmd` **ALL GOOD**).
 - **Owner's words:** "no data , all pages synced" (with screenshot of friend's Android phone showing `PYQ Constitutional.`, `3 / 362` blank white pages, `Data today ↑21 MB ↓68 MB · Pages 163 MB`).
 - **Done (pushed in `bcb61da`):**
   - `fetchLiveDoc` (`js/sync.js`): checks `hasAsset(aid)` even on already-seen pages (`seen.p[pr.id] === pr.s`), collects any missing PDF/image assets into `missingAssets`, and downloads them via `ensureAsset` so friends who previously cached blank pages automatically recover the missing PDF.
