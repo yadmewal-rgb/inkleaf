@@ -1,6 +1,6 @@
 # Handoff
 
-**Newest, 2026-12-17 night, by Claude Code. State: vB47 LOCAL, not pushed** (1c970f3; quick check 110/110; full check.cmd NOT run yet). Live is still vB46.
+**Newest, 2026-12-17 night, by Claude Code. State: vB47 LIVE** (pushed a030a34 on the owner's "yes run the check and publish"; FULL CHECK 385/385, after-publish ALL GOOD).
 - **Owner's words:** "signed in on a new browser, not syncing even after 20 minutes" -> "chrome on ipad and in safari also, no notebooks showing at all".
 - **Cause (measured with the owner's own account from the laptop):** the server holds everything (4,625 changes: 36 notebooks, 7 folders, 3,870 pages, 712 files). A new device fetched every record ONE BY ONE (~0.8 s each = ~53 min, longer on iPad), and the library was redrawn only after the very end; cursor/state saved only at the end, so a closed/reloaded iPad tab started over. Not the Cloudflare limit (2% rows read), not "Google Drive only" (laptop is on Auto).
 - **vB47 (sync.js pullChanges):** reads the whole change list first (~10 calls), folders, then notebooks, then pages, 8 at a time (measured: ~0.1 s per record -> ~6 min for the whole library; notebooks appear within seconds), saves progress after every 120 records, redraws the library while it goes, status "Getting your notebooks: X of Y". New check in "two devices": a third, newly signed-in device gets 4/16 and shows the cards.
