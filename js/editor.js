@@ -1584,7 +1584,7 @@ export async function mountEditor(root, docId, opts = {}) {
   function startPointerHold(e) {
     clearPointerHold();
     if (e.button !== 0 || (e.buttons & 34)) return; // the pen's barrel button and eraser end erase, they never open the menu
-    holdPos = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    holdPos = { x: e.clientX, y: e.clientY, id: e.pointerId, slack: e.pointerType === 'touch' ? 12 : 8 };
     holdTimer = setTimeout(() => {
       if (holdPos) {
         const { x, y, id } = holdPos;
@@ -1597,7 +1597,7 @@ export async function mountEditor(root, docId, opts = {}) {
   }
 
   function checkPointerHoldMove(e) {
-    if (holdPos && Math.hypot(e.clientX - holdPos.x, e.clientY - holdPos.y) > 7) {
+    if (holdPos && Math.hypot(e.clientX - holdPos.x, e.clientY - holdPos.y) > holdPos.slack) { // a finger shakes more than a pen
       clearPointerHold();
     }
   }
@@ -3110,7 +3110,8 @@ export async function mountEditor(root, docId, opts = {}) {
   }
 
   // The groups of words of a page (PDF text read, handwriting index, and cached/on-demand photo OCR), and the word at a point.
-  async function textAt(pv, cx, cy, isStale = null) {
+  // ocrLater (holds): a photo not read yet is read in the background and 'later' is returned at once.
+  async function textAt(pv, cx, cy, isStale = null, ocrLater = false) {
     const pg = pv.page, [px, py] = toPage(pv, cx, cy);
     if (px < -10 || py < -10 || px > pg.w + 10 || py > pg.h + 10) return null;
     let t = null, hw = pg.hw || null;
@@ -3134,7 +3135,13 @@ export async function mountEditor(root, docId, opts = {}) {
       if (!(await pdfPatchHasContent(pg, px, py))) return null;
     }
     try {
-      const lines = await ensureTargetOcr(pg, tg);
+      const ocrP = ensureTargetOcr(pg, tg);
+      // a hold waits at most 2.5 s for the photo to be read; then the menu opens and the reading goes on
+      const lines = ocrLater ? await Promise.race([ocrP, new Promise(r => setTimeout(() => r('later'), 2500))]) : await ocrP;
+      if (lines === 'later') {
+        ocrP.then(l => { if (l && l.length && !destroyed) toast('The words in this photo are ready: hold again to select them.', 2800); }).catch(() => {});
+        return 'later';
+      }
       if (isStale && isStale()) return null;
       if (lines && lines.length) {
         imgOcr.push({ box: tg.box, lines, bg: tg.bg });
@@ -3147,13 +3154,18 @@ export async function mountEditor(root, docId, opts = {}) {
     }
   }
 
+  // 2026-12-17 (owner: "sometimes tap and hold does not work", on every device): a photo not read yet was sent to Gemini
+  // and the menu waited for the answer (the top model sometimes never answered). Now a photo is read in the background and
+  // the menu opens at once; PDF text and handwriting are still waited for, at most HOLD_WAIT.
+  const HOLD_WAIT = 6000;
   async function holdAt(x, y, pid) {
     const myHold = holdGen;
     measure();
     const pv = pvAt(x, y);
-    const hit = pv ? await textAt(pv, x, y, () => holdGen !== myHold || destroyed).catch(() => null) : null;
+    const textP = pv ? textAt(pv, x, y, () => destroyed, true).catch(() => null) : Promise.resolve(null);
+    const hit = await Promise.race([textP, new Promise(r => setTimeout(() => r('slow'), HOLD_WAIT))]);
     if (destroyed || holdGen !== myHold) return;
-    if (hit) { startTextSel(pv.page, hit.group, hit.i, pid); return; }
+    if (hit && hit !== 'slow' && hit !== 'later') { startTextSel(pv.page, hit.group, hit.i, pid); return; }
     if (!readOnly) openCanvasContextMenu(x, y);
   }
 

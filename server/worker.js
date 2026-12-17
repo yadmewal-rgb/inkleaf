@@ -1381,14 +1381,17 @@ Return ONLY the valid JSON array without commentary or code fences.`;
       if (image) parts.push({ inline_data: { mime_type: mimeType, data: image } });
       const payload = { contents: [{ parts }], generationConfig: { temperature: 0.2 } };
       if (isSearch && !body.noGround) payload.tools = [{ google_search: {} }]; // noGround: Google refused live search (2026-12-17)
+      // at most 15 s a model (2026-12-17: the top model sometimes did not answer at all)
       const ask = m => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
+        signal: globalThis.AbortSignal.timeout(15000),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
       try {
-        let res = await ask(model);
-        if (!res.ok && model !== 'gemini-3.5-flash-lite') res = await ask('gemini-3.5-flash-lite');
+        let res = isSearch ? null : await ask(model).catch(() => null); // search: straight to the fast Lite model
+        if (res && !res.ok) res = null;
+        if (!res) res = await ask('gemini-3.5-flash-lite');
         if (!res.ok) return json({ error: 'gemini-failed', detail: (await res.text().catch(() => '')).slice(0, 200) }, 502);
         this.recordOcr(1);
         const j = await res.json();

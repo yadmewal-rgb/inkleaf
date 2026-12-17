@@ -1096,7 +1096,8 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       const cv=document.createElement('canvas');cv.width=300;cv.height=120;const g=cv.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,300,120);g.fillStyle='#111';g.font='24px sans-serif';g.fillText('Photosynthesis converts light',15,40);
       const buf=await (await new Promise(r=>cv.toBlob(r,'image/png'))).arrayBuffer();
       const aid='im_ocr_1';await D.db.put('assets',{id:aid,mime:'image/png',name:'p.png',data:buf,modified:now});
-      p.modified=now;p.items=[{id:'im1',t:'im',a:aid,x:60,y:100,w:300,h:120,z:1,m:now}];
+      await D.db.put('assets',{id:'im_ocr_2',mime:'image/png',name:'p2.png',data:buf.slice(0),modified:now});
+      p.modified=now;p.items=[{id:'im1',t:'im',a:aid,x:60,y:100,w:300,h:120,z:1,m:now},{id:'im2',t:'im',a:'im_ocr_2',x:60,y:420,w:300,h:120,z:2,m:now}];
       await D.db.put('pages',p);
       // Also make a 1-page image-only PDF (zero embedded text layer) to verify selecting text from a photo inside a PDF.
       const pd=await window.PDFLib.PDFDocument.create();const pg=pd.addPage([595,842]);const emb=await pd.embedPng(buf);
@@ -1168,6 +1169,48 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
       }`);
     ok('holding on a pasted photo or PDF photo selects words in blue, copies them, and caches OCR for instant reuse', imRes.ocrCalls === 1 && imRes.firstClip === 'Photosynthesis converts light' && imRes.hasSecond && pdfImRes.pdfOcrCalls === 1 && pdfImRes.pdfPhotoHit, { imRes, pdfImRes });
+    // 2026-12-17 (owner: "sometimes tap and hold does not work", every device): reading a photo took long (Gemini's top
+    // model sometimes never answered) and the hold menu waited for it. Now the menu opens at once, the words come later.
+    await c.ev(noPops + `location.hash='#/d/${imDoc.imDoc}'`);
+    await until(() => c.ev(`return [...document.querySelectorAll('.world > *')].some(e=>e.getBoundingClientRect().width>50)`), 5000);
+    const slowHold = await c.ev(`${E.D}const pg=(await D.db.byDoc('${imDoc.imDoc}'))[0];
+      const pr=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50)[0],k=pr.width/pg.w;
+      const x=pr.left+(60+300*0.18)*k,y=pr.top+(420+120*0.22)*k,v=document.querySelector('.vp');
+      const o=t=>({pointerId:16,pointerType:'pen',pressure:.5,clientX:x,clientY:y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true});
+      const realFetch=window.fetch,oldKey=localStorage.getItem('inkleaf.geminiKey');
+      localStorage.setItem('inkleaf.geminiKey','test-key-slow');
+      window.fetch=async(u,op)=>{u=String(u);
+        if(/generativelanguage\\.googleapis/.test(u)){await new Promise(r=>setTimeout(r,3000));
+          return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify([{t:'Photosynthesis converts light',b:[100,50,350,900]}])}]}}]}),{status:200,headers:{'Content-Type':'application/json'}});}
+        return realFetch(u,op);};
+      const wait=async(f,n=40)=>{for(let i=0;i<n;i++){const r=f();if(r)return r;await new Promise(r=>setTimeout(r,100));}return null;};
+      document.querySelectorAll('.toast').forEach(t=>t.remove());
+      try{
+        const t0=performance.now();
+        v.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown')));
+        const menu=await wait(()=>document.querySelector('.pop'),45);const ms=Math.round(performance.now()-t0);
+        v.dispatchEvent(new PointerEvent('pointerup',o('pointerup')));
+        const sel=!!document.querySelector('.tsel-run');
+        const ready=await wait(()=>[...document.querySelectorAll('.toast')].some(t=>/hold again to select/.test(t.textContent)),60);
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));document.querySelector('.pop')?.remove();
+        return {menu:!!menu,ms,sel,ready:!!ready};
+      }finally{window.fetch=realFetch;if(oldKey===null)localStorage.removeItem('inkleaf.geminiKey');else localStorage.setItem('inkleaf.geminiKey',oldKey);}`);
+    ok('holding opens the menu within about 3 seconds even while a photo is still being read; then it says the words are ready', slowHold.menu && slowHold.ms < 3800 && !slowHold.sel && slowHold.ready, slowHold);
+    await c.ev(noPops + `location.hash='#/d/${imDoc.scanDoc}'`); // back to the scanned PDF, which the checks below hold on
+    await until(() => c.ev(`return [...document.querySelectorAll('.world > *')].some(e=>e.getBoundingClientRect().width>50)`), 5000);
+    // 2026-12-17 (owner: search stayed on "Looking it up..."): a Gemini model that gives no answer is left after a time limit
+    const slowAi = await c.ev(`const L=await import('/js/lookup.js');const realFetch=window.fetch,oldKey=localStorage.getItem('inkleaf.geminiKey');
+      localStorage.setItem('inkleaf.geminiKey','test-key-hang');window.__geminiWait=400;const asked=[];
+      window.fetch=async(u,op)=>{u=String(u);
+        if(/generativelanguage\\.googleapis/.test(u)){const m=u.match(/models\\/([^:]+):/)[1];asked.push(m);
+          if(m==='gemini-4-hydrogen')return new Promise((res,rej)=>op.signal.addEventListener('abort',()=>rej(new DOMException('stop','AbortError'))));
+          return new Response(JSON.stringify({candidates:[{content:{parts:[{text:'A quick answer.'}]}}]}),{status:200,headers:{'Content-Type':'application/json'}});}
+        return realFetch(u,op);};
+      try{const t0=performance.now();const a=await L.askAi('meaning','habeas corpus');const ms=Math.round(performance.now()-t0);
+        localStorage.setItem('inkleaf.groundOff',String(Date.now()));asked.length=0;const s2=await L.webSearch('habeas corpus');
+        return {a,ms,search:s2.text,firstSearchModel:asked[0]};}
+      finally{window.fetch=realFetch;delete window.__geminiWait;localStorage.removeItem('inkleaf.groundOff');if(oldKey===null)localStorage.removeItem('inkleaf.geminiKey');else localStorage.setItem('inkleaf.geminiKey',oldKey);}`);
+    ok('a Gemini model that does not answer is left after the time limit; search without Google goes straight to a fast Lite model', slowAi.a === 'A quick answer.' && slowAi.ms < 3000 && slowAi.search === 'A quick answer.' && /lite/.test(slowAi.firstSearchModel || ''), slowAi);
     // vB22: Ask AI on selected text + Ask AI about a page + AI usage counter
     const askRes = await c.ev(`${E.D}const H=await import('/js/hwsearch.js');
       const pg=(await D.db.byDoc('${imDoc.imDoc}'))[0];

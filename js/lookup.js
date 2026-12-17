@@ -6,7 +6,7 @@
 // - search:    Google Search via Gemini grounding (with clickable source links), or Wikipedia summary + picture
 import { countedFetch } from './meters.js';
 import { call } from './sync.js';
-import { getActiveHwModel, reportDirectAi, noteGeminiRefusal, nextUsableModel } from './hwsearch.js';
+import { getActiveHwModel, reportDirectAi, noteGeminiRefusal, nextUsableModel, isModelUsable } from './hwsearch.js';
 import { lookupDeepTerm, getDeepPage } from './deepindex.js';
 
 export function getDeepPageContext(pageId) {
@@ -70,17 +70,29 @@ function geminiPayload(kind, text, opts) {
 // says is used up today (remembered, so the next question goes straight to one that works: vB25). At most 3 "later"
 // answers (too many this minute / overloaded / a model that cannot do this request) before giving up.
 // Returns { out, j } or null (then the sync server is asked).
-async function geminiTry(key, payload, pick) {
+// 2026-12-17: the top model sometimes gave no answer for 20 s and more, and the box stayed on "Looking it up..." for good:
+// every model now gets at most GEMINI_WAIT ms, then the next one is asked. start: the first model to try (search uses Lite).
+const GEMINI_WAIT = () => window.__geminiWait || 15000; // (the check makes it short)
+const FAST_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
+export const fastModel = () => FAST_MODELS.find(isModelUsable) || '';
+async function geminiTry(key, payload, pick, start = '') {
   let tries = 0;
-  for (let model = getActiveHwModel(); model; model = nextUsableModel(model)) {
+  for (let model = start || getActiveHwModel(); model; model = nextUsableModel(model)) {
     let r;
+    const ac = new AbortController(), to = setTimeout(() => ac.abort(), GEMINI_WAIT());
     try {
       r = await countedFetch(fetch, `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: ac.signal
       });
-    } catch { return null; }
+    } catch (e) {
+      clearTimeout(to);
+      if (e && e.name === 'AbortError' && ++tries < 3) continue; // too slow: the next model
+      return null;
+    }
+    clearTimeout(to);
     if (r.ok) {
       const j = await r.json().catch(() => null);
       const out = j && pick(j);
@@ -99,10 +111,11 @@ async function askAiRaw(kind, text, opts = {}) {
   if (!navigator.onLine) throw new Error('offline');
   const key = (() => { try { return localStorage.getItem('inkleaf.geminiKey'); } catch { return null; } })();
   if (key) {
-    const j = await geminiTry(key, geminiPayload(kind, text, opts), j => cleanPlain(j?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('')));
+    const j = await geminiTry(key, geminiPayload(kind, text, opts), j => cleanPlain(j?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('')), kind === 'search' ? fastModel() : '');
     if (j) { reportDirectAi(); return { text: j.out, sources: kind === 'search' ? extractSources(j.j) : [] }; }
   }
   const r = await call('/ai/explain', {
+    signal: AbortSignal.timeout ? AbortSignal.timeout(40000) : undefined, // never "Looking it up..." for good (2026-12-17)
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
