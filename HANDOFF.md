@@ -1,7 +1,11 @@
 # Handoff
 
-**Newest, 2026-12-17 evening, by Claude Code. State: vB44 LIVE; vB45 committed LOCALLY (9058a80), NOT pushed.**
-Code check 45/45; FULL CHECK not run yet (needs the owner's Chrome, ask first).
+**Newest, 2026-12-17 evening, by Claude Code. State: vB45 LIVE** (84d1590, FULL CHECK 381/381 in the owner's Chrome, after-publish ALL GOOD).
+Also in vB45 (owner: "bring back ctrl+z undo"): Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo (onEsc in editor.js). tests/lib.mjs: the check tab
+makes no real downloads (owner: Adobe Reader opened the check's exported "Wetlands.pdf"; 6 such files were moved to the Recycle Bin).
+Not yet seen: the search fallback with the real key on the live site (the Chrome extension disconnected during that try).
+**Open (owner, 2026-12-17):** "sometimes when I try to paste a photo or select text, tap and hold does not work": not looked at yet;
+ask which device and where (PDF text, typed text, handwriting, empty page).
 - **Owner's words:** "add zoom in/out as -/+ in right bottom, check changes made by antigravity, google search not working, it
   says google search needs AI setup, also when i copy image, it copies a photo i pasted many days ago instead of photo that i
   am selecting from search result".
@@ -20,7 +24,7 @@ Code check 45/45; FULL CHECK not run yet (needs the owner's Chrome, ask first).
   Ctrl+V's own handler (native paste event still works); pruneTrashedShares stops a share whose notebook is missing on
   this device (`cursor > 0`) — could stop a share on a device that has not pulled that notebook yet (watch for it);
   spell marks stayed after the page lost its text (fixed in vB45).
-- **Next:** owner's OK -> tests/check.cmd in the owner's Chrome -> push -> tests/after-publish.cmd.
+- **Next:** the hold problem above.
 
 ---
 
