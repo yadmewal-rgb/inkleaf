@@ -881,9 +881,16 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const staleToast = await c.ev(`return [...document.querySelectorAll('.toast')].map(t=>t.textContent).join(' | ')`);
     await c.ev(`${E.D}await D.db.setMeta('clipT',Date.now());`);
     await edBtn('Paste');
-    const fresh = await items(v => v.length > n1);
+    const freshP = await items(v => v.length > n1);
     await c.ev(`const cb=navigator.clipboard;cb.readText=window.__cb.rt;cb.read=window.__cb.r;`);
-    ok('an Inkleaf copy from days ago is not pasted when the clipboard cannot be read; a fresh one is', stale.length === n1 && /could not read/.test(staleToast) && fresh.length > n1, { n1, stale: stale.length, fresh: fresh.length, staleToast });
+    ok('an Inkleaf copy from days ago is not pasted when the clipboard cannot be read; a fresh one is', stale.length === n1 && /could not read/.test(staleToast) && freshP.length > n1, { n1, stale: stale.length, fresh: freshP.length, staleToast });
+    // Ctrl+Z / Ctrl+Y brought back (owner, 2026-12-17)
+    const nU = freshP.length;
+    await c.ev(`document.activeElement?.blur();window.dispatchEvent(new KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true,cancelable:true}))`);
+    const afterUndo = await items(v => v.length < nU);
+    await c.ev(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'y',ctrlKey:true,bubbles:true,cancelable:true}))`);
+    const afterRedo = await items(v => v.length === nU);
+    ok('Ctrl+Z undoes and Ctrl+Y redoes', afterUndo.length < nU && afterRedo.length === nU, { nU, undo: afterUndo.length, redo: afterRedo.length });
     // zoom buttons, bottom right (owner, 2026-12-17)
     const zb = await c.ev(`const z=document.querySelector('.zbtns');if(!z)return null;const pct=()=>parseInt(z.querySelector('.zb-pct').textContent);
       const r=z.getBoundingClientRect(),v=document.querySelector('.vp').getBoundingClientRect();
@@ -1081,6 +1088,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       && hwRes.hasCopyImg && hwRes.wroteImg, hwRes);
     ok('"Add picture to page" puts the search picture on the page', hwRes.ims1 === hwRes.ims0 + 1, hwRes);
     ok('when Google refuses live search, Gemini still answers and the box says why (no "needs AI setup")', !!hwRes.plain && /free AI key/.test(hwRes.plainNote) && hwRes.groundOff, hwRes);
+    await tool('Pen'); // the added picture left the Select tool on (as Paste does); the checks below write with the pen
     // vB21 (owner: "this should also able to select text from photos in pdf"): holding on a pasted photo or a photo/scan
     // inside a PDF reads its lines once via OCR, highlights words in blue, copies them, and caches locally.
     const imDoc = await c.ev(`${E.D}const U=await import('/js/util.js');await U.loadScript('/vendor/pdf-lib.min.js');
@@ -1526,7 +1534,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       document.querySelectorAll('.toast').forEach(t=>t.remove());
       const r=document.querySelectorAll('.world .page')[0].getBoundingClientRect(),k=r.width/pg.w,x=r.left+(it.x+(it.w||56)/2)*k,y=r.top+(it.y+(it.h||24)/2)*k,v=document.querySelector('.vp');
       const P=t=>v.dispatchEvent(new PointerEvent(t,{pointerId:11,pointerType:'mouse',clientX:x,clientY:y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true}));
-      P('pointerdown');await wait(60);P('pointerup');await wait(700);
+      o.at={x:Math.round(x),y:Math.round(y),vh:Math.round(v.getBoundingClientRect().bottom),hit:String(document.elementFromPoint(x,y)?.className||'')};const t0=performance.now();P('pointerdown');await wait(60);P('pointerup');o.ms=Math.round(performance.now()-t0);o.tool=document.querySelector('.toolset .tool.on')?.title||'';o.vis=document.visibilityState;o.focus=document.hasFocus();await wait(700);
       o.player=!!document.querySelector('.vo-card');o.toasts=[...document.querySelectorAll('.toast')].map(t=>t.textContent);o.lk=((await D.db.byDoc('${spDoc}'))[0].items.find(i=>i.id===it.id)||{}).lk;}
       finally{V.closePlayer();HTMLMediaElement.prototype.play=pl;localStorage.removeItem('inkleaf.voiceFollow');await V.changeItem('${spDoc}',pg.id,it.id,x=>{if(!x)return x;const n={...x};delete n.lk;return n;});}return o;`);
     ok('a voice note with a Drive link plays when its sign is tapped (its link is not taken for a link to a page)', vt.player && !vt.toasts.some(t => /linked page/i.test(t)) && vt.lk === '1eDriveFileId', vt);

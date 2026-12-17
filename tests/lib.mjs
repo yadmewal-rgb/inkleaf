@@ -52,6 +52,13 @@ export const INJECT = `<script>
   const tell = m => { if (!/ResizeObserver loop/.test(m)) top.postMessage({ inkleafError: m }, location.origin); };
   addEventListener('error', e => { if (e.message) tell(String(e.error && e.error.stack || e.message).split('\\n').slice(0, 2).join(' | ')); });
   addEventListener('unhandledrejection', e => tell(String(e.reason && (e.reason.stack || e.reason.message) || e.reason).split('\\n').slice(0, 2).join(' | ')));
+  // No real downloads from the check tab (owner, 2026-12-17: exported test PDFs landed in Downloads and Chrome opened
+  // each one in Adobe Reader). A download link is noted in window.__downloads instead of being followed.
+  const realClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    if (this.hasAttribute('download')) { (window.__downloads = window.__downloads || []).push(this.getAttribute('download')); return; }
+    return realClick.call(this);
+  };
   let text = '';
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async t => { text = String(t); }, readText: async () => text, read: async () => [], write: async () => {} } });
 })();

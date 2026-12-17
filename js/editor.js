@@ -7781,8 +7781,16 @@ export async function mountEditor(root, docId, opts = {}) {
   // ------------------------------------------------------------------ lifecycle
   function onEsc(e) {
     if (activeEd && activeEd !== me) return;
+    if (e.target.closest && e.target.closest('input, textarea, dialog, [contenteditable="true"]')) return;
+    // Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo: brought back on the owner's word (2026-12-17) after vB44 removed the shortcuts.
+    const k = (e.key || '').toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (k === 'z' || k === 'y')) {
+      e.preventDefault();
+      if (readOnly) return;
+      if (k === 'y' || e.shiftKey) redo(); else undo();
+      return;
+    }
     if (e.key !== 'Escape') return;
-    if (e.target.closest && e.target.closest('input, textarea, dialog')) return;
     if (tsel) { e.preventDefault(); clearTextSel(); }
     else if (sel) clearSel();
     else if (find || !findBar.hidden) closeFind();
