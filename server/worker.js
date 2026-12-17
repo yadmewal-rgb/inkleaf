@@ -1380,7 +1380,7 @@ Return ONLY the valid JSON array without commentary or code fences.`;
       const parts = [{ text: prompt }];
       if (image) parts.push({ inline_data: { mime_type: mimeType, data: image } });
       const payload = { contents: [{ parts }], generationConfig: { temperature: 0.2 } };
-      if (isSearch) payload.tools = [{ google_search: {} }];
+      if (isSearch && !body.noGround) payload.tools = [{ google_search: {} }]; // noGround: Google refused live search (2026-12-17)
       const ask = m => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

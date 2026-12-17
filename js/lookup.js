@@ -62,7 +62,7 @@ function geminiPayload(kind, text, opts) {
   const parts = [{ text: aiPrompt(kind, text, opts) }];
   if (opts && opts.image) parts.push({ inline_data: { mime_type: opts.mimeType || 'image/jpeg', data: opts.image } });
   const body = { contents: [{ parts }], generationConfig: { temperature: 0.2 } };
-  if (kind === 'search') body.tools = [{ google_search: {} }];
+  if (kind === 'search' && !(opts && opts.noGround)) body.tools = [{ google_search: {} }];
   return body;
 }
 
@@ -112,6 +112,7 @@ async function askAiRaw(kind, text, opts = {}) {
       context: (opts.context || '').slice(0, 600),
       question: opts.question ? String(opts.question).slice(0, 400) : undefined,
       image: opts.image || undefined,
+      noGround: opts.noGround || undefined,
       mimeType: opts.mimeType || undefined
     })
   });
@@ -131,9 +132,24 @@ export async function askAi(kind, text, opts = {}) {
 }
 
 // Live Google Search grounded summary + clickable web sources via Gemini.
+// 2026-12-17: Google refused every live-search request on the owner's free key (429 on all models, while plain questions
+// worked), and the box then said "Google search needs AI setup". Now: live search first; if Google refuses it, Gemini
+// answers without live web results (grounded: false, the box says so), and live search is tried again after an hour.
+const GROUND_OFF = 'inkleaf.groundOff';
 export async function webSearch(text, context = '') {
-  const r = await askAiRaw('search', text, { context });
-  return { text: r.text, sources: r.sources, by: 'Google Search' };
+  let off = 0;
+  try { off = Number(localStorage.getItem(GROUND_OFF)) || 0; } catch { /* private mode */ }
+  if (Date.now() - off > 3600e3) {
+    try {
+      const r = await askAiRaw('search', text, { context });
+      return { text: r.text, sources: r.sources, by: 'Google Search', grounded: true };
+    } catch (e) {
+      if (e && e.message === 'offline') throw e;
+      try { localStorage.setItem(GROUND_OFF, String(Date.now())); } catch { /* private mode */ }
+    }
+  }
+  const r = await askAiRaw('search', text, { context, noGround: true });
+  return { text: r.text, sources: [], by: 'Gemini', grounded: false };
 }
 
 // Ask AI any study question about selected text or a full page (text or image fallback).

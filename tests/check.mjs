@@ -872,6 +872,26 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     now = await items(v => v.some(i => i.s === 'NEW TEXT'));
     ok('text from another app pastes', now.some(i => i.s === 'NEW TEXT'));
     ok('everything has a place in the stack', now.every(i => i.z !== undefined));
+    // 2026-12-17 (owner: Paste put in a photo copied days ago instead of the picture just copied from a search result)
+    const n1 = now.length;
+    await c.ev(`${E.D}await D.db.setMeta('clipT',Date.now()-2*864e5);const cb=navigator.clipboard;window.__cb={rt:cb.readText,r:cb.read};
+      const no=async()=>{throw Object.assign(new Error('Read permission denied.'),{name:'NotAllowedError'})};cb.readText=no;cb.read=no;`);
+    await edBtn('Paste'); await sleep(600);
+    const stale = await items(() => true);
+    const staleToast = await c.ev(`return [...document.querySelectorAll('.toast')].map(t=>t.textContent).join(' | ')`);
+    await c.ev(`${E.D}await D.db.setMeta('clipT',Date.now());`);
+    await edBtn('Paste');
+    const fresh = await items(v => v.length > n1);
+    await c.ev(`const cb=navigator.clipboard;cb.readText=window.__cb.rt;cb.read=window.__cb.r;`);
+    ok('an Inkleaf copy from days ago is not pasted when the clipboard cannot be read; a fresh one is', stale.length === n1 && /could not read/.test(staleToast) && fresh.length > n1, { n1, stale: stale.length, fresh: fresh.length, staleToast });
+    // zoom buttons, bottom right (owner, 2026-12-17)
+    const zb = await c.ev(`const z=document.querySelector('.zbtns');if(!z)return null;const pct=()=>parseInt(z.querySelector('.zb-pct').textContent);
+      const r=z.getBoundingClientRect(),v=document.querySelector('.vp').getBoundingClientRect();
+      const p0=pct();z.querySelector('[title="Zoom in"]').click();await new Promise(r=>setTimeout(r,400));const p1=pct();
+      z.querySelector('[title="Zoom out"]').click();z.querySelector('[title="Zoom out"]').click();await new Promise(r=>setTimeout(r,400));const p2=pct();
+      z.querySelector('.zb-pct').click();await new Promise(r=>setTimeout(r,400));
+      return {p0,p1,p2,p3:pct(),right:v.right-r.right,bottom:v.bottom-r.bottom}`);
+    ok('the - and + buttons in the bottom right zoom out and in, the percent fits the page again', !!zb && zb.p1 > zb.p0 && zb.p2 < zb.p1 && zb.p3 === 100 && zb.right >= 0 && zb.right < 60 && zb.bottom >= 0 && zb.bottom < 200, zb);
     await tool('Pen');
     const sw = () => c.ev(`return [...document.querySelectorAll('.opts button.sw')].map(b=>b.style.getPropertyValue('--c'))[2]`);
     await c.ev(`document.querySelectorAll('.opts button.sw')[2].dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));await new Promise(r=>setTimeout(r,300));document.querySelectorAll('.pop .sw')[14].click()`); await sleep(400);
@@ -1004,13 +1024,16 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       const cv=document.createElement('canvas');cv.width=4;cv.height=4;cv.getContext('2d').fillRect(0,0,4,4);
       const pngBlob=await new Promise(r=>cv.toBlob(r,'image/png'));
       const reply=(o2)=>new Response(JSON.stringify(o2),{status:200,headers:{'Content-Type':'application/json'}});
-      let wroteImg=false,sawTools=false;
-      localStorage.setItem('inkleaf.geminiKey','test-key-vB21');
+      let wroteImg=false,sawTools=false,noGround=false;
+      localStorage.setItem('inkleaf.geminiKey','test-key-vB21');localStorage.removeItem('inkleaf.groundOff');
       navigator.clipboard.write=async items=>{wroteImg=Array.isArray(items)&&items.some(it=>it.types&&it.types.includes('image/png'));return realWrite.call(navigator.clipboard,items);};
       window.fetch=async(u,op)=>{u=String(u);
         if(/generativelanguage\\.googleapis/.test(u)){
           const body=JSON.parse(op?.body||'{}');
-          sawTools=Array.isArray(body.tools)&&body.tools.some(x=>x.google_search);
+          const tools=Array.isArray(body.tools)&&body.tools.some(x=>x.google_search);
+          if(noGround&&tools)return new Response(JSON.stringify({error:{code:429,message:'You exceeded your current quota'}}),{status:429,headers:{'Content-Type':'application/json'}});
+          if(noGround)return reply({candidates:[{content:{parts:[{text:'Plain answer: a tiger reserve in Tamil Nadu.'}]}}]});
+          sawTools=tools;
           return reply({candidates:[{content:{parts:[{text:'Mudumalai Tiger Reserve is a protected reserve in Tamil Nadu.'}]},groundingMetadata:{groundingChunks:[{web:{uri:'https://en.wikipedia.org/wiki/Mudumalai_National_Park',title:'Mudumalai National Park'}}]}}]});
         }
         if(/translate\\.googleapis/.test(u))return reply([[['मुदुमलाई टाइगर','Mudumalai Tiger']],null,'en']);
@@ -1034,9 +1057,20 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         [...document.querySelectorAll('.tsel-tab')].find(b=>b.textContent.trim()==='Wikipedia')?.click();
         const copyImgBtn=await wait(()=>[...document.querySelectorAll('.tsel-ans-foot .btn')].find(b=>b.textContent.trim()==='Copy image'));
         copyImgBtn?.click();await wait(()=>wroteImg);
-        return {hw1,hw2,tr,hwInTr,gAns,srcHref,sawTools,hasCopyImg:!!copyImgBtn,wroteImg};
+        // 2026-12-17: the search picture goes straight onto the page
+        const ims0=(await D.db.byDoc('${hwDoc}'))[0].items.filter(i=>i.t==='im').length;
+        [...document.querySelectorAll('.tsel-ans-foot .btn')].find(b=>b.textContent.trim()==='Add picture to page')?.click();
+        let ims1=ims0;for(let i=0;i<40&&ims1===ims0;i++){await new Promise(r=>setTimeout(r,150));document.querySelector('dialog .btn.primary')?.click();ims1=(await D.db.byDoc('${hwDoc}'))[0].items.filter(i=>i.t==='im').length;}
+        // 2026-12-17: Google refuses live search on the key: Gemini answers without it and the box says so
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await new Promise(r=>setTimeout(r,200));
+        noGround=true;
+        v.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown')));await wait(()=>document.querySelector('.tsel-run'));
+        v.dispatchEvent(new PointerEvent('pointerup',o('pointerup')));await new Promise(r=>setTimeout(r,200));
+        tap('Search');const plain=await wait(()=>{const t=document.querySelector('.tsel-ans-body .tsel-text')?.textContent||'';return /Plain answer/.test(t)?t:'';});
+        const plainNote=document.querySelector('.tsel-ans-body .tsel-note')?.textContent||'';
+        return {hw1,hw2,tr,hwInTr,gAns,srcHref,sawTools,hasCopyImg:!!copyImgBtn,wroteImg,ims0,ims1,plain,plainNote,groundOff:!!localStorage.getItem('inkleaf.groundOff')};
       }finally{
-        window.fetch=realFetch;navigator.clipboard.write=realWrite;
+        window.fetch=realFetch;navigator.clipboard.write=realWrite;localStorage.removeItem('inkleaf.groundOff');
         if(oldKey===null)localStorage.removeItem('inkleaf.geminiKey');else localStorage.setItem('inkleaf.geminiKey',oldKey);
         document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
       }`);
@@ -1045,6 +1079,8 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       && hwRes.tr === 'मुदुमलाई टाइगर' && hwRes.sawTools && /Tamil Nadu/.test(hwRes.gAns)
       && hwRes.srcHref === 'https://en.wikipedia.org/wiki/Mudumalai_National_Park'
       && hwRes.hasCopyImg && hwRes.wroteImg, hwRes);
+    ok('"Add picture to page" puts the search picture on the page', hwRes.ims1 === hwRes.ims0 + 1, hwRes);
+    ok('when Google refuses live search, Gemini still answers and the box says why (no "needs AI setup")', !!hwRes.plain && /free AI key/.test(hwRes.plainNote) && hwRes.groundOff, hwRes);
     // vB21 (owner: "this should also able to select text from photos in pdf"): holding on a pasted photo or a photo/scan
     // inside a PDF reads its lines once via OCR, highlights words in blue, copies them, and caches locally.
     const imDoc = await c.ev(`${E.D}const U=await import('/js/util.js');await U.loadScript('/vendor/pdf-lib.min.js');

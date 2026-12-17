@@ -6149,3 +6149,57 @@ body.split-dragging canvas {
 .vl-warn {
   font-weight: 600;
 }
+
+/* Zoom buttons, bottom right of a notebook (owner, 2026-12-17). bottom is set by editor.js (above the tray/zoom window). */
+.overlay>.zbtns {
+  right: 22px;
+  bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #ddd);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .14);
+  pointer-events: auto;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  z-index: 6;
+}
+
+.zbtns>button {
+  border: 0;
+  background: transparent;
+  color: var(--ink, #222);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.zbtns>.zb {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  font-size: 22px;
+  line-height: 1;
+}
+
+.zbtns>.zb-pct {
+  min-width: 50px;
+  height: 30px;
+  padding: 0 4px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.zbtns>button:hover {
+  background: var(--hover, rgba(0, 0, 0, .06));
+}
+
+.zbtns>button:active {
+  background: var(--accent-soft, rgba(0, 0, 0, .12));
+}
+

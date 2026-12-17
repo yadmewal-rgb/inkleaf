@@ -914,6 +914,17 @@ export async function mountEditor(root, docId, opts = {}) {
   const sbThumb = h('div', { class: 'vs-thumb' }), sbTip = h('div', { class: 'vs-tip', hidden: true });
   const sbar = h('div', { class: 'vscroll', hidden: true }, sbThumb, sbTip);
   overlay.append(sbar);
+
+  // --- zoom buttons in the bottom right corner (owner, 2026-12-17: "zoom in/out as -/+ in right bottom").
+  // - and + zoom around the middle of the screen; the percent between them (100% = page fits the width) fits it again.
+  const zStep = f => { stopInertia(); measure(); zoomAt(vpRect.left + vpRect.width / 2, vpRect.top + vpRect.height / 2, f); };
+  const zPct = h('button', { class: 'zb-pct', type: 'button', title: 'Fit the page to the screen', onclick: () => fitWidth() }, '100%');
+  const zBtns = h('div', { class: 'zbtns' },
+    h('button', { class: 'zb', type: 'button', title: 'Zoom out', 'aria-label': 'Zoom out', onclick: () => zStep(1 / 1.25) }, '−'),
+    zPct,
+    h('button', { class: 'zb', type: 'button', title: 'Zoom in', 'aria-label': 'Zoom in', onclick: () => zStep(1.25) }, '+'));
+  for (const t of ['pointerdown', 'pointerup', 'pointermove']) zBtns.addEventListener(t, e => e.stopPropagation());
+  overlay.append(zBtns);
   let sbShown = { top: -1, hgt: -1 }, sbDrag = null, sbFadeTimer = 0;
 
   function updateScrollbarLayout() {
@@ -1085,7 +1096,7 @@ export async function mountEditor(root, docId, opts = {}) {
     }
     const visPvs = pvs.filter(pv => inRange(pv, 0));
     const hasContent = visPvs.some(pv => pv.page.items.some(it => it.t === 'tx' || it.t === 'nt' || it.t === 's'));
-    if (!hasContent) return;
+    if (!hasContent) { spellLayer.replaceChildren(); activeSpellMarks = []; return; } // nothing left to check: old marks go too
     const sp = await getSpell();
     sp.loadDictionary();
     if (destroyed || prefs.spellcheck === false || readOnly) return;
@@ -1221,6 +1232,10 @@ export async function mountEditor(root, docId, opts = {}) {
   // Runs on every frame while scrolling, so it only touches the page (and storage) when something changed.
   let indShown = '', posSaved = -1, posT = 0;
   function updateIndicator() {
+    const zp = Math.round(scale / fitScale(currentPv() ? currentPv().page : pages[0]) * 100) + '%';
+    if (zPct.textContent !== zp) zPct.textContent = zp;
+    const zb = (zw ? zwin.offsetHeight : trayH) + 14 + 'px';
+    if (zBtns.style.bottom !== zb) zBtns.style.bottom = zb;
     const i = pvs.indexOf(currentPv());
     const txt = `${i + 1} / ${pvs.length}`;
     if (txt !== indShown) { indShown = txt; pageInd.textContent = pageInd2.textContent = txt; }
@@ -2767,12 +2782,17 @@ export async function mountEditor(root, docId, opts = {}) {
   }
 
   // --- copy / paste (works across pages and notebooks; kept in the local database so it survives switching)
+  // Keeps items as Inkleaf's own copy. The device's clipboard gets a mark, so Paste knows the newest copy is this one
+  // and not something copied earlier in another app; the time is kept for when the clipboard cannot be read.
+  async function keepClip(items) {
+    clipItems = items;
+    try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(CLIP_MARK).catch(() => {}); } catch { /* not allowed */ }
+    await Promise.all([db.setMeta('clip', items), db.setMeta('clipT', Date.now())]).catch(() => {});
+  }
+
   async function copySel(cut) {
     if (!sel) return;
-    clipItems = sel.items.map(it => ({ ...it, p: it.p ? it.p.slice() : undefined }));
-    // Mark the device's clipboard too, so Paste brings these items and not something copied earlier in another app.
-    try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(CLIP_MARK).catch(() => {}); } catch { /* not allowed */ }
-    db.setMeta('clip', clipItems).catch(() => {});
+    keepClip(sel.items.map(it => ({ ...it, p: it.p ? it.p.slice() : undefined })));
     const n = clipItems.length;
     if (cut) deleteSel();
     toast(`${cut ? 'Cut' : 'Copied'} ${n} item${n > 1 ? 's' : ''}. Use Paste in the Select tool, on any page or notebook.`, 2600);
@@ -2815,56 +2835,82 @@ export async function mountEditor(root, docId, opts = {}) {
     return it;
   }
 
-  async function pasteClip() {
-    // 1. Try system clipboard first (images or text from other apps)
-    if (navigator.clipboard) {
-      try {
-        if (navigator.clipboard.read) {
-          const items = await navigator.clipboard.read().catch(() => []);
-          for (const item of items) {
-            const imgType = (item.types || []).find(t => t.startsWith('image/') || t.includes('png') || t.includes('jpeg') || t.includes('webp'));
-            if (imgType) {
-              const blob = await item.getType(imgType);
-              if (blob) {
-                await insertImageBlob(currentPv(), blob, null, null);
-                return;
-              }
-            }
+  // What the device's clipboard holds: {k:'image', blob} | {k:'text', text} | {k:'mark'} (Inkleaf's own copy is the
+  // newest) | {k:'empty'} | {k:'blocked'} (the browser would not let us read it).
+  async function readSystemClip() {
+    if (!navigator.clipboard) return { k: 'blocked' };
+    let blocked = false, any = false;
+    const no = err => { if (err && (err.name === 'NotAllowedError' || /permission|denied/i.test(err.message || ''))) blocked = true; };
+    try {
+      if (navigator.clipboard.read) {
+        const items = await navigator.clipboard.read().catch(err => { no(err); return null; });
+        if (items) any = true;
+        for (const item of items || []) {
+          const imgType = (item.types || []).find(t => t.startsWith('image/') || t.includes('png') || t.includes('jpeg') || t.includes('webp'));
+          if (imgType) {
+            const blob = await item.getType(imgType).catch(() => null);
+            if (blob) return { k: 'image', blob };
           }
         }
-        if (navigator.clipboard.readText) {
-          const text = await navigator.clipboard.readText().catch(() => '');
-          if (text && text.trim() && text !== CLIP_MARK) {
-            const pv = currentPv(), pg = pv.page;
-            const [cx, cy] = viewCentre(pv);
-            const newItem = {
-              id: uid(), t: 'tx', s: text.trim(),
-              x: Math.round(clamp(cx - 150, 8, pg.w - 320)),
-              y: Math.round(clamp(cy - 20, 8, pg.h - 60)),
-              w: Math.min(360, pg.w - 40),
-              fs: 16, c: inkFor(pv, prefs.text.color || INK), ff: 'sans', z: nextZ(), m: Date.now()
-            };
-            addItems(pg, [newItem]);
-            pushUndo({ pageId: pg.id, add: [newItem], remove: [] });
-            dirty(pg);
-            paintInk(pv);
-            setTool('lasso');
-            setSel(pv, [newItem]);
-            toast('Pasted text');
-            return;
-          }
-        }
-      } catch (err) {
-        console.warn('System clipboard read failed:', err);
       }
+      if (navigator.clipboard.readText) {
+        const text = await navigator.clipboard.readText().catch(err => { no(err); return null; });
+        if (text != null) any = true;
+        if (text === CLIP_MARK) return { k: 'mark' };
+        if (text && text.trim()) return { k: 'text', text: text.trim() };
+      }
+    } catch (err) {
+      console.warn('System clipboard read failed:', err);
+      no(err);
     }
+    return { k: blocked || !any ? 'blocked' : 'empty' };
+  }
 
-    // 2. Internal clipItems (copied/cut strokes, shapes, images within Inkleaf)
-    await pasteOwn();
+  // Inkleaf's own copy, but only when it is really the newest thing copied (owner, 2026-12-17: Paste put in a photo
+  // copied days earlier instead of the picture just copied from a search result, because the clipboard could not be read).
+  async function ownClipFor(sys) {
+    const src = (await db.getMeta('clip')) || clipItems; // the stored copy first: it may have been made in another tab or pane
+    if (!src || !src.length) return null;
+    if (sys.k === 'mark') return src;
+    const t = Number(await db.getMeta('clipT').catch(() => 0)) || 0;
+    return (sys.k === 'empty' || sys.k === 'blocked') && Date.now() - t < 30 * 60e3 ? src : null;
+  }
+
+  function pasteText(pv, text, px, py) {
+    const pg = pv.page;
+    let x, y;
+    if (px != null && py != null) { x = px; y = py; } else { const [cx, cy] = viewCentre(pv); x = clamp(cx - 150, 8, pg.w - 320); y = clamp(cy - 20, 8, pg.h - 60); }
+    const newItem = {
+      id: uid(), t: 'tx', s: text,
+      x: Math.round(x), y: Math.round(y),
+      w: px != null ? Math.min(360, Math.max(120, pg.w - px - 20)) : Math.min(360, pg.w - 40),
+      fs: 16, c: inkFor(pv, prefs.text.color || INK), ff: 'sans', z: nextZ(), m: Date.now()
+    };
+    addItems(pg, [newItem]);
+    pushUndo({ pageId: pg.id, add: [newItem], remove: [] });
+    dirty(pg);
+    paintInk(pv);
+    setTool('lasso');
+    setSel(pv, [newItem]);
+  }
+
+  function nothingToPaste(sys) {
+    toast(sys.k === 'blocked'
+      ? 'Inkleaf could not read what you copied. Tap "Paste" if the device asks, or allow the clipboard for this site. For a picture you can also use Insert picture.'
+      : 'Nothing copied yet.', 4200);
+  }
+
+  async function pasteClip() {
+    const sys = await readSystemClip();
+    if (sys.k === 'image') { await insertImageBlob(currentPv(), sys.blob, null, null); return; }
+    if (sys.k === 'text') { pasteText(currentPv(), sys.text); toast('Pasted text'); return; }
+    const src = await ownClipFor(sys);
+    if (src) { await placeItems(src); return; }
+    nothingToPaste(sys);
   }
 
   async function pasteOwn() {
-    const src = (await db.getMeta('clip')) || clipItems; // the stored copy first: it may have been made in another tab or pane
+    const src = (await db.getMeta('clip')) || clipItems;
     if (!src || !src.length) { toast('Nothing copied yet.'); return; }
     await placeItems(src);
   }
@@ -2892,63 +2938,17 @@ export async function mountEditor(root, docId, opts = {}) {
 
   async function pasteAt(pv, px, py) {
     if (!pv || !pv.page) return;
-    let permBlocked = false;
-
-    // 1. Try reading system clipboard (photos, images, text copied in other apps / browser)
-    if (navigator.clipboard) {
-      try {
-        if (navigator.clipboard.read) {
-          const items = await navigator.clipboard.read().catch(err => {
-            if (err && (err.name === 'NotAllowedError' || /permission/i.test(err.message))) permBlocked = true;
-            return [];
-          });
-          for (const item of items) {
-            const imgType = (item.types || []).find(t => t.startsWith('image/') || t.includes('png') || t.includes('jpeg') || t.includes('webp'));
-            if (imgType) {
-              const blob = await item.getType(imgType);
-              if (blob) {
-                await insertImageBlob(pv, blob, px, py);
-                return;
-              }
-            }
-          }
-        }
-        if (navigator.clipboard.readText) {
-          const text = await navigator.clipboard.readText().catch(err => {
-            if (err && (err.name === 'NotAllowedError' || /permission/i.test(err.message))) permBlocked = true;
-            return '';
-          });
-          if (text && text.trim() && text !== CLIP_MARK) {
-            const newItem = {
-              id: uid(), t: 'tx', s: text.trim(),
-              x: Math.round(px), y: Math.round(py),
-              w: Math.min(360, Math.max(120, pv.page.w - px - 20)),
-              fs: 16, c: inkFor(pv, prefs.text.color || INK), ff: 'sans', z: nextZ(), m: Date.now()
-            };
-            addItems(pv.page, [newItem]);
-            pushUndo({ pageId: pv.page.id, add: [newItem], remove: [] });
-            dirty(pv.page);
-            paintInk(pv);
-            setTool('lasso');
-            setSel(pv, [newItem]);
-            toast('Pasted text at tap');
-            return;
-          }
-        }
-      } catch (err) {
-        console.warn('System clipboard read failed:', err);
-      }
-    }
-
-    // 2. Try internal clipItems (cut/copied strokes, shapes, items)
-    const src = (await db.getMeta('clip')) || clipItems;
+    const sys = await readSystemClip();
+    if (sys.k === 'image') { await insertImageBlob(pv, sys.blob, px, py); return; }
+    if (sys.k === 'text') { pasteText(pv, sys.text, px, py); toast('Pasted text at tap'); return; }
+    const src = await ownClipFor(sys);
     if (src && src.length) {
       commitText();
       clearSel();
       const u = R.unionBounds(src);
       const dx = px - u.x, dy = py - u.y;
       await Promise.all(src.filter(it => it.t === 'im').map(it => R.loadImage(it.a)));
-      const items = src.map(it => ({ ...R.transformItem(it, 1, 0, 0, dx, dy), id: uid(), z: nextZ() }));
+      const items = src.map(it => ({ ...R.transformItem(it.t === 'vo' ? withShare(it, guestDoc()) : it, 1, 0, 0, dx, dy), id: uid(), z: nextZ() }));
       addItems(pv.page, items);
       pushUndo({ pageId: pv.page.id, add: items, remove: [] });
       dirty(pv.page);
@@ -2958,12 +2958,7 @@ export async function mountEditor(root, docId, opts = {}) {
       toast('Pasted at tap');
       return;
     }
-
-    if (permBlocked) {
-      toast("Clipboard access blocked. Use 'Insert picture/photo' or allow clipboard.", 3600);
-    } else {
-      toast('Clipboard is empty');
-    }
+    nothingToPaste(sys);
   }
 
   // --- hold to select words (vB18): hold still on PDF text, a typed box or read handwriting and that word turns
@@ -3298,22 +3293,29 @@ export async function mountEditor(root, docId, opts = {}) {
     tselAns.replaceChildren(head, body, foot);
     tselAns.hidden = false;
     const btn = (label, fn) => h('button', { class: 'btn sm', type: 'button', onclick: fn }, label);
-    const copy = s => btn('Copy', async () => { try { await navigator.clipboard.writeText(s); toast('Copied', 1400); } catch { toast('This browser would not copy the text.'); } });
+    const copy = s => btn('Copy', async () => { try { await navigator.clipboard.writeText(s); db.setMeta('clipT', 0).catch(() => {}); toast('Copied', 1400); } catch { toast('This browser would not copy the text.'); } });
     const copyImg = async url => {
       let blobP;
       try {
         blobP = imagePngBlob(url);
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blobP })]);
+        db.setMeta('clipT', 0).catch(() => {});
         toast('Picture copied', 1400);
       } catch {
         try {
           const png = await (blobP || imagePngBlob(url));
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+          db.setMeta('clipT', 0).catch(() => {});
           toast('Picture copied', 1400);
         } catch {
           toast('This browser would not copy the picture.');
         }
       }
+    };
+    // The search result's picture put straight on the page (no clipboard: on the iPad reading it back often fails).
+    const addImg = async url => {
+      const pv = (tsel && pvs.find(p => p.page === tsel.page)) || currentPv();
+      try { await insertImageBlob(pv, await imagePngBlob(url), null, null); } catch { toast('The picture could not be loaded.'); }
     };
     const by = s => h('span', { class: 'tsel-by' }, s);
     const curPageId = () => (tsel && tsel.page && tsel.page.id) || currentPv()?.page?.id || null;
@@ -3373,7 +3375,7 @@ export async function mountEditor(root, docId, opts = {}) {
           setTabs('wiki');
           const r = await wiki(t);
           if (my !== ansJob) return;
-          const note = fellBack ? h('div', { class: 'tsel-note' }, 'Google search needs AI setup — showing Wikipedia.') : '';
+          const note = fellBack ? h('div', { class: 'tsel-note' }, 'Google search did not answer just now — showing Wikipedia.') : '';
           if (!r) {
             body.replaceChildren(note, h('span', { class: 'tsel-wait' }, 'Nothing on Wikipedia for this.'));
             foot.replaceChildren(google(t));
@@ -3382,6 +3384,7 @@ export async function mountEditor(root, docId, opts = {}) {
             foot.replaceChildren(
               by('Wikipedia'),
               copy(r.title + '\n' + r.text),
+              (r.img && !readOnly) ? btn('Add picture to page', () => addImg(r.img)) : '',
               (r.img && navigator.clipboard && window.ClipboardItem) ? btn('Copy image', () => copyImg(r.img)) : '',
               btn('Read on Wikipedia', () => webOpen(r.url)),
               google(t)
@@ -3442,7 +3445,8 @@ export async function mountEditor(root, docId, opts = {}) {
                   h('span', { class: 'tsel-src-title' }, s.title),
                   s.host ? h('span', { class: 'tsel-src-host' }, s.host) : null)))
               : '';
-            body.replaceChildren(h('div', { class: 'tsel-text' }, r.text), srcs);
+            const noLive = r.grounded === false ? h('div', { class: 'tsel-note' }, 'Google does not allow live web search on your free AI key right now, so this answer is from Gemini without web links. Tap "Open in Google" for live results.') : '';
+            body.replaceChildren(noLive, h('div', { class: 'tsel-text' }, r.text), srcs);
             foot.replaceChildren(by(r.by), copy(r.text), google(t));
           } catch (ge) {
             if (my !== ansJob) return;
@@ -6308,8 +6312,7 @@ export async function mountEditor(root, docId, opts = {}) {
       const asset = { id: uid(), mime: 'image/jpeg', name: 'excerpt.jpg', data: await blob.arrayBuffer(), modified: Date.now() };
       await db.put('assets', asset);
       const r2 = v => Math.round(v * 100) / 100;
-      clipItems = [{ id: uid(), t: 'im', a: asset.id, x: r2(x), y: r2(y), w: r2(w), h: r2(hgt), z: nextZ(), m: Date.now(), lk: { d: doc.id, p: pg.id } }];
-      await db.setMeta('clip', clipItems);
+      await keepClip([{ id: uid(), t: 'im', a: asset.id, x: r2(x), y: r2(y), w: r2(w), h: r2(hgt), z: nextZ(), m: Date.now(), lk: { d: doc.id, p: pg.id } }]);
       toast('Excerpt copied. Open the page for your notes (here or in another notebook) and use Paste in the Select tool. Tapping it later jumps back to this page.', 5500);
       if (prefs.tool === 'lasso') renderOpts();
     } catch (e) {
@@ -7612,7 +7615,7 @@ export async function mountEditor(root, docId, opts = {}) {
       kids = [...swatches('laser', LASER_COLORS), h('span', { class: 'hint' }, 'Point and draw: nothing is saved. Tap a link or a strip of tape to use it.')];
     } else {
       kids = [
-        clipItems && clipItems.length ? h('button', { class: 'btn sm', type: 'button', title: 'Paste', onclick: () => pasteClip() }, h('span', { class: 'btn-ic', html: I.paste }), 'Paste') : null,
+        readOnly ? null : h('button', { class: 'btn sm', type: 'button', title: 'Paste', onclick: () => pasteClip() }, h('span', { class: 'btn-ic', html: I.paste }), 'Paste'),
         h('span', { class: 'hint' }, 'Circle items to select them, or tap one. Drag to move, pull the corner to resize.')
       ].filter(Boolean);
     }
