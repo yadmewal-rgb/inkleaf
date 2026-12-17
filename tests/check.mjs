@@ -2390,6 +2390,15 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const again2 = await reopen();
     again2.b = await strokesOn('b');
     ok('after the owner wrote on one page, only that page is fetched', again2.pages === 1 && again2.b.includes('fr2'), again2);
+    // vB43: if a friend's device already has the pages (seen.p matches) but a PDF/image asset was missing locally, re-opening fetches the missing file.
+    await on('a', `${E.D}const t=Date.now();await D.db.put('assets',{id:'miss1',mime:'image/png',name:'m',data:new Uint8Array([1,2,3,4]).buffer,modified:t});
+      const p=(await D.db.byDoc('${one}'))[0];p.items=[...p.items,{id:'imiss1',t:'im',x:10,y:10,w:20,h:20,a:'miss1',z:1}];p.modified=t;await D.db.put('pages',p);`);
+    await on('a', `${S_}await S.syncNow(false)`);
+    await reopen();
+    await on('b', `${E.D}await D.db.put('assets',{id:'miss1',deleted:true},true);`);
+    const againMiss = await reopen();
+    const gotMiss = await on('b', `${E.D}const a=await D.db.get('assets','miss1');return a&&a.data?a.data.byteLength:0`);
+    ok('a missing PDF or image on an already-synced shared page is fetched automatically', againMiss.pages === 0 && gotMiss === 4, { againMiss, gotMiss });
     const offline = await reopen(`()=>Promise.reject(new TypeError('Failed to fetch'))`);
     ok('with no internet the friend still reads the last saved copy', offline.open && /saved copy/.test(offline.pill), { ...offline, pill: await on('b', pillText) });
     await on('b', `${S_}S._setHttp((u,o)=>fetch(u,o))`);

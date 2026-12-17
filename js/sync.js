@@ -23,7 +23,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB42';
+export const APP_VER = 'vB43';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -2790,12 +2790,21 @@ const liveUrl = (shareId, rest) => (server || SERVER) + '/live/' + encodeURIComp
 // One record of a shared notebook, every piece. page: for a file, the page that uses it (the server checks it, vB15).
 async function liveBlob(shareId, k, id, page) {
   const at = n => liveUrl(shareId, '/blob/' + k + '/' + encodeURIComponent(id) + '/' + n + (page ? '?page=' + encodeURIComponent(page) : ''));
-  const first = await http(at(0), { headers: liveAuth() });
+  const getPart = async n => {
+    for (let t = 0; ; t++) {
+      try {
+        const r = await http(at(n), { headers: liveAuth() });
+        if (r.ok || (r.status >= 400 && r.status < 500) || t >= 2) return r;
+      } catch (e) { if (t >= 2) throw e; }
+      await new Promise(r => setTimeout(r, 400 * (t + 1)));
+    }
+  };
+  const first = await getPart(0);
   if (!first.ok) throw Object.assign(new Error('Could not load ' + k + '/' + id), { status: first.status });
   const parts = Number(first.headers.get('X-Parts') || '1');
   const bufs = [new Uint8Array(await first.arrayBuffer())];
   for (let n = 1; n < parts; n++) {
-    const r = await http(at(n), { headers: liveAuth() });
+    const r = await getPart(n);
     if (!r.ok) throw new Error('Part ' + n + ' missing');
     bufs.push(new Uint8Array(await r.arrayBuffer()));
   }
@@ -2868,12 +2877,32 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
   if (permChanged) bus.emit('live-message', { live: true, type: 'perm', docId: j.docId, canWrite: !!j.canWrite });
 
   // Pages: only those whose number changed (or that this device lacks), in the notebook's order.
+  const pageAssets = pg => {
+    const out = new Set();
+    if (pg.pdf && pg.pdf.a) out.add(pg.pdf.a);
+    if (pg.bg && pg.bg.a) out.add(pg.bg.a);
+    for (const it of pg.items || []) if (it.t === 'im' && it.a) out.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) out.add(q.a);
+    return out;
+  };
+  const haveAsset = new Map();
+  const hasAsset = async aid => {
+    if (!haveAsset.has(aid)) {
+      const a = await db.get('assets', aid).catch(() => null);
+      haveAsset.set(aid, !!(a && a.data));
+    }
+    return haveAsset.get(aid);
+  };
   const listed = j.pages || [];
   const order = new Map((docData.pages || []).map((id, i) => [id, i]));
   const want = [];
+  const missingAssets = new Map(); // aid -> pageId for already-seen pages whose PDF/image is missing locally
   for (const pr of listed) {
     const here = seen.p[pr.id] === pr.s && await db.get('pages', pr.id);
-    if (here) { if (seen.m[pr.id] == null) seen.m[pr.id] = here.modified; continue; } // a copy from before vB15: in step
+    if (here) {
+      if (seen.m[pr.id] == null) seen.m[pr.id] = here.modified;
+      for (const aid of pageAssets(here)) if (!missingAssets.has(aid) && !(await hasAsset(aid))) missingAssets.set(aid, pr.id);
+      continue;
+    }
     want.push(pr);
   }
   want.sort((a, b) => (order.has(a.id) ? order.get(a.id) : 1e9) - (order.has(b.id) ? order.get(b.id) : 1e9));
@@ -2898,10 +2927,7 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
     try {
       const pBlob = await fetchBlob('p', pr.id);
       const pageData = await decode(pBlob.bytes, pBlob.gz || !!pr.gz);
-      const assetIds = new Set();
-      if (pageData.pdf && pageData.pdf.a) assetIds.add(pageData.pdf.a);
-      if (pageData.bg && pageData.bg.a) assetIds.add(pageData.bg.a);
-      for (const it of pageData.items || []) if (it.t === 'im' && it.a) assetIds.add(it.a); else if (it.t === 'nt' && it.ph) for (const q of it.ph) assetIds.add(q.a);
+      const assetIds = pageAssets(pageData);
       let assetFailed = false;
       for (const aid of assetIds) {
         try { await ensureAsset(aid, pr.id); } catch { assetFailed = true; }
@@ -2924,6 +2950,9 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
   // The first pages first, then the notebook can be shown while the rest come in.
   const head = want.slice(0, firstPages), rest = want.slice(firstPages);
   await pool(6, head, getPage);
+  if (missingAssets.size) await pool(4, [...missingAssets.entries()], async ([aid, pid]) => {
+    try { await ensureAsset(aid, pid); } catch { failed++; }
+  });
   await db.setMeta(liveKey(shareId), seen);
   const result = { doc: docData, canWrite: j.canWrite, own: mine };
   if (!firstDone) { firstDone = true; await onFirst(result); }
