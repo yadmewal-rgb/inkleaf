@@ -1,11 +1,11 @@
 # Handoff
 
-**Newest, 2026-12-17 late evening, by Claude Code. State: vB45 LIVE; vB46 committed LOCALLY (8688bce), FULL CHECK 383/383, NOT pushed** (the push was held by the auto-mode check: needs the owner's word).
+**Newest, 2026-12-17 late evening, by Claude Code. State: vB46 LIVE** (8688bce, FULL CHECK 383/383, after-publish ALL GOOD; pushed on the owner's "publish").
 - **Owner's words:** "tap and hold not working: on all devices, search still not working, says looking it up".
 - **Search cause (tested with the owner's key):** Google refuses live search at once (429), but the plain answer then went to gemini-4-hydrogen, which gave NO answer in 20 s; lookup.js geminiTry had no time limit, so the box stayed on "Looking it up...". vB46: every Gemini call in lookup.js gets 15 s (window.__geminiWait in the check), then the next model; search without Google starts at a fast Lite model (fastModel); server /ai/explain: 15 s per model, search straight to 3.5-flash-lite; the app's /ai/explain request gives up after 40 s.
 - **Hold cause (most likely, same root):** holdAt waited for textAt, which sends a photo not read yet to Gemini (no time limit). vB46: a hold waits at most 2.5 s for a photo read (then the menu opens, the reading goes on and a toast says "hold again"), at most 6 s in all (HOLD_WAIT); a finger may move 12 px (pen 8, was 7) before the hold is cancelled. Not seen on a real device yet: ask the owner whether holds work now.
 - Other places with no Gemini time limit: hwsearch.js callDirectGemini, pdftools.js, deepindex.js, transcribe.js (not changed).
-- **Next:** owner says publish -> git push, tests/after-publish.cmd.
+- **Next:** owner reloads on each device and says whether search and tap-and-hold work.
 
 ---
 
