@@ -1,15 +1,14 @@
 # Handoff
 
-**Newest, 2026-12-17 11:42 IST, by agy (Antigravity). State: vB42 LIVE** (`6e6b36d`, FULL CHECK **378/378** in the owner's Chrome, `tests/after-publish.cmd` **ALL GOOD**).
-- **Owner's words:** "friend is still not able to open shared files" -> "friend still have deleted pdf in his shared folder" -> "no back button here" (with screenshot of Recycle bin).
-- **Done (pushed in `6e6b36d`):**
-  - `initSync` `db-write` (`js/sync.js`): stops sharing (`stopLiveShare`) when a shared doc is moved to the Recycle bin (`d.trashed`) or permanently deleted (`d.deleted`), or when a shared folder is trashed/deleted (`pruneTrashedShares`).
-  - `pruneTrashedShares` (`js/sync.js`): runs at the end of `fullPass()` (both Cloudflare and Drive routes) so any already-trashed/deleted shared docs from before vB42 are also removed from friends' Shared folder on the next sync.
-  - `renderBin` (`js/library.js`): added a **Back** button (`I.back`, navigates to `#/`) in the Recycle bin header bar.
-  - `tests/check.mjs`: updated the sharing-stopped check to move the shared notebook to the Recycle bin (`d.trashed`) and verify `stopLiveShare` runs automatically and the friend's device removes its copy.
-  - Bumped version to `vB42` in `sw.js` and `js/sync.js`.
-- **What is live:** **vB42** (`6e6b36d`) on both GitHub Pages and Cloudflare Worker (`ALL GOOD`).
-- **Next / what the owner must do:** Reload Inkleaf on your devices to **vB42** (and ask your friend to reload + tap **Sync**); any already-deleted PDFs in the Recycle bin will disappear from the friend's Shared folder automatically on sync.
+**Newest, 2026-12-17 12:00 IST, by agy (Antigravity). State: vB43 LIVE** (`bcb61da`, FULL CHECK **379/379** in the owner's Chrome, `tests/after-publish.cmd` **ALL GOOD**).
+- **Owner's words:** "no data , all pages synced" (with screenshot of friend's Android phone showing `PYQ Constitutional.`, `3 / 362` blank white pages, `Data today ↑21 MB ↓68 MB · Pages 163 MB`).
+- **Done (pushed in `bcb61da`):**
+  - `fetchLiveDoc` (`js/sync.js`): checks `hasAsset(aid)` even on already-seen pages (`seen.p[pr.id] === pr.s`), collects any missing PDF/image assets into `missingAssets`, and downloads them via `ensureAsset` so friends who previously cached blank pages automatically recover the missing PDF.
+  - `liveBlob` (`js/sync.js`): retries individual part downloads up to 2 times on transient network/5xx errors so large multi-part PDFs on mobile connections don't discard 60+ MB on a single part hiccup.
+  - `tests/check.mjs`: added check verifying that a missing PDF/image asset on an already-synced shared page (`againMiss.pages === 0`) is automatically re-fetched.
+  - Bumped version to `vB43` in `sw.js` and `js/sync.js`.
+- **What is live:** **vB43** (`bcb61da`) on both GitHub Pages and Cloudflare Worker (`ALL GOOD`).
+- **Next / what the owner must do:** Ask your friend to reload Inkleaf to **vB43** (check **Settings** at the bottom) and reopen `PYQ Constitutional.` — it will now download the missing PDF file automatically. If it still stays blank, check on your own device (after syncing) whether `PYQ Constitutional.` is under 500 MB and finished uploading to Cloudflare.
 
 ---
 
