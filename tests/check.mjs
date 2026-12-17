@@ -2125,6 +2125,30 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       ok('a new device fetches the pages of the notebook open on screen first (vB48)', first.length === 4 && first.every(d => d === three), JSON.stringify(first.map(d => names[d] || d)));
       await c.ev(`document.getElementById('nd').remove()`);
     }
+    { // vB49: a PDF that is not on this device yet opens from its pieces; the whole file still arrives, each piece fetched once
+      const up = JSON.parse(await on('b', `const U=await import('/js/util.js');await U.loadScript('/vendor/pdf-lib.min.js');const L=window.PDFLib;
+        const pd=await L.PDFDocument.create();const pg=pd.addPage([400,600]);pg.drawText('First page',{x:40,y:480,size:40});
+        const pad=new Uint8Array(3500000);for(let i=0;i<pad.length;i+=65536)crypto.getRandomValues(pad.subarray(i,i+65536));
+        await pd.attach(pad,'pad.bin',{mimeType:'application/octet-stream'});const bytes=await pd.save();
+        const S=await import('/js/sync.js');const id='parts'+Date.now(),PART=1400000,parts=Math.ceil(bytes.length/PART),up='up'+Date.now();
+        for(let n=0;n<parts;n++)await S.call('/part/'+up+'/'+n,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:bytes.subarray(n*PART,(n+1)*PART)});
+        await S.call('/commit/a/'+id+'?size='+bytes.length+'&info='+encodeURIComponent(JSON.stringify({mime:'application/pdf',name:'parts.pdf'})),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({up,parts})});
+        return JSON.stringify({id,parts,size:bytes.length});`));
+      // the middle piece (only padding) is held back 6 s: page 1 must not wait for it
+      const r = JSON.parse(await on('b', `const log=[];window.__partLog=log;window.__pp=0;const F=window.fetch;const t0=performance.now();
+        (await import('/js/util.js')).bus.on('pdf-progress',()=>window.__pp++);
+        window.fetch=function(u,o){const m=/\\/blob\\/a\\/${up.id}\\/(\\d+)/.exec(String(u));if(m){log.push(+m[1]);if(m[1]==='1')return new Promise(r=>setTimeout(r,6000)).then(()=>F.call(this,u,o));}return F.call(this,u,o);};
+        setTimeout(()=>{window.fetch=F;},15000);
+        const R=await import('/js/pdfrender.js');const c=await R.renderPdfPage('${up.id}',0,1);const ms=Math.round(performance.now()-t0);
+        const x=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let dark=0;for(let i=0;i<x.length;i+=4)if(x[i]<128)dark++;c.width=0;
+        return JSON.stringify({ms,dark,log:log.slice()});`));
+      ok('a PDF not on this device yet shows its first page before the whole file has come (vB49)', up.parts === 3 && r.dark > 50 && r.ms < 5000, JSON.stringify({ ...r, parts: up.parts }));
+      const have = () => on('b', `${E.D}const a=await D.db.get('assets','${up.id}');return a&&a.data?a.data.byteLength:0`).catch(() => 0);
+      await until(async () => await have() === up.size, 20000);
+      const log = JSON.parse(await on('b', `return JSON.stringify({log:window.__partLog,pp:window.__pp})`));
+      const once = [0, 1, 2].every(n => log.log.filter(x => x === n).length === 1);
+      ok('the whole file still arrives, each piece fetched only once, with progress for the pages (vB49)', await have() === up.size && once && log.pp >= 3, JSON.stringify(log));
+    }
     const whole = await on('b', `let n=0;const g=IDBObjectStore.prototype.getAll;IDBObjectStore.prototype.getAll=function(...a){if(this.name==='pages'&&!a[1])n++;return g.apply(this,a);};
       try{const S=await import('/js/sync.js'),H=await import('/js/hwsearch.js');${E.D}await S.syncNow(false);await D.purgeTrash(false);await H.indexAll();}finally{IDBObjectStore.prototype.getAll=g;}return n;`);
     ok('a whole sync, the bin clean-up and the handwriting index never read every page whole (memory at opening, vB26)', whole === 0, whole + ' whole reads');

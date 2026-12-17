@@ -13,6 +13,7 @@ import { db, assetIdsOf, itemFiles, loadPages } from './db.js';
 import { h, uid, bus, loadScript, downloadBlob, bufToB64, b64ToBuf, editedAt, ACCENTS, applyAppearance, getAppearance } from './util.js';
 import { modal, toast, confirmBox, busy, chipGroup } from './ui.js';
 import { I } from './icons.js';
+import { setPdfProvider, pdfArrived, notePdfProgress } from './pdfrender.js';
 import { countedFetch, countSocket, driveTrack, trackDownload, dataNow, speedNow, memoryNow, driveNow, resetData, badgeOn, setBadgeOn, fmtBytes, fmtSpeed, fmtAgo, fmtLeft } from './meters.js';
 import { hwOn, setHwOn, status as hwStatus, setCloudOcr, setDirectOcrReport, setGuestCheck, getHwUsage, setHwLimit, setHwModel, getHwModelConfig, getActiveHwModel, formatModelName, updateHwUsageFromServer } from './hwsearch.js';
 import {
@@ -23,7 +24,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB48';
+export const APP_VER = 'vB49';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -1544,9 +1545,14 @@ async function putBlob(k, id, bytes, o = {}) {
 }
 
 // item: a feed entry {k, id, s, parts, gz}.
-async function getBlob(item) {
+async function getBlob(item, onStep) {
   const bufs = [];
-  for (let n = 0; n < (item.parts || 1); n++) bufs.push(new Uint8Array(await (await call(`/blob/${item.k}/${encodeURIComponent(item.id)}/${n}`)).arrayBuffer()));
+  let got = 0;
+  for (let n = 0; n < (item.parts || 1); n++) {
+    bufs.push(new Uint8Array(await (await call(`/blob/${item.k}/${encodeURIComponent(item.id)}/${n}`)).arrayBuffer()));
+    got += bufs[n].byteLength;
+    if (onStep) onStep(got);
+  }
   if (bufs.length === 1) return bufs[0];
   const out = new Uint8Array(bufs.reduce((t, b) => t + b.length, 0));
   let o = 0;
@@ -1787,9 +1793,11 @@ async function pullAsset(id, item) {
       if (r.ok) item = await r.json();
     } catch {}
   }
+  const step = n => notePdfProgress(id, n, (item && item.size) || 0);
   if (item && item.parts) {
     try {
-      const bytes = await getBlob(item);
+      const src = streams.has(id) ? await streams.get(id).catch(() => null) : null; // vB49: pieces already fetched for the screen are reused
+      const bytes = src && src.kind === 'cf' ? await src.all(step) : await getBlob(item, step);
       let info = {};
       try { info = JSON.parse(item.info || '{}'); } catch {}
       rec = { id, mime: info.mime || 'application/octet-stream', name: info.name || '', data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), modified: Date.now() };
@@ -1805,11 +1813,12 @@ async function pullAsset(id, item) {
       let f = await driveFind(id);
       if (!f && viaDrive()) { // a PDF kept on Cloudflare also has its visible copy in the "Inkleaf" folder
         const q = encodeURIComponent(`trashed = false and appProperties has { key='inkleaf' and value='${id}' }`);
-        const v = ((await (await drive(`/drive/v3/files?q=${q}&fields=files(id,name,mimeType)`)).json()).files || [])[0];
-        if (v) f = { id: v.id, mimeType: v.mimeType, description: v.name };
+        const v = ((await (await drive(`/drive/v3/files?q=${q}&fields=files(id,name,mimeType,size)`)).json()).files || [])[0];
+        if (v) f = { id: v.id, mimeType: v.mimeType, description: v.name, size: v.size };
       }
       if (f) {
-        const data = await trackDownload(await drive(`/drive/v3/files/${f.id}?alt=media`), f.description || 'A file').arrayBuffer();
+        const data = await readWithSteps(trackDownload(await drive(`/drive/v3/files/${f.id}?alt=media`), f.description || 'A file'),
+          n => notePdfProgress(id, n, Number(f.size) || 0));
         rec = { id, mime: f.mimeType || 'application/octet-stream', name: f.description || '', data, modified: Date.now() };
         st[name] = { drive: 1 };
       }
@@ -1834,12 +1843,144 @@ async function pullAsset(id, item) {
     } catch (e) { console.warn('A friend\'s voice note could not be fetched now', e); }
   }
 
-  if (!rec) return false;
+  if (!rec) { notePdfProgress(id, null); return false; }
   await db.put('assets', rec, true);
   readyAssets.add(id);
+  const src = streams.has(id) ? await streams.get(id).catch(() => null) : null;
+  if (src) { src.setWhole(new Uint8Array(rec.data)); setTimeout(() => { if (streams.get(id)) streams.delete(id); src.setWhole(null); }, 70000); }
+  pdfArrived(id);
+  notePdfProgress(id, null);
   bus.emit('remote-record', { kind: 'a', rec: { id } });
   return true;
 }
+
+// A response body read in pieces, telling onStep how many bytes have come.
+async function readWithSteps(r, onStep) {
+  if (!r.body || !r.body.getReader) return r.arrayBuffer();
+  const rd = r.body.getReader(), bufs = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await rd.read();
+    if (done) break;
+    bufs.push(value);
+    n += value.byteLength;
+    onStep(n);
+  }
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const b of bufs) { out.set(b, o); o += b.byteLength; }
+  return out.buffer;
+}
+
+// ---------------------------------------------------------------- PDFs read in parts (vB49)
+// Owner: "build loading in parts and progress on pages". A PDF this device does not have yet opens at once:
+// pdfrender.js asks for the bytes the page on screen needs. On Cloudflare the file is kept in PART-sized pieces;
+// the pieces holding those bytes are fetched first and the download of the whole file (pullAsset) reuses them, so
+// nothing is fetched twice. A file only in Google Drive is read with Range requests while it downloads.
+const streams = new Map(); // asset id -> Promise<source | null>
+export const _streams = streams; // the check
+function wholeHolder(src) {
+  let give;
+  src.wholeP = new Promise(r => { give = r; });
+  src.whole = null;
+  src.setWhole = d => { src.whole = d; if (d) give(d); };
+  src.slice = (begin, end) => src.whole.slice(begin, Math.min(end, src.size));
+  return src;
+}
+function cfSource(id, item) {
+  const size = Number(item.size), parts = Number(item.parts);
+  if (!(parts > 1) || !(size > 0) || parts !== Math.ceil(size / PART)) return null; // one piece: the whole file comes as fast
+  const got = new Map(); // piece number -> Promise<Uint8Array>
+  const part = n => {
+    let p = got.get(n);
+    if (!p) {
+      p = call(`/blob/a/${encodeURIComponent(id)}/${n}`).then(r => r.arrayBuffer()).then(b => {
+        if (b.byteLength !== (n < parts - 1 ? PART : size - PART * (parts - 1))) throw new Error('A piece of the file has an unexpected size');
+        return new Uint8Array(b);
+      });
+      got.set(n, p);
+      p.catch(() => { if (got.get(n) === p) got.delete(n); });
+    }
+    return p;
+  };
+  const src = wholeHolder({ kind: 'cf', size });
+  src.read = async (begin, end) => {
+    if (src.whole) return src.slice(begin, end);
+    end = Math.min(end, size);
+    const a = Math.floor(begin / PART), b = Math.floor((end - 1) / PART);
+    const bufs = await Promise.all(Array.from({ length: b - a + 1 }, (_, i) => part(a + i)));
+    const out = new Uint8Array(end - begin);
+    let o = 0;
+    bufs.forEach((u, i) => {
+      const at = (a + i) * PART, from = Math.max(begin, at) - at, to = Math.min(end, at + PART) - at;
+      out.set(u.subarray(from, to), o);
+      o += to - from;
+    });
+    return out;
+  };
+  // The whole file, piece by piece in order (pieces the screen asked for are already here).
+  src.all = async onStep => {
+    const out = new Uint8Array(size);
+    let done = 0;
+    for (let n = 0; n < parts; n++) {
+      const u = await part(n);
+      out.set(u, n * PART);
+      got.delete(n); // the copy in out is enough now
+      done += u.byteLength;
+      onStep(done);
+    }
+    src.setWhole(out);
+    return out;
+  };
+  return src;
+}
+async function driveSource(id) {
+  if (!await driveToken()) return null;
+  let f = await driveFind(id);
+  if (!f) {
+    const q = encodeURIComponent(`trashed = false and appProperties has { key='inkleaf' and value='${id}' }`);
+    f = ((await (await drive(`/drive/v3/files?q=${q}&fields=files(id,size)`)).json()).files || [])[0] || null;
+  }
+  const size = f ? Number(f.size) : 0;
+  if (!(size > 2 * PART)) return null;
+  const src = wholeHolder({ kind: 'drive', size });
+  let noRange = false;
+  src.read = async (begin, end) => {
+    if (src.whole) return src.slice(begin, end);
+    if (noRange) return (await src.wholeP, src.slice(begin, end));
+    const r = await drive(`/drive/v3/files/${f.id}?alt=media`, { headers: { Range: `bytes=${begin}-${Math.min(end, size) - 1}` } });
+    if (r.status !== 206) { // Drive sent the whole file instead: wait for the download
+      noRange = true;
+      try { r.body && r.body.cancel(); } catch {}
+      return (await src.wholeP, src.slice(begin, end));
+    }
+    return new Uint8Array(await r.arrayBuffer());
+  };
+  return src;
+}
+async function openSource(id) {
+  if (!session) return null; // not signed in: nothing comes from anywhere
+  if (!viaDrive()) {
+    try {
+      const r = await http(server + '/meta/a/' + encodeURIComponent(id), { headers: { Authorization: 'Bearer ' + session.token } });
+      if (r.ok) return cfSource(id, await r.json());
+    } catch {}
+  }
+  return driveSource(id).catch(() => null);
+}
+setPdfProvider(id => {
+  if (readyAssets.has(id)) return Promise.resolve(null);
+  let p = streams.get(id);
+  if (!p) {
+    p = openSource(id);
+    streams.set(id, p);
+    // nothing to read in parts: asked again after a minute at the earliest (pages are drawn again and again)
+    p.then(x => { if (!x) setTimeout(() => { if (streams.get(id) === p) streams.delete(id); }, 60000); },
+      () => { if (streams.get(id) === p) streams.delete(id); });
+  }
+  if (session) queueAsset(id, 'pull', true); // the whole file keeps coming, first in line
+  return p;
+});
 
 // Files the pages here use but this device does not have yet (they arrive by Drive, not in the change feed).
 // Deduplicates by asset id first so a multi-hundred-page PDF triggers at most one IndexedDB lookup (and zero once cached).

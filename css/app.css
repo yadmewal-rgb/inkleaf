@@ -4123,6 +4123,33 @@ body.split-dragging canvas {
 }
 
 /* Ink multiplies with light paper, like real ink; on dark paper it is drawn normally. */
+/* vB49: a PDF page still on its way: how far the book's file has come. Taps and the pen go through it. */
+.page .pdfwait {
+  position: absolute;
+  left: 50%;
+  top: min(30%, 170px);
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .94);
+  color: #555;
+  font: 14px/1.3 system-ui, sans-serif;
+  text-align: center;
+  white-space: nowrap;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .15);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.page .pdfwait b {
+  color: #333;
+  font-weight: 600;
+}
+
 .page:not(.dark) canvas.ink,
 .page:not(.dark) canvas.live:not(.plain) {
   mix-blend-mode: multiply;

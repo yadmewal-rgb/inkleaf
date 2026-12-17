@@ -1,5 +1,14 @@
 # Handoff
 
+**Newest, 2026-12-17 night, by Claude Code. State: vB49 committed LOCALLY, NOT pushed** (FULL CHECK 388/388 "ready to publish", run in a hidden Chrome). vB48 is what is live.
+- **Owner's words:** "when new book is loading ... load all blank page first and then show data in pages, is it only way" -> "yes build loading in parts and progress on pages".
+- **Cause:** a PDF was downloaded whole before any page of it could be drawn.
+- **Done:** pdfrender.js: a PDF not on the device opens in parts (pdf.js PDFDataRangeTransport, disableAutoFetch; provider set by sync.js; renders no longer block the queue more than 20 s); pdfArrived() swaps to the device copy once the whole file is in. sync.js: cfSource reads Cloudflare's 1.4 MB pieces (shared with pullAsset's whole download, each piece fetched once), driveSource reads Drive with Range requests (falls back to waiting for the whole file if Drive answers 200); progress per file (notePdfProgress -> bus 'pdf-progress'). editor.js: a page whose PDF is not drawn after 0.5 s shows a card "Loading this page... / Book downloaded: 42% (12 MB of 30 MB)" (.pdfwait, taps go through). 2 new checks in "two devices".
+- **Not tested on a real device:** Google Drive Range requests (books over 500 MB live only in Drive); the code falls back safely.
+- **Next:** owner says push -> push, after-publish.cmd; owner opens a big book on a new device.
+
+---
+
 **Newest, 2026-12-17 night, by Claude Code. State: vB48 LIVE** (b0d652b, FULL CHECK 386/386, after-publish ALL GOOD; pushed on the owner's "yes run the check and publish").
 - **Owner's words:** "notebooks are showing on ipad now, make available notebook, folder which is opened on screen, focus on that document first".
 - **Done:** sync.js pullChanges picks each step by focusOrder(): pages of the notebook(s) open in the editor first (in the notebook's page order; a step holds only those while any are left), then notebooks in the folder open in the library and its subfolders (focusFolder from 'folder-open'), then the rest. Test hooks _focusDoc, window.__pullLog; new check in "two devices".

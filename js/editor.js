@@ -1,7 +1,7 @@
 // The notebook editor: page layout, pan/zoom, stylus/finger/mouse input, tools, selection, undo.
 import { db, newPage, createDoc, duplicateDoc, loadPages, trashPage, sysPages, addSysPage, removeSysPage, TRASH_DAYS, dayKey, dayIndex, newDayPage } from './db.js';
 import { chooseNotebook, markOpened, detailsDialog } from './library.js';
-import { openPdf, renderPdfPage } from './pdfrender.js';
+import { openPdf, renderPdfPage, pdfProgress } from './pdfrender.js';
 import { regionCanvas, textLines, textUnder, hlGroups, hlRegion, hlShot } from './pageshots.js';
 import { h, uid, nextZ, clamp, bus, distSeg, downloadBlob, safeName, debounce, fill, imgReady, touchDoc, voiceWords } from './util.js';
 import * as R from './render.js';
@@ -650,9 +650,36 @@ export async function mountEditor(root, docId, opts = {}) {
     };
     if (!pg.pdf) { draw(null); return; }
     if (!pv.bg.width) draw(null); // show paper immediately, the PDF arrives when rendered
+    if (!pv.pdfOn) waitOn(pv);
     renderPdfPage(pg.pdf.a, pg.pdf.i, rs, () => destroyed || tok !== pv.bgTok || !pv.rs)
-      .then(c => { if (c && tok === pv.bgTok && pv.rs) draw(c); })
+      .then(c => { if (c && tok === pv.bgTok && pv.rs) { draw(c); pv.pdfOn = true; waitOff(pv); } })
       .catch(err => console.warn('PDF page render failed', err));
+  }
+
+  // vB49 (owner: "progress on pages"): a PDF page not drawn yet after half a second shows how far its book's file has
+  // come (the file arrives in parts; the page itself is fetched first).
+  function waitText(pv) {
+    const p = pv.page.pdf && pdfProgress(pv.page.pdf.a);
+    const mb = n => n >= 1048576 ? (n / 1048576).toFixed(n >= 10 * 1048576 ? 0 : 1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+    return p && p.size
+      ? `Book downloaded: ${Math.floor(p.done / p.size * 100)}% (${mb(p.done)} of ${mb(p.size)})`
+      : 'Getting the book\u2019s file\u2026';
+  }
+  function waitOn(pv) {
+    if (pv.waitT || pv.wait) return;
+    pv.waitT = setTimeout(() => {
+      pv.waitT = 0;
+      if (destroyed || pv.pdfOn || !pv.rs || pv.wait) return;
+      pv.wait = h('div', { class: 'pdfwait' }, h('b', {}, 'Loading this page\u2026'), h('span', {}, waitText(pv)));
+      pv.el.append(pv.wait);
+    }, 500);
+  }
+  function waitOff(pv) {
+    if (pv.waitT) { clearTimeout(pv.waitT); pv.waitT = 0; }
+    if (pv.wait) { pv.wait.remove(); pv.wait = null; }
+  }
+  function onPdfProgress(id) {
+    for (const pv of pvs) if (pv.wait && pv.page.pdf && pv.page.pdf.a === id) pv.wait.lastChild.textContent = waitText(pv);
   }
 
   function releasePv(pv) {
@@ -662,6 +689,8 @@ export async function mountEditor(root, docId, opts = {}) {
     pv.bgTok++;
     pv.hiTok++;
     pv.bg.width = pv.bg.height = 0;
+    pv.pdfOn = false;
+    waitOff(pv);
     pv.ink.width = pv.ink.height = 0;
     place(pv.ink, pv);
     if (pv.img) { pv.img.remove(); pv.img = null; }
@@ -8040,6 +8069,7 @@ export async function mountEditor(root, docId, opts = {}) {
     addVoiceHost(voiceHost), closeVoiceListIfLoaded,
     (drawMic(), bus.on('voice', drawMic)),
     bus.on('remote-record', onRemote),
+    bus.on('pdf-progress', onPdfProgress),
     bus.on('sync-status', showSync),
     bus.on('live-message', onLive),
     bus.on('hw-page', e => {
