@@ -23,7 +23,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB46';
+export const APP_VER = 'vB47';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -1990,34 +1990,56 @@ async function pool(n, items, fn) {
 
 // ---------------------------------------------------------------- sync passes
 // What changed on the service since last time. Cheap: one small request when nothing did.
+// vB47 (owner, 2026-12-17: "signed in on a new browser, no notebooks at all after 20 minutes"): a new device has ~3,900
+// records to fetch. They came one by one (~0.8 s each = ~53 min) and the library was redrawn only at the very end.
+// Now the whole list is read first (a few calls), folders and notebooks come before pages, 8 at a time, the library
+// is redrawn as they arrive, and what has arrived is remembered after each step (a reload carries on, no fresh start).
+const PULL_AT_ONCE = 8, PULL_STEP = 120;
 async function pullChanges() {
   let changed = false;
+  const list = [];
+  let since = cursor;
   for (;;) {
-    const j = await (await call('/changes?since=' + cursor + '&limit=500')).json();
-    const rank = { f: 0, d: 1, p: 2, a: 3 };
-    const items = j.items.slice().sort((x, y) => rank[x.k] - rank[y.k] || x.s - y.s);
-    let gone = null; // attached files removed on another device
-    for (const it of items) {
-      if (it.k === 'a') {
-        if (it.size < 0) (gone = gone || []).push(it);
-        else if (!st['a_' + it.id] || st['a_' + it.id].s !== it.s) queueAsset(it.id, it);
-        continue;
-      }
-      if (await applyRemote(it)) changed = true;
-    }
-    if (gone) {
-      // Keep (and send back) a file a page here still uses; otherwise drop it here as well.
-      const used = assetIdsOf((await db.all('pages')).filter(p => !p.deleted));
-      for (const it of gone) {
-        delete st['a_' + it.id];
-        readyAssets.delete(it.id);
-        if (used.has(it.id)) queueAsset(it.id, 'up');
-        else if (await db.get('assets', it.id)) await db.put('assets', { id: it.id, deleted: true, modified: Date.now() }, true);
-      }
-    }
-    if (j.items.length) cursor = Math.max(cursor, ...j.items.map(i => i.s));
+    const j = await (await call('/changes?since=' + since + '&limit=500')).json();
+    list.push(...j.items);
+    if (j.items.length) since = Math.max(since, ...j.items.map(i => i.s));
     if (!j.more) break;
   }
+  const rank = { f: 0, d: 1, p: 2, a: 3 };
+  const items = list.sort((x, y) => rank[x.k] - rank[y.k] || x.s - y.s);
+  const recs = items.filter(it => it.k !== 'a' && !(st[it.k + '_' + it.id] && st[it.k + '_' + it.id].s === it.s));
+  const many = recs.length > 40; // a new device (or a long time away): show progress
+  let done = 0, shownAt = Date.now();
+  for (let i = 0; i < recs.length; i += PULL_STEP) {
+    const part = recs.slice(i, i + PULL_STEP);
+    // folders before notebooks before pages: a step never mixes a kind with the ones before it still running
+    const kinds = [...new Set(part.map(it => it.k))];
+    for (const k of kinds) {
+      await pool(PULL_AT_ONCE, part.filter(it => it.k === k), async it => { if (await applyRemote(it)) changed = true; done++; });
+    }
+    saveState(); // remembered: after a reload these are not fetched again
+    if (many) {
+      setStatus('syncing', `Getting your notebooks: ${done} of ${recs.length}...`);
+      if (changed && (Date.now() - shownAt > 3000 || part.some(it => it.k !== 'p'))) { shownAt = Date.now(); bus.emit('synced'); }
+    }
+  }
+  let gone = null; // attached files removed on another device
+  for (const it of items) {
+    if (it.k !== 'a') continue;
+    if (it.size < 0) (gone = gone || []).push(it);
+    else if (!st['a_' + it.id] || st['a_' + it.id].s !== it.s) queueAsset(it.id, it);
+  }
+  if (gone) {
+    // Keep (and send back) a file a page here still uses; otherwise drop it here as well.
+    const used = assetIdsOf((await db.all('pages')).filter(p => !p.deleted));
+    for (const it of gone) {
+      delete st['a_' + it.id];
+      readyAssets.delete(it.id);
+      if (used.has(it.id)) queueAsset(it.id, 'up');
+      else if (await db.get('assets', it.id)) await db.put('assets', { id: it.id, deleted: true, modified: Date.now() }, true);
+    }
+  }
+  cursor = Math.max(cursor, since);
   health.checked = Date.now();
   saveState();
   return changed;

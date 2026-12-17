@@ -2102,6 +2102,18 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     Object.assign(names, { [fold]: 'folder Polity', [one]: 'One', [two]: 'Two', [three]: 'Three', [four]: 'Four' });
     await until(async () => (await doc('b', four))?.pages.length === 4, 15000);
     ok('new notebooks reach the other device', (await doc('b', four))?.pages.length === 4);
+    { // vB47: a device signed in for the first time gets the whole library, several records at once, and the library shows it
+      const s3 = await auth(me, 'owner');
+      await c.ev(`const o=indexedDB.open('inkleaf-dc${run}',1);await new Promise((r,j)=>{o.onupgradeneeded=()=>{const d=o.result;for(const n of ['folders','docs','assets'])d.createObjectStore(n,{keyPath:'id'});d.createObjectStore('pages',{keyPath:'id'}).createIndex('docId','docId');d.createObjectStore('meta',{keyPath:'k'});};o.onsuccess=r;o.onerror=j;});const t=o.result.transaction('meta','readwrite');t.objectStore('meta').put({k:'cloud',v:${JSON.stringify(s3)}});t.objectStore('meta').put({k:'cloudServer',v:'${API}'});await new Promise(r=>t.oncomplete=r);o.result.close();
+        const f=document.createElement('iframe');f.id='nc';f.style.cssText='width:600px;height:500px;position:fixed;left:0;bottom:0;opacity:.01';f.src='/?profile=dc${run}';document.body.append(f);`);
+      const cards = () => on('nc', `return document.querySelectorAll('[data-sync-doc]').length`).catch(() => 0);
+      const got = () => on('nc', `${E.D}return (await D.db.all('docs')).filter(d=>!d.deleted).length+'/'+(await D.db.pageList()).filter(p=>!p.deleted).length`).catch(() => '');
+      await until(async () => (await got()) === '4/16', 15000);
+      ok('a newly signed-in device gets every notebook and page (vB47)', (await got()) === '4/16', await got());
+      await until(async () => await cards() > 0, 8000);
+      ok('the new device\'s library shows the notebooks (vB47)', await cards() > 0, await cards() + ' cards');
+      await c.ev(`document.getElementById('nc').remove()`);
+    }
     const whole = await on('b', `let n=0;const g=IDBObjectStore.prototype.getAll;IDBObjectStore.prototype.getAll=function(...a){if(this.name==='pages'&&!a[1])n++;return g.apply(this,a);};
       try{const S=await import('/js/sync.js'),H=await import('/js/hwsearch.js');${E.D}await S.syncNow(false);await D.purgeTrash(false);await H.indexAll();}finally{IDBObjectStore.prototype.getAll=g;}return n;`);
     ok('a whole sync, the bin clean-up and the handwriting index never read every page whole (memory at opening, vB26)', whole === 0, whole + ' whole reads');
