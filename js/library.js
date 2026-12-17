@@ -1988,7 +1988,14 @@ export async function mountLibrary(root, folderId, opts = {}) {
 
   // ---------- the recycle bin
   async function renderBin() {
-    fill(crumbs, h('a', { href: '#/' }, 'Library'), h('span', { class: 'crumb-sep' }, '/'), h('span', { class: 'here' }, 'Recycle bin'));
+    fill(crumbs,
+      h('button', {
+        class: 'btn sm', type: 'button', title: 'Back to Library',
+        style: 'display:inline-flex;align-items:center;gap:4px;margin-right:8px',
+        onclick: () => { location.hash = '#/'; }
+      }, h('span', { html: I.back }), 'Back'),
+      h('a', { href: '#/' }, 'Library'), h('span', { class: 'crumb-sep' }, '/'), h('span', { class: 'here' }, 'Recycle bin')
+    );
     const [F, D, P] = await Promise.all([db.all('folders'), db.all('docs'), db.all('pages')]);
     const fs = F.filter(f => f.trashed && !f.deleted);
     const ds = D.filter(d => d.trashed && !d.deleted && !d.sys);

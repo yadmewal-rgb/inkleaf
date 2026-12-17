@@ -2460,14 +2460,15 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ownLink.sent = (await pgOnCf()).includes('own1');
     ok('opening your own live link opens your own notebook, and it still syncs', ownLink.hash === `#/d/${one}` && !ownLink.marked && ownLink.sent, ownLink);
     await on('a', `location.hash='#/'`);
-    // vB13: the owner stops sharing: the friend's next open says so and the copy on their device goes
-    await call(s1.token, '/share/' + one, { method: 'DELETE' });
+    // Moving a shared notebook to the Recycle bin stops sharing it automatically (friend's Shared tab drops it too).
+    await on('a', `const D=await import('/js/db.js');const d=await D.db.get('docs','${one}');if(d){d.trashed=Date.now();await D.db.put('docs',d);}`);
+    await until(async () => !(await call(s1.token, '/share/' + one).then(r => r.json()).catch(() => ({ shared: true }))).shared, 10000);
     await on('b', `location.hash='#/'`);
     await until(() => on('b', `return !document.querySelector('.vp')`).catch(() => false), 6000);
     await on('b', `location.hash='#/live/${sh.shareId}'`);
     await until(() => on('b', `return /Sharing ended/.test(document.body.textContent)`).catch(() => false), 12000);
     const ended = { screen: await on('b', `return /Sharing ended/.test(document.body.textContent) && !document.querySelector('.vp')`), copy: !!(await doc('b', one)) && !(await doc('b', one)).deleted };
-    ok("sharing stopped: the friend is told, and the copy on their device is removed", ended.screen && !ended.copy, ended);
+    ok("sharing stopped (or moved to Bin): the friend is told, and the copy on their device is removed", ended.screen && !ended.copy, ended);
     const e = [...new Set(c.errors)].filter(x => !/offline/.test(x));
     ok('two devices: no errors', !e.length, e.slice(0, 3).join(' ; '));
   });

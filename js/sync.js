@@ -23,7 +23,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB41';
+export const APP_VER = 'vB42';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -2084,10 +2084,11 @@ async function fullPass() {
   if (viaDrive()) { // removed files wait for Cloudflare; new ones go to Drive
     for (const id of await db.keys('assets')) if (!guestOnlyAsset(id) && !st['a_' + id] && !dst['a_' + id]) queueAsset(id, 'up');
     if (serviceOk('share')) for (const d of await db.all('docs')) { // friends read shared notebooks from Cloudflare (vB13)
-      if (d.deleted || guests.has(d.id) || !(await isSharedDoc(d.id))) continue;
+      if (d.deleted || d.trashed || guests.has(d.id) || !(await isSharedDoc(d.id))) continue;
       try { await sendSharedToCf(d.id); } catch (e) { if (!e.quota) console.warn('A shared notebook did not reach Cloudflare now', e); }
     }
     await fetchMissingFiles(await db.pageList());
+    await pruneTrashedShares().catch(() => {});
     saveState();
     return changed;
   }
@@ -2114,6 +2115,7 @@ async function fullPass() {
     for (const id of ids) if (id && !dst['a_' + id] && !(st['a_' + id] && st['a_' + id].drive)) await bridgeAsset(id);
   }
   await fetchMissingFiles(await db.pageList());
+  await pruneTrashedShares().catch(() => {});
   saveState();
   return changed;
 }
@@ -2406,11 +2408,18 @@ export async function initSync() {
         if (docFolderMap) for (const id of w.ids || []) staleDocMeta.add(id);
         for (const id of w.ids || []) {
           db.get('docs', id).then(async d => {
-            if (d && d.deleted && await isSharedDoc(id)) stopLiveShare(id).catch(() => {});
+            if (d && (d.deleted || d.trashed) && await isSharedDoc(id)) stopLiveShare(id).catch(() => {});
           }).catch(() => {});
         }
       }
-      if (w && w.s === 'folders' && folderParentMap) for (const id of w.ids || []) staleFolderMeta.add(id);
+      if (w && w.s === 'folders') {
+        if (folderParentMap) for (const id of w.ids || []) staleFolderMeta.add(id);
+        for (const id of w.ids || []) {
+          db.get('folders', id).then(f => {
+            if (f && (f.deleted || f.trashed)) pruneTrashedShares().catch(() => {});
+          }).catch(() => {});
+        }
+      }
       if (savedPages && w && w.s === 'pages') for (const id of w.ids) savedPages.add(id);
       if (w && w.s === 'folders') for (const id of w.ids || []) savedFolders.add(id);
       if (w && Array.isArray(w.docIds)) for (const id of w.docIds) savedDocs.add(id);
@@ -2696,6 +2705,25 @@ export async function stopLiveShare(docId) {
     if (d) { d.shared = false; await db.put('docs', d); }
   } catch {}
   return r.ok;
+}
+
+async function pruneTrashedShares() {
+  if (!session || !navigator.onLine || !serviceOk('share')) return;
+  const shares = await fetchMyShares().catch(() => null);
+  if (!shares || !shares.size) return;
+  const [docs, folders] = await Promise.all([db.all('docs'), db.all('folders')]);
+  const docMap = new Map(docs.map(d => [d.id, d]));
+  const goneFolders = new Set(folders.filter(f => f.deleted || f.trashed).map(f => f.id));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const f of folders) if (f.parentId && goneFolders.has(f.parentId) && !goneFolders.has(f.id)) { goneFolders.add(f.id); grew = true; }
+  }
+  for (const docId of shares) {
+    const d = docMap.get(docId);
+    if (d ? (d.deleted || d.trashed || (d.folderId && goneFolders.has(d.folderId))) : cursor > 0) {
+      await stopLiveShare(docId).catch(() => {});
+    }
+  }
 }
 
 // Each stroke to the other devices (and friends with a live link) as it is written: only in real time.
