@@ -3,20 +3,14 @@ import {
   db, newPage, createDoc, createFolder, duplicateDoc, loadPages, COVERS,
   assetIdsOf, trashDoc, trashFolder, restoreItem, restorePage, erasePage, deleteDoc, deleteFolder, purgeTrash, TRASH_DAYS, journalPage
 } from './db.js';
-import { h, uid, bus, fmtDate, debounce, fill } from './util.js';
+import { h, uid, bus, fmtDate, debounce, fill, isImageFile, voiceWords, isDocDeepPinned, toggleDocDeepPin, hasDeepIndex } from './util.js';
 import { I } from './icons.js';
 import { modal, promptText, confirmBox, popMenu, toast, busy, chipGroup, templatePicker, PAPER_OPTS } from './ui.js';
 import { openPdf } from './pdfrender.js';
-import { importGoodnotes } from './goodnotes.js';
 import { pdfPagesText } from './pdftools.js';
-import { exportFlow } from './export.js';
 import { renderPageTo } from './render.js';
 import { openSettings, syncNow, syncStatus, syncTargets, isSignedIn, signOut, initSync, shareNotebook, shareFolder, stopLiveShare, importBackup, fetchSharedWithMe, fetchLiveDoc, fetchMyShares, isGuestDoc, hideShared } from './sync.js';
 import { pageIndex, matchIndex, hwOn, getActiveHwModel, formatModelName } from './hwsearch.js';
-import { promptScanPhotos, isImageFile } from './scan.js';
-import { isDocDeepPinned, toggleDocDeepPin, hasDeepIndex } from './deepindex.js';
-import { voiceWords } from './transcribe.js';
-import { openStudyGuide, openTopics } from './studyguide.js';
 
 const SIZE_OPTS = [{ v: 'a4', label: 'A4 portrait' }, { v: 'a4l', label: 'A4 landscape' }, { v: 'letter', label: 'Letter' }];
 const SORTS = [['edited', 'Last edited'], ['opened', 'Last opened'], ['name', 'Name'], ['created', 'Date created']];
@@ -178,11 +172,6 @@ export async function appendPdfToDoc(file, docId) {
 export async function promptImportPdf(file, currentFolderId = null) {
   if (!file) return null;
   // The name decides first: a file shared from another app often comes without a type (it was then taken for a PDF).
-  if (/\.goodnotes$/i.test(file.name)) {
-    const doc = await importGoodnotes(file, currentFolderId);
-    if (doc && doc.id) location.hash = '#/d/' + doc.id;
-    return doc ? [doc.id] : null;
-  }
   const isPdf = !/\.(inkleaf|json)$/i.test(file.name) && (/pdf$/i.test(file.type) || /\.pdf$/i.test(file.name));
   if (!isPdf) {
     if (/\.(inkleaf|json)$/i.test(file.name)) {
@@ -621,23 +610,12 @@ export async function mountLibrary(root, folderId, opts = {}) {
       if (ids.length === 1) location.hash = '#/d/' + ids[0]; else render();
     }
   });
-  // No file type filter: iPads grey out .goodnotes files when one is given.
-  const gnInp = h('input', {
-    type: 'file', hidden: true,
-    onchange: async () => {
-      const f = gnInp.files[0];
-      gnInp.value = '';
-      if (!f) return;
-      const doc = await importGoodnotes(f, folderId);
-      if (doc) location.hash = '#/d/' + doc.id;
-    }
-  });
   const scanMultiInp = h('input', {
     type: 'file', accept: 'image/*', multiple: true, hidden: true,
     onchange: async () => {
       const files = [...(scanMultiInp.files || [])];
       scanMultiInp.value = '';
-      if (files.length) await promptScanPhotos(files, { folderId });
+      if (files.length) await (await import('./scan.js')).promptScanPhotos(files, { folderId });
     }
   });
   const search = h('input', {
@@ -712,7 +690,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
       syncBtn, bin ? null : binBtn,
       h('button', { class: 'ic', type: 'button', title: 'Settings', html: I.settings, onclick: () => openSettings() }),
       bin ? null : h('button', { class: 'btn primary new', type: 'button', onclick: e => newMenu(e.currentTarget) }, h('span', { class: 'btn-ic', html: I.plus }), 'New')),
-    crumbs, jumpSection, tools, grid, results, selectionBar, pdfInp, fileInp, gnInp, scanMultiInp);
+    crumbs, jumpSection, tools, grid, results, selectionBar, pdfInp, fileInp, scanMultiInp);
 
   const el = h('div', { class: 'lib studio-layout' },
     sidebar,
@@ -729,7 +707,6 @@ export async function mountLibrary(root, folderId, opts = {}) {
       { label: 'Auto-sort library', icon: I.folder, onClick: autoSortDialog },
       { label: 'Scan photos', icon: I.scan, onClick: () => scanMultiInp.click() },
       { label: 'Import PDF', icon: I.pdf, onClick: () => pdfInp.click() },
-      { label: 'Import a GoodNotes file', icon: I.book, onClick: () => gnInp.click() },
       { label: 'Open a notebook file', icon: I.share, onClick: () => fileInp.click() },
       narrow ? '-' : null,
       narrow ? { label: 'Recycle bin', icon: I.trash, onClick: () => { location.hash = '#/bin'; } } : null
@@ -1046,7 +1023,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
           toast(deepPinned ? `Removed Deep Index priority for "${d.title}"` : `Deep Index will prioritize "${d.title}"`);
         }
       },
-      { label: 'Study guide', icon: I.list, onClick: () => openStudyGuide(d.id) },
+      { label: 'Study guide', icon: I.list, onClick: async () => (await import('./studyguide.js')).openStudyGuide(d.id) },
       {
         label: d.fav ? 'Remove from favourites' : 'Add to favourites', icon: d.fav ? I.starOn : I.star, onClick: async () => {
           await db.put('docs', { ...d, fav: !d.fav, modified: Date.now() });
@@ -1067,7 +1044,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
         }
       },
       { label: 'Duplicate', icon: I.copy, onClick: async () => { await duplicateDoc(d); render(); } },
-      { label: 'Export as PDF', icon: I.share, onClick: () => exportFlow(d.id) },
+      { label: 'Export as PDF', icon: I.share, onClick: async () => (await import('./export.js')).exportFlow(d.id) },
       { label: 'Share', icon: I.send, onClick: () => shareCopy(d) },
       isShared ? {
         label: 'Stop sharing', icon: I.close, danger: true, onClick: async () => {
@@ -1441,7 +1418,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
     );
 
     // Topics of all notebooks (Deep AI Indexing); shown once this device has any Study Pack.
-    const topicsBtn = hasDeepIndex() ? makeNavBtn(I.sparkle, 'Topics', null, false, () => openTopics()) : null;
+    const topicsBtn = hasDeepIndex() ? makeNavBtn(I.sparkle, 'Topics', null, false, async () => (await import('./studyguide.js')).openTopics()) : null;
 
     const sideScroll = h('div', { class: 'side-scroll' },
       allBtn,
@@ -2084,7 +2061,7 @@ export async function mountLibrary(root, folderId, opts = {}) {
     e.preventDefault();
     const files = [...(e.dataTransfer.files || [])];
     const imgs = files.filter(isImageFile);
-    if (imgs.length) { await promptScanPhotos(imgs, { folderId }); render(); return; }
+    if (imgs.length) { await (await import('./scan.js')).promptScanPhotos(imgs, { folderId }); render(); return; }
     const nb = files.find(x => /\.inkleaf$/i.test(x.name));
     if (nb) { await importBackup(nb); render(); return; }
     const f = files.find(x => /pdf$/i.test(x.type) || /\.pdf$/i.test(x.name));

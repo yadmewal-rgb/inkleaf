@@ -1,12 +1,9 @@
 import { mountLibrary, promptImportPdf } from './library.js';
 import { mountEditor } from './editor.js';
 import { initSync, openSettings, fetchLiveDoc, liveLocal, dropLiveCopy, openLiveGuestSocket, closeLiveGuestSocket, signIn, signOut } from './sync.js';
-import { promptScanPhotos, isImageFile } from './scan.js';
 import { toast } from './ui.js';
 import { db } from './db.js';
-import { initDeepAuto } from './deepindex.js';
-import { recoverRecordings } from './voice.js';
-import { h, bus, applyAppearance } from './util.js';
+import { h, bus, applyAppearance, isImageFile } from './util.js';
 
 applyAppearance();
 
@@ -262,15 +259,19 @@ window.addEventListener('hashchange', go);
   offlineCopy();
   await initSync().catch(e => console.error(e));
   go();
-  setTimeout(() => recoverRecordings().catch(e => console.warn('Cut-off recordings', e)), 5000); // vB28
-  initDeepAuto(); // Deep AI Indexing may start by itself in the last hours before Google's reset (if charging)
+  setTimeout(() => import('./voice.js').then(m => m.recoverRecordings()).catch(e => console.warn('Cut-off recordings', e)), 5000); // vB28
+  setTimeout(() => {
+    if (!window.__noDeepAuto && localStorage.getItem('inkleaf.deepAuto') !== '0') {
+      import('./deepindex.js').then(m => m.initDeepAuto()).catch(() => {});
+    }
+  }, 10000);
   queue.then(() => performance.mark('inkleaf-ready')); // the first screen is up (the check measures opening time with it)
 
   const handleIncomingFiles = async files => {
     const list = (files || []).filter(Boolean);
     if (!list.length) return;
     const imgs = list.filter(isImageFile);
-    if (imgs.length) await promptScanPhotos(imgs);
+    if (imgs.length) await (await import('./scan.js')).promptScanPhotos(imgs);
     for (const f of list) if (!isImageFile(f)) await promptImportPdf(f);
   };
 

@@ -189,3 +189,29 @@ export function applyAppearance(next) {
   else delete root.dataset.accent;
   return { theme, accent };
 }
+
+export function isImageFile(file) {
+  if (!file) return false;
+  if (file.type && /^image\//i.test(file.type) && file.type !== 'image/svg+xml') return true;
+  return /\.(jpe?g|png|webp|heic|heif|bmp|gif)$/i.test(file.name || '');
+}
+
+export const voiceWords = it => (it.s || '') + (it.tr ? ' ' + it.tr.map(l => l[1]).join(' ') : '');
+
+const DEEP_PINS_KEY = 'inkleaf.deepPins', DEEP_SEEN_KEY = 'inkleaf.deepSeen';
+export function hasDeepIndex() { try { return localStorage.getItem(DEEP_SEEN_KEY) === '1'; } catch { return false; } }
+export function isDocDeepPinned(docId) {
+  if (!docId) return false;
+  try { return JSON.parse(localStorage.getItem(DEEP_PINS_KEY) || '[]').includes(docId); } catch { return false; }
+}
+export function toggleDocDeepPin(docId) {
+  if (!docId) return false;
+  let arr = [];
+  try { arr = JSON.parse(localStorage.getItem(DEEP_PINS_KEY) || '[]'); } catch {}
+  const set = new Set(Array.isArray(arr) ? arr : []);
+  const pinned = !set.has(docId);
+  if (pinned) set.add(docId); else set.delete(docId);
+  try { localStorage.setItem(DEEP_PINS_KEY, JSON.stringify([...set])); } catch {}
+  bus.emit('deep-pins', { docId, pinned });
+  return pinned;
+}

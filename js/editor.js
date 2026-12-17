@@ -2,23 +2,15 @@
 import { db, newPage, createDoc, duplicateDoc, loadPages, trashPage, sysPages, addSysPage, removeSysPage, TRASH_DAYS, dayKey, dayIndex, newDayPage } from './db.js';
 import { chooseNotebook, markOpened, detailsDialog } from './library.js';
 import { openPdf, renderPdfPage } from './pdfrender.js';
-import { promptScanPhotos } from './scan.js';
 import { regionCanvas, textLines, textUnder, hlGroups, hlRegion, hlShot } from './pageshots.js';
-import { h, uid, nextZ, clamp, bus, distSeg, downloadBlob, safeName, debounce, fill, imgReady, touchDoc } from './util.js';
+import { h, uid, nextZ, clamp, bus, distSeg, downloadBlob, safeName, debounce, fill, imgReady, touchDoc, voiceWords } from './util.js';
 import * as R from './render.js';
 import { pageLinks, resolveDest, pdfOutline, generatePdfOutline, pageText, textMatches } from './pdftools.js';
 import { I } from './icons.js';
 import { popMenu, popover, confirmBox, promptText, toast, modal, chipGroup, templatePicker, PAPER_OPTS, busy } from './ui.js';
-import { exportFlow, pdfAsPictures } from './export.js';
 import { isGuestDoc, syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta, sendGuestLiveDelta, sendLiveCursor, guestTookIn } from './sync.js';
 import { matchPage, matchSync, hwOn, pageIndex, warmDocIndexes, queuePages, getActiveHwModel, formatModelName } from './hwsearch.js';
-import { findSpellingErrorsOnPage, addToUserDict, ignoreWord, loadDictionary } from './spellcheck.js';
 import { pageGroups, wordAt, nearestWord, lineRuns, selText } from './textsel.js';
-import { createPomodoro } from './pomodoro.js';
-import { createFlashcards } from './flashcards.js';
-import { openStudyGuide } from './studyguide.js';
-import { openVoiceList, voiceRows, closeVoiceList } from './voicelist.js';
-import { voiceWords } from './transcribe.js';
 import { addVoiceHost, withShare, fitted, openVoice, voiceMenu, startRecording, pauseRecording, resumeRecording, stopRecording, recState } from './voice.js';
 import { LANGS, translate, meaning, wiki, askAi, webSearch, askQuestion, imagePngBlob, ocrPhotoLines, getDeepPageContext } from './lookup.js';
 import {
@@ -186,10 +178,9 @@ export async function mountEditor(root, docId, opts = {}) {
     zpad);
   // Highlights tray: every highlight in the notebook, newest first, along the bottom of the screen.
   const trayList = h('div', { class: 'hlt-list' });
-  const trayCardsBtn = h('button', { class: 'ic sm', type: 'button', html: I.cards, onclick: () => { prefs.hlCards = prefs.hlCards === false; savePrefs(); trayHead(); toast(prefs.hlCards ? 'New highlights become flashcards by themselves' : 'New highlights no longer become flashcards'); } });
   const tray = h('div', { class: 'hltray', hidden: true },
     h('div', { class: 'hlt-head' },
-      h('b', null, 'Highlights'), trayCardsBtn,
+      h('b', null, 'Highlights'),
       h('button', { class: 'ic sm', type: 'button', title: 'See them full screen', html: I.full, onclick: () => highlightsDialog() }),
       h('button', { class: 'ic sm', type: 'button', title: 'Hide (show again from More > Highlights)', html: I.close, onclick: () => { prefs.hlTray = false; savePrefs(); drawTray(); } })),
     trayList);
@@ -277,10 +268,8 @@ export async function mountEditor(root, docId, opts = {}) {
   el.addEventListener('pointerdown', () => { activeEd = me; }, true);
   // The person moves the page: a voice note that is being played no longer takes it along (voice.js).
   const byHand = e => { if (e.target.closest && e.target.closest('.vp,.vscroll,.panel')) bus.emit('view-by-hand', doc.id); };
-  const byKey = e => { if (/^(Page|Arrow|Home|End)/.test(e.key) && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) bus.emit('view-by-hand', doc.id); };
   el.addEventListener('pointerdown', byHand, true);
   el.addEventListener('wheel', byHand, { capture: true, passive: true });
-  document.addEventListener('keydown', byKey, true);
   root.append(el);
 
   // ------------------------------------------------------------------ view state
@@ -289,7 +278,7 @@ export async function mountEditor(root, docId, opts = {}) {
   const pvs = []; // one "page view" per page: {page, el, bg, hi, ink, x, y, rs, clip, bgRs, bgTok, hiTok}
 
   let ptrs = new Map();
-  let action = null, pan = null, pinch = null, spaceDown = false, inertiaRaf = 0;
+  let action = null, pan = null, pinch = null, inertiaRaf = 0;
   let fling = null;     // the glide after a flick: {vx, vy} in px/ms while it runs (vB40)
   let flingCut = null;  // {vx, vy, t} the glide a new touch stopped: a flick that follows goes on from its speed
   let moveDir = 0, moveT = -1e9, lastTx = 0, lastTy = 0; // which way the view travels (+1 = towards later pages), and when it last moved
@@ -557,7 +546,19 @@ export async function mountEditor(root, docId, opts = {}) {
         releasePv(pv);
       }
     }
-    if (!need.length) return;
+    if (!need.length) {
+      if (COARSE) {
+        const mid = hz ? (-tx + vpRect.width / 2) / scale : (-ty + vpRect.height / 2) / scale;
+        const dist = pv => Math.abs((hz ? pv.x + pv.page.w / 2 : pv.y + pv.page.h / 2) - mid);
+        const livePvs = pvs.filter(pv => pv.rs && !inRange(pv, 0) && !(sel && sel.pv === pv) && !(action && action.pv === pv) && !(textEd && textEd.pv === pv));
+        const total = pvs.filter(pv => pv.rs).length;
+        if (total > 6 && livePvs.length) {
+          livePvs.sort((a, b) => dist(b) - dist(a));
+          for (let i = 0; i < total - 6 && i < livePvs.length; i++) releasePv(livePvs[i]);
+        }
+      }
+      return;
+    }
     // One page per frame, the one nearest the middle of the screen first: drawing several pages in the same
     // frame is what made scrolling jump now and then.
     const mid = hz ? (-tx + vpRect.width / 2) / scale : (-ty + vpRect.height / 2) / scale;
@@ -1068,21 +1069,33 @@ export async function mountEditor(root, docId, opts = {}) {
     }
   }
 
+  let spellMod = null, spellLoading = null;
+  function getSpell() {
+    if (spellMod) return Promise.resolve(spellMod);
+    if (!spellLoading) spellLoading = import('./spellcheck.js').then(m => { spellMod = m; return m; });
+    return spellLoading;
+  }
+
   async function updateSpellMarks() {
     if (destroyed) return;
-    if (prefs.spellcheck === false) {
+    if (prefs.spellcheck === false || readOnly) {
       spellLayer.replaceChildren();
       activeSpellMarks = [];
       return;
     }
     const visPvs = pvs.filter(pv => inRange(pv, 0));
+    const hasContent = visPvs.some(pv => pv.page.items.some(it => it.t === 'tx' || it.t === 'nt' || it.t === 's'));
+    if (!hasContent) return;
+    const sp = await getSpell();
+    sp.loadDictionary();
+    if (destroyed || prefs.spellcheck === false || readOnly) return;
     const allErrors = [];
     for (const pv of visPvs) {
       let hw = pv.page.hw;
       if (!hw) {
         try { hw = await pageIndex(pv.page.id, pv.page); } catch {}
       }
-      const errs = findSpellingErrorsOnPage(pv.page, hw);
+      const errs = sp.findSpellingErrorsOnPage(pv.page, hw);
       for (const err of errs) {
         err.pv = pv;
         allErrors.push(err);
@@ -1156,18 +1169,18 @@ export async function mountEditor(root, docId, opts = {}) {
       h('button', {
         class: 'mi',
         type: 'button',
-        onclick: () => {
+        onclick: async () => {
           close();
-          ignoreWord(wordText);
+          (await getSpell()).ignoreWord(wordText);
           updateSpellMarks();
         }
       }, h('span', { class: 'mi-ic', html: I.eye }), 'Ignore'),
       h('button', {
         class: 'mi',
         type: 'button',
-        onclick: () => {
+        onclick: async () => {
           close();
-          addToUserDict(wordText);
+          (await getSpell()).addToUserDict(wordText);
           updateSpellMarks();
           toast(`Added "${wordText}" to dictionary`);
         }
@@ -1184,8 +1197,7 @@ export async function mountEditor(root, docId, opts = {}) {
       // Handwriting: Never delete pen strokes or convert to mechanical typed font.
       // Copy the correct spelling to clipboard and remove the error underline.
       try { navigator.clipboard.writeText(replacement); } catch {}
-      ignoreWord(mark.clean || mark.word);
-      updateSpellMarks();
+      getSpell().then(sp => { sp.ignoreWord(mark.clean || mark.word); updateSpellMarks(); });
       toast(`Copied "${replacement}" to clipboard. Correct with pen or eraser anytime.`);
       return;
     } else if (mark.kind === 'tx' && mark.item) {
@@ -1652,7 +1664,7 @@ export async function mountEditor(root, docId, opts = {}) {
     }
     if (e.pointerType === 'mouse') {
       if (dbg) dbgEv(e, 'mouse');
-      if (e.button === 1 || spaceDown) startPan(p);
+      if (e.button === 1) startPan(p);
       else if (e.button === 0) startAction(e);
       return;
     }
@@ -2494,8 +2506,6 @@ export async function mountEditor(root, docId, opts = {}) {
     if (a.map) zoomPaint(); // so the stroke does not blink in the zoom window when the live layer is wiped
     if (!action) clearLive();
     pushUndo({ pageId: page.id, add: items, remove: [] });
-    const hl = items.filter(it => it.tool === 'hl');
-    if (hl.length && prefs.hlCards !== false) autoCard(page, hl);
     dirty(page);
   }
 
@@ -3790,7 +3800,7 @@ export async function mountEditor(root, docId, opts = {}) {
       }));
     }
     kids.push(
-      h('button', { class: 'ic', type: 'button', title: 'Copy (Ctrl+C)', html: I.copy, onclick: () => copySel(false) }),
+      h('button', { class: 'ic', type: 'button', title: 'Copy', html: I.copy, onclick: () => copySel(false) }),
       h('button', { class: 'ic', type: 'button', title: 'Rotate', html: I.rotate, onclick: rotateSel }),
       h('button', { class: 'ic danger', type: 'button', title: 'Delete', html: I.trash, onclick: deleteSel }),
       h('button', {
@@ -3815,7 +3825,6 @@ export async function mountEditor(root, docId, opts = {}) {
           { label: 'Cut', icon: I.cut, onClick: () => copySel(true) },
           { label: 'Duplicate', icon: I.pages, onClick: duplicateSel },
           { label: 'Save as element', icon: I.element, onClick: saveElement },
-          { label: 'Make a flashcard', icon: I.cards, onClick: cardFromSel },
           { label: 'Level the writing', icon: I.level, onClick: levelSel },
           { label: 'Align and tidy', icon: I.align, onClick: () => alignMenu() },
           { label: 'Save as a picture', icon: I.image, onClick: selPicture },
@@ -4951,6 +4960,7 @@ export async function mountEditor(root, docId, opts = {}) {
   async function scanFilesIntoNotebook(fileList) {
     const files = [...(fileList || [])];
     if (!files.length) return;
+    const { promptScanPhotos } = await import('./scan.js');
     await promptScanPhotos(files, {
       mode: 'editor',
       docId: doc.id,
@@ -6002,8 +6012,13 @@ export async function mountEditor(root, docId, opts = {}) {
     if (!quiet) toast(on ? 'Read-only: nothing you touch will draw. Tap the eye to write again.' : 'Writing is on again', 2600);
   }
 
-  // --- Retro Flip Pomodoro & Clock (extracted to js/pomodoro.js)
-  const { toggleTimer, destroy: destroyTimer } = createPomodoro({ overlay, timerBtn });
+  // --- Retro Flip Pomodoro & Clock (lazy-loaded from js/pomodoro.js)
+  let pomo = null;
+  const toggleTimer = async () => {
+    if (!pomo) pomo = (await import('./pomodoro.js')).createPomodoro({ overlay, timerBtn });
+    pomo.toggleTimer();
+  };
+  const destroyTimer = () => { if (pomo) pomo.destroy(); };
 
   // --- notebook versions: how the notebook stood at the start of each writing session (kept on this device).
   // A session is one stretch of work; opening the notebook again within 20 minutes continues the same one.
@@ -6359,7 +6374,6 @@ export async function mountEditor(root, docId, opts = {}) {
           h('b', null, `Page ${r.i + 1}`),
           badge,
           h('div', { class: 'grow' }),
-          cardToggle(r),
           btn('Go to it', () => { close(); goToRect(r.pg, r.b); })),
         pic);
       want.set(card, () => hlShot(r.pg, r.items, null, open).then(src => { pic.width = src.width; pic.height = src.height; pic.getContext('2d').drawImage(src, 0, 0); src.width = src.height = 0; }).catch(() => {}));
@@ -6438,8 +6452,7 @@ export async function mountEditor(root, docId, opts = {}) {
           copyBtn,
           prefs.hlTray ? btn('Hide from screen', () => { prefs.hlTray = false; savePrefs(); drawTray(); }) : btn('Show them on screen', () => { prefs.hlTray = true; savePrefs(); drawTray(); }),
           btn('Highlights notebook', () => { close(); highlightsNotebook(); }),
-          btn('Export as PDF', () => { close(); exportPdf(); }),
-          rawRows.some(r => !groupCard(r)) ? btn('Make the missing flashcards', e => { const n = rawRows.filter(r => !groupCard(r)); for (const r of n) setGroupCard(r, true); toast(`${n.length} flashcard${n.length === 1 ? '' : 's'} added`); e.currentTarget.remove(); close(); highlightsDialog(); }) : null),
+          btn('Export as PDF', () => { close(); exportPdf(); })),
         h('button', { class: 'ic hlv-x', type: 'button', title: 'Close (Esc)', html: I.close, onclick: close })),
       list);
     el.append(view);
@@ -6447,51 +6460,9 @@ export async function mountEditor(root, docId, opts = {}) {
     readText();
   }
 
-  // --- highlight flashcards. A card made from a highlight remembers its strokes (h = their ids) and always
-  // covers wherever they are now, so moving or extending the highlight updates the card.
-  const cardsOf = r => { const ids = new Set(r.items.map(it => it.id)); return (doc.cards || []).filter(c => c.p === r.pg.id && c.h && c.h.some(id => ids.has(id))); };
-  const groupCard = r => cardsOf(r)[0] || null;
-
-  function setGroupCard(r, on) {
-    const old = cardsOf(r), ids = r.items.map(it => it.id);
-    let cards = (doc.cards || []).filter(c => !old.includes(c));
-    if (on) cards = [...cards, old.length ? { ...old[0], h: [...new Set([...old.flatMap(c => c.h), ...ids])] } : { id: uid(), box: 0, due: 0, p: r.pg.id, h: ids }];
-    saveCards(cards);
-  }
-
-  // A new highlight becomes a card, or joins the card of the highlight it touches (the next line, a second pass).
-  function autoCard(pg, items) {
-    const g = hlGroups(pg).find(g2 => g2.items.includes(items[0]));
-    setGroupCard({ pg, items: g ? g.items : items }, true);
-  }
-
-  function cardToggle(r) {
-    const b = h('button', { class: 'ic sm', type: 'button', html: I.cards });
-    const show = () => { const on = !!groupCard(r); b.classList.toggle('on', on); b.title = on ? 'This is a flashcard. Tap to remove the card' : 'Make it a flashcard (the highlighted part is hidden on the question side)'; };
-    b.onclick = e => { e.stopPropagation(); const on = !groupCard(r); setGroupCard(r, on); show(); toast(on ? 'Flashcard added' : 'Flashcard removed', 1400); };
-    show();
-    return b;
-  }
-
-  // --- flashcards (extracted to js/flashcards.js)
-  const { cardArea, dueCards, saveCards, cardFromSel, cardsDialog, studyCards } = createFlashcards({
-    getDoc: () => doc,
-    getPages: () => pages,
-    getSel: () => sel,
-    goToRect,
-    queueTray,
-    onSaveCards: () => { docDirty = true; saveSoon(250); },
-    canEdit: () => !readOnly
-  });
-
   // --- the tray along the bottom
   let trayT = 0;
   const trayChips = new Map(); // highlight key -> its chip, reused while the highlight is unchanged
-  function trayHead() {
-    const on = prefs.hlCards !== false;
-    trayCardsBtn.classList.toggle('on', on);
-    trayCardsBtn.title = on ? 'New highlights become flashcards by themselves (tap to stop)' : 'Tap to make new highlights into flashcards by themselves';
-  }
   function queueTray() { clearTimeout(trayT); trayT = setTimeout(drawTray, 350); }
   const TRAY_SIDE = matchMedia('(pointer: fine) and (min-width: 1000px)');
   TRAY_SIDE.addEventListener('change', () => { if (!destroyed) drawTray(); });
@@ -6508,11 +6479,10 @@ export async function mountEditor(root, docId, opts = {}) {
     if (tray.hidden === show) tray.hidden = !show;
     if (!show) { trayChips.clear(); trayList.replaceChildren(); }
     else {
-      trayHead();
       rows.sort((a, b) => b.z - a.z); // newest first
       const keep = new Map(), out = [];
       for (const r of rows.slice(0, 80)) {
-        const key = r.pg.id + '|' + (groupCard(r) ? 'c|' : '') + r.items.map(it => it.id + ':' + it.m).join();
+        const key = r.pg.id + '|' + r.items.map(it => it.id + ':' + it.m).join();
         const chip = trayChips.get(key) || trayChip(r);
         keep.set(key, chip);
         out.push(chip);
@@ -6534,7 +6504,7 @@ export async function mountEditor(root, docId, opts = {}) {
     const what = h('span', { class: 'hlt-what' }, '…');
     const chip = h('div', { class: 'hlt-chip', title: 'See it large', onclick: () => highlightsDialog(new Set(r.items.map(it => it.id))) },
       h('span', { class: 'tag-dot', style: { background: r.items[0].c } }), what,
-      h('span', { class: 'bk-sub' }, `p. ${r.i + 1}`), cardToggle(r));
+      h('span', { class: 'bk-sub' }, `p. ${r.i + 1}`));
     hlShot(r.pg, r.items).then(src => {
       const c = h('canvas', { class: 'hlt-pic' });
       c.width = src.width; c.height = src.height;
@@ -6577,19 +6547,19 @@ export async function mountEditor(root, docId, opts = {}) {
   async function exportPdf() {
     commitText();
     await flush().catch(saveFailed);
-    if (!pages.some(pg => pg.items.some(it => it.t === 's' && it.tool === 'hl'))) { exportFlow(doc.id); return; }
+    if (!pages.some(pg => pg.items.some(it => it.t === 's' && it.tool === 'hl'))) { (await import('./export.js')).exportFlow(doc.id); return; }
     const go = async only => {
       const b = busy('Collecting highlights...');
       let cards;
       try { cards = await highlightCards((i, n) => b.set(`Collecting highlights... ${i} of ${n}`)); } catch (e) { b.done(); toast('Could not collect the highlights: ' + (e.message || e)); return; }
       b.done();
-      exportFlow(doc.id, null, { cards }, only);
+      (await import('./export.js')).exportFlow(doc.id, null, { cards }, only);
     };
     modal({
       title: 'Export as PDF',
       body: h('p', { class: 'modal-text' }, 'This notebook has highlights. Put pictures of them on pages of their own at the front? Tapping one in the PDF jumps to its page.'),
       actions: [
-        { label: 'Notebook only', onClick: () => { exportFlow(doc.id); } },
+        { label: 'Notebook only', onClick: async () => { (await import('./export.js')).exportFlow(doc.id); } },
         { label: 'Highlights only', onClick: () => { go(true); } },
         { label: 'Highlights first', primary: true, onClick: () => { go(false); } }
       ]
@@ -6627,6 +6597,7 @@ export async function mountEditor(root, docId, opts = {}) {
     async function run() {
       const p = busy('Rebuilding the pages...');
       try {
+        const { pdfAsPictures } = await import('./export.js');
         const bytes = await pdfAsPictures(big.id, big.idx, dpi, (i, n) => p.set(`Rebuilding page ${i} of ${n}...`));
         const mb = bytes.byteLength / 1048576;
         if (mb > big.mb * 0.8) { p.done(); toast(`That would only shrink it to ${Math.round(mb)} MB, so nothing was changed.`, 4500); return; }
@@ -7152,7 +7123,7 @@ export async function mountEditor(root, docId, opts = {}) {
       '-',
       { label: 'Copy to another notebook', icon: I.book, onClick: need(() => pickedToNotebook(false)) },
       { label: 'Move to another notebook', icon: I.move, onClick: need(() => pickedToNotebook(true)) },
-      { label: 'Export as PDF', icon: I.share, onClick: need(async () => { commitText(); await flush().catch(saveFailed); exportFlow(doc.id, pickedPages().map(p => p.id)); }) },
+      { label: 'Export as PDF', icon: I.share, onClick: need(async () => { commitText(); await flush().catch(saveFailed); (await import('./export.js')).exportFlow(doc.id, pickedPages().map(p => p.id)); }) },
       { label: 'Print', icon: I.print, onClick: need(() => printPages(pickedPages())) },
       { label: pickedPages().every(p => p.bm) && n ? 'Remove bookmarks' : 'Bookmark', icon: I.star, onClick: need(bookmarkPicked) },
       '-',
@@ -7641,7 +7612,7 @@ export async function mountEditor(root, docId, opts = {}) {
       kids = [...swatches('laser', LASER_COLORS), h('span', { class: 'hint' }, 'Point and draw: nothing is saved. Tap a link or a strip of tape to use it.')];
     } else {
       kids = [
-        clipItems && clipItems.length ? h('button', { class: 'btn sm', type: 'button', title: 'Paste (Ctrl+V)', onclick: () => pasteClip() }, h('span', { class: 'btn-ic', html: I.paste }), 'Paste') : null,
+        clipItems && clipItems.length ? h('button', { class: 'btn sm', type: 'button', title: 'Paste', onclick: () => pasteClip() }, h('span', { class: 'btn-ic', html: I.paste }), 'Paste') : null,
         h('span', { class: 'hint' }, 'Circle items to select them, or tap one. Drag to move, pull the corner to resize.')
       ].filter(Boolean);
     }
@@ -7688,7 +7659,7 @@ export async function mountEditor(root, docId, opts = {}) {
     const label = prefs.applePencilOnly
       ? 'Finger drawing: off (Apple Pencil only is on)'
       : fd === true ? 'Finger drawing: on' : fd === false ? 'Finger drawing: off' : `Finger drawing: auto (${fingerDraws() ? 'on' : 'off'})`;
-    const hasPdf = pages.some(p => p.pdf && !p.tpl), nVoice = voiceRows(pages).length;
+    const hasPdf = pages.some(p => p.pdf && !p.tpl), nVoice = pages.reduce((n, p) => n + p.items.filter(it => it.t === 'vo').length, 0);
     popMenu(anchor, [
       {
         row: [
@@ -7703,11 +7674,10 @@ export async function mountEditor(root, docId, opts = {}) {
       { label: 'Print', icon: I.print, onClick: printDialog },
       { heading: 'Study & history' },
       hasPdf ? { label: 'PDF contents', icon: I.list, onClick: outlineDialog } : null,
-      { label: 'Study guide', icon: I.list, onClick: async () => { commitText(); await flush().catch(saveFailed); openStudyGuide(doc.id, { openPage: (n, id) => { const i = pages.findIndex(p => p.id === id); scrollToPage(i >= 0 ? i : n - 1); } }); } },
+      { label: 'Study guide', icon: I.list, onClick: async () => { commitText(); await flush().catch(saveFailed); (await import('./studyguide.js')).openStudyGuide(doc.id, { openPage: (n, id) => { const i = pages.findIndex(p => p.id === id); scrollToPage(i >= 0 ? i : n - 1); } }); } },
       { label: 'Highlights', icon: I.hl, onClick: () => highlightsDialog() },
-      { label: 'Voice notes' + (nVoice ? ` (${nVoice})` : ''), icon: I.mic, onClick: () => openVoiceList({ docId: doc.id, getPages: () => pages, edit: !readOnly, guest: guestDoc(), goTo: goToRect }) },
+      { label: 'Voice notes' + (nVoice ? ` (${nVoice})` : ''), icon: I.mic, onClick: async () => { voiceListMod = await import('./voicelist.js'); voiceListMod.openVoiceList({ docId: doc.id, getPages: () => pages, edit: !readOnly, guest: guestDoc(), goTo: goToRect }); } },
       { label: 'Tagged items', icon: I.tag, onClick: tagsDialog },
-      { label: 'Flashcards' + ((doc.cards || []).length ? ` (${dueCards().length} due)` : ''), icon: I.cards, onClick: cardsDialog },
       { label: 'Replay this page', icon: I.play, onClick: replayDialog },
       { label: 'Earlier versions of this notebook', icon: I.history, onClick: versionsDialog },
       { label: 'History of this page', icon: I.history, onClick: historyDialog },
@@ -7753,7 +7723,7 @@ export async function mountEditor(root, docId, opts = {}) {
         onClick: () => {
           prefs.spellcheck = prefs.spellcheck === false;
           savePrefs();
-          if (prefs.spellcheck) loadDictionary();
+          if (prefs.spellcheck) getSpell().then(sp => sp.loadDictionary());
           updateSpellMarks();
           toast(prefs.spellcheck ? 'Spell check as you write is on (red dotted underlines for errors)' : 'Spell check is off');
         }
@@ -7805,49 +7775,20 @@ export async function mountEditor(root, docId, opts = {}) {
     ].filter(Boolean), { align: 'right' });
   }
 
-  // ------------------------------------------------------------------ keyboard, lifecycle
-  let lastKeyPasteT = 0;
-
-  function onKey(e) {
-    if (activeEd && activeEd !== me) return; // side by side: the other notebook has the keyboard
-    if (e.target.closest && e.target.closest('input, textarea, dialog')) return;
-    const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
-    if (mod && key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
-    else if (mod && key === 'c' && tsel) { e.preventDefault(); tselCopy(); }
-    else if (e.key === 'Escape' && tsel) { e.preventDefault(); clearTextSel(); }
-    else if (mod && (key === 'c' || key === 'x') && sel) { e.preventDefault(); copySel(key === 'x'); }
-    else if (mod && key === 'v') { e.preventDefault(); if (!readOnly) { lastKeyPasteT = performance.now(); pasteClip(); } }
-    else if (mod && key === 'y') { e.preventDefault(); redo(); }
-    else if (mod && key === 'f') { e.preventDefault(); openFind(); }
-    else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !hz) { // scroll the page, which matters most in read-only mode
-      e.preventDefault();
-      stopInertia();
-      ty += (e.key === 'ArrowDown' ? -1 : 1) * (e.shiftKey ? vpRect.height * 0.9 : 90);
-      applyView();
-    }
-    else if (e.key === 'PageDown' || (hz && e.key === 'ArrowRight')) { e.preventDefault(); goPage(1); }
-    else if (e.key === 'PageUp' || (hz && e.key === 'ArrowLeft')) { e.preventDefault(); goPage(-1); }
-    else if (e.key === ' ') { e.preventDefault(); spaceDown = true; vp.classList.add('grab'); }
-    else if ((e.key === 'Delete' || e.key === 'Backspace') && sel) { e.preventDefault(); deleteSel(); }
-    else if (e.key === 'Escape') { if (sel) clearSel(); else if (find || !findBar.hidden) closeFind(); else setFull(false); }
-    else if (!mod && !e.altKey) {
-      const t = { p: 'pen', h: 'hl', e: 'eraser', l: 'lasso', s: 'shape', t: 'text', a: 'tape', k: 'laser' }[key];
-      if (t) { if (!readOnly) setTool(t); }
-      else if (key === 'f') setFull(!full);
-      else if (key === 'r') toggleRuler();
-      else if (key === 'z') toggleZoom();
-    }
-  }
-
-  function onKeyUp(e) {
+  // ------------------------------------------------------------------ lifecycle
+  function onEsc(e) {
     if (activeEd && activeEd !== me) return;
-    if (e.key === ' ') { spaceDown = false; vp.classList.remove('grab'); }
+    if (e.key !== 'Escape') return;
+    if (e.target.closest && e.target.closest('input, textarea, dialog')) return;
+    if (tsel) { e.preventDefault(); clearTextSel(); }
+    else if (sel) clearSel();
+    else if (find || !findBar.hidden) closeFind();
+    else setFull(false);
   }
 
   async function onNativePaste(e) {
     if (activeEd && activeEd !== me) return;
     if (readOnly) return;
-    if (performance.now() - lastKeyPasteT < 250) return;
     if (e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"], dialog')) return;
     const cd = e.clipboardData;
     if (!cd) return;
@@ -8044,8 +7985,7 @@ export async function mountEditor(root, docId, opts = {}) {
     ro.disconnect();
     if (thumbObs) thumbObs.disconnect();
     destroyTimer();
-    window.removeEventListener('keydown', onKey);
-    window.removeEventListener('keyup', onKeyUp);
+    window.removeEventListener('keydown', onEsc);
     window.removeEventListener('paste', onNativePaste);
     document.removeEventListener('visibilitychange', onVisibility);
     document.removeEventListener('fullscreenchange', onFsChange);
@@ -8069,10 +8009,12 @@ export async function mountEditor(root, docId, opts = {}) {
     el.remove();
   }
 
-  if (prefs.spellcheck !== false) loadDictionary(); // read once per app start; marks appear when it is ready
+  if (prefs.spellcheck !== false && !readOnly) setTimeout(() => { if (!destroyed) updateSpellMarks(); }, 2500); // lazy-load dictionary only when editing
+  let voiceListMod = null;
+  const closeVoiceListIfLoaded = () => { if (voiceListMod) voiceListMod.closeVoiceList(); };
   const offs = [
     ...badgeOffs,
-    addVoiceHost(voiceHost), closeVoiceList, () => document.removeEventListener('keydown', byKey, true),
+    addVoiceHost(voiceHost), closeVoiceListIfLoaded,
     (drawMic(), bus.on('voice', drawMic)),
     bus.on('remote-record', onRemote),
     bus.on('sync-status', showSync),
@@ -8151,8 +8093,7 @@ export async function mountEditor(root, docId, opts = {}) {
   // on iPad they can swallow the start of quick pen strokes.
   const stopNative = e => { if (e.cancelable) e.preventDefault(); };
   for (const t of ['touchstart', 'touchmove', 'gesturestart', 'gesturechange', 'dblclick']) vp.addEventListener(t, stopNative, { passive: false });
-  window.addEventListener('keydown', onKey);
-  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('keydown', onEsc);
   window.addEventListener('paste', onNativePaste);
   document.addEventListener('visibilitychange', onVisibility);
   document.addEventListener('fullscreenchange', onFsChange);

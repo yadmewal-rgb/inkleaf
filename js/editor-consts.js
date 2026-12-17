@@ -3,8 +3,8 @@
 // MAX_S: how far in a page can be zoomed (owner asked for more than 6 to read small PDF print; 20 since v106).
 export const GAP = 14, MIN_S = 0.2, MAX_S = 20;
 export const COARSE = matchMedia('(pointer: coarse)').matches;
-export const MAXPX = COARSE ? 5.5e6 : 9e6; // cap on pixels per whole-page canvas (memory on tablets)
-export const REGION_PX = COARSE ? 6e6 : 12e6; // cap when only the visible part of a page is drawn (zoomed in)
+export const MAXPX = COARSE ? 3.2e6 : 9e6; // cap on pixels per whole-page canvas (memory on tablets)
+export const REGION_PX = COARSE ? 4e6 : 12e6; // cap when only the visible part of a page is drawn (zoomed in)
 export const REGION_PAD = 0.15;               // extra drawn around the visible part, as a fraction of the screen
 export const PULL_PX = 90;                    // how far to drag up past the last page to add a new one
 export const PALM_MS = 350;                  // touches this soon after the stylus was seen are treated as the palm
@@ -69,7 +69,6 @@ export const DEFAULTS = {
   favs: [],       // favourite pens: [{color, size, style}]
   hl: { color: '#ffd43b', size: mmToPt(5.5), mode: 'free' }, // mode: free, or follow PDF text as hl / ul / st
   hlTray: false,  // false = keep highlights tray closed by default; open on demand from More > Highlights
-  hlCards: false, // automatic flashcards from highlights
   hlSort: 'marked', // 'marked' = in order marked (Page 1, 11, 9...), 'page' = notebook page order (1, 9, 11...)
   eraser: { size: mmToPt(5.5), mode: 'stroke', only: 'all' },
   shape: { kind: 'rect', color: '#1971c2', size: mmToPt(0.8), fill: null },

@@ -802,23 +802,25 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const count = n => v => v.length === n;
     await open();
     noErrors('a notebook opens');
-    for (const [k, want] of Object.entries({ h: 'Highlighter', e: 'Eraser', l: 'Select', s: 'Shapes', t: 'Text', a: 'Tape', k: 'Laser', p: 'Pen' })) {
-      await key(k);
+    const tool = t => c.ev(`[...document.querySelectorAll('.toolset .tool')].find(b=>b.title.startsWith(${JSON.stringify(t)})).click()`);
+    const edBtn = t => c.ev(`[...document.querySelectorAll('button')].find(b=>b.title.startsWith(${JSON.stringify(t)})&&b.offsetParent).click()`);
+    for (const want of ['Highlighter', 'Eraser', 'Select', 'Shapes', 'Text', 'Tape', 'Laser', 'Pen']) {
+      await tool(want);
       const on = await c.ev(`return (document.querySelector('.toolset .tool.on')||{}).title||''`);
-      ok(`key ${k.toUpperCase()} chooses ${want}`, on.startsWith(want), on);
+      ok(`tool ${want} activates`, on.startsWith(want), on);
     }
     await draw([[300, 300], [360, 270], [420, 320], [480, 280]], 'pen'); ok('the pen draws', (await items(count(1))).length === 1);
-    await key('h'); await draw([[300, 380], [600, 380]], 'pen'); ok('the highlighter draws', (await items(count(2))).length === 2);
-    await key('s'); await draw([[300, 430], [450, 520]], 'pen'); ok('shapes draw', (await items(count(3))).length === 3);
-    await key('a'); await draw([[520, 430], [700, 430]], 'pen'); ok('tape draws', (await items(count(4))).length === 4);
-    await key('e'); await draw([[380, 250], [380, 340]], 'pen'); ok('the eraser erases', (await items(count(3))).length === 3);
-    await key('z', 'ctrlKey:true,'); ok('undo', (await items(count(4))).length === 4);
-    await key('y', 'ctrlKey:true,'); ok('redo', (await items(count(3))).length === 3);
-    await key('z', 'ctrlKey:true,');
+    await tool('Highlighter'); await draw([[300, 380], [600, 380]], 'pen'); ok('the highlighter draws', (await items(count(2))).length === 2);
+    await tool('Shapes'); await draw([[300, 430], [450, 520]], 'pen'); ok('shapes draw', (await items(count(3))).length === 3);
+    await tool('Tape'); await draw([[520, 430], [700, 430]], 'pen'); ok('tape draws', (await items(count(4))).length === 4);
+    await tool('Eraser'); await draw([[380, 250], [380, 340]], 'pen'); ok('the eraser erases', (await items(count(3))).length === 3);
+    await edBtn('Undo'); ok('undo', (await items(count(4))).length === 4);
+    await edBtn('Redo'); ok('redo', (await items(count(3))).length === 3);
+    await edBtn('Undo');
     noErrors('drawing');
     // Review 2026-12-03: Undo while a text box was open closed it (a change of its own) and wiped Redo.
     await sleep(500);
-    await key('t'); await draw([[720, 620], [721, 620]]);
+    await tool('Text'); await draw([[720, 620], [721, 620]]);
     const tbox = await until(() => c.ev(`return !!document.querySelector('.overlay textarea')`), 3000);
     const ur = tbox && await c.ev(`const ta=document.querySelector('.overlay textarea');ta.value='NOTE1';ta.dispatchEvent(new Event('input',{bubbles:true}));
       const btn=t=>[...document.querySelectorAll('button')].find(b=>b.title.startsWith(t)&&b.offsetParent);const wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -826,7 +828,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       btn('Redo').click();await wait(300);return afterUndo`);
     const urItems = await items(v => v.some(i => i.t === 'tx' && i.s === 'NOTE1'));
     ok('Undo with a text box open: the typing is undone and Redo brings it back', !!tbox && ur && ur.redo && !ur.box && urItems.some(i => i.t === 'tx' && i.s === 'NOTE1'), { tbox, ur, items: urItems.map(i => i.t) });
-    await key('z', 'ctrlKey:true,'); await key('p');
+    await edBtn('Undo'); await tool('Pen');
     // Review 2026-12-03: "Apple Pencil only" did not ignore a resting palm: it scrolled, and a second touch ended the stroke.
     await c.ev(`${E.D}const p=(await D.db.getMeta('prefs'))||{};p.applePencilOnly=true;await D.db.setMeta('prefs',p);`);
     await reopen();
@@ -854,7 +856,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('put back from the Bin into a folder still in the Bin: it shows at the top level', binx.folder === null && !binx.trashed, binx);
     ok('a copied notebook does not keep the old handwriting-search data', !binx.hw, binx);
     await sleep(500); // (pen input just now would make the next touches count as a palm)
-    await key('l'); await draw([[270, 240], [400, 235], [510, 240], [515, 300], [510, 345], [400, 350], [270, 345], [268, 300], [270, 242]]);
+    await tool('Select'); await draw([[270, 240], [400, 235], [510, 240], [515, 300], [510, 345], [400, 350], [270, 345], [268, 300], [270, 242]]);
     ok('the lasso selects', await c.ev(`return !document.querySelector('.selbar').hidden`));
     await c.ev(`[...document.querySelectorAll('.selbar .ic')].find(x=>x.title==='Colour').click();await new Promise(r=>setTimeout(r,300));const s=document.querySelectorAll('.pop .sw');s[1].click();return s.length`);
     const recoloured = await items(v => v.some(i => i.t === 's' && i.c === '#e03131'));
@@ -862,15 +864,15 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     noErrors('pop-ups');
     const n0 = (await items(() => true)).length; // the recolouring above is saved already
     await c.ev(`document.activeElement?.blur();window.focus();await navigator.clipboard.writeText('OLD TEXT')`);
-    const ctrl = async (k, ms = 0) => { await key(k, 'ctrlKey:true,'); if (ms) await sleep(ms); };
-    await ctrl('c', 500); await ctrl('v');
+    await c.ev(`[...document.querySelectorAll('.selbar .ic')].find(x=>x.title==='Copy').click()`); await sleep(500);
+    await edBtn('Paste');
     let now = await items(v => v.length === n0 + 1);
     ok('copied writing is what gets pasted', now.length === n0 + 1 && !now.some(i => i.t === 'tx'), now.map(i => i.t));
-    await c.ev(`await navigator.clipboard.writeText('NEW TEXT')`); await ctrl('v');
+    await c.ev(`await navigator.clipboard.writeText('NEW TEXT');const dt=new DataTransfer();dt.setData('text/plain','NEW TEXT');window.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt}))`);
     now = await items(v => v.some(i => i.s === 'NEW TEXT'));
     ok('text from another app pastes', now.some(i => i.s === 'NEW TEXT'));
     ok('everything has a place in the stack', now.every(i => i.z !== undefined));
-    await key('p');
+    await tool('Pen');
     const sw = () => c.ev(`return [...document.querySelectorAll('.opts button.sw')].map(b=>b.style.getPropertyValue('--c'))[2]`);
     await c.ev(`document.querySelectorAll('.opts button.sw')[2].dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));await new Promise(r=>setTimeout(r,300));document.querySelectorAll('.pop .sw')[14].click()`); await sleep(400);
     const chosen = await sw();
@@ -929,7 +931,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await c.ev(noPops + `location.hash='#/'`); await until(() => c.ev(edGone), 6000);
     await c.ev(noPops + `location.hash='#/d/${spDoc}'`);
     await until(() => c.ev(`return document.querySelectorAll('.spell-mark').length`), 5000);
-    await key('p');
+    await tool('Pen');
     await c.ev(`const m=document.querySelector('.spell-mark'),v=document.querySelector('.vp'),r=m.getBoundingClientRect(),x=r.left+4,y=r.top+r.height/2;
       const o=(t,dx)=>({pointerId:11,pointerType:'pen',pressure:.6,clientX:x+dx,clientY:y,button:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true});
       m.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown',0)));for(let i=1;i<=8;i++){v.dispatchEvent(new PointerEvent('pointermove',o('pointermove',i*8)));await new Promise(r=>setTimeout(r,10));}
@@ -1140,8 +1142,9 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       const wait=async f=>{for(let i=0;i<30;i++){const r=f();if(r)return r;await new Promise(r=>setTimeout(r,100));}return null;};
       try{
         v.dispatchEvent(new PointerEvent('pointerdown',o('pointerdown',x,y)));await wait(()=>document.querySelector('.tsel-run'));
-        v.dispatchEvent(new PointerEvent('pointerup',o('pointerup',x,y)));await new Promise(r=>setTimeout(r,150));
-        [...document.querySelectorAll('.tsel-btns .btn')].find(b=>b.textContent.trim()==='Ask AI')?.click();
+        v.dispatchEvent(new PointerEvent('pointerup',o('pointerup',x,y)));
+        const askBtn=await wait(()=>[...document.querySelectorAll('.tsel-btns .btn')].find(b=>b.textContent.trim()==='Ask AI'));
+        askBtn?.click();
         await wait(()=>document.querySelector('.tsel-ask-out .tsel-text'));
         const selAns=document.querySelector('.tsel-ask-out .tsel-text')?.textContent||'';
         const hasChips=document.querySelectorAll('.tsel-ask-chips .btn').length>=4;
@@ -1579,7 +1582,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     // More menu
     const more = `document.querySelectorAll('.pop').forEach(p=>p.remove());[...document.querySelectorAll('button')].find(b=>b.title==='More'&&b.offsetParent).click();await new Promise(r=>setTimeout(r,150));`;
     const labels = await c.ev(more + `return [...document.querySelectorAll('.pop .mi')].map(b=>b.textContent.trim())`);
-    for (const l of labels.filter(x => /^(PDF|Earlier|History|Notebook details|Replay|Highlights|Tagged|Flashcards|Ruler|Put the ruler|Zoom window|Page template|Gestures)/.test(x))) {
+    for (const l of labels.filter(x => /^(PDF|Earlier|History|Notebook details|Replay|Highlights|Tagged|Ruler|Put the ruler|Zoom window|Page template|Gestures)/.test(x))) {
       await c.ev(more + `[...document.querySelectorAll('.pop .mi')].find(b=>b.textContent.trim()===${JSON.stringify(l)})?.click();await new Promise(r=>setTimeout(r,400));document.querySelectorAll('dialog .modal-head .ic').forEach(b=>b.click());`);
       noErrors(`More > ${l}`);
     }
@@ -2044,7 +2047,7 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await on('b', `location.hash='#/';const S=await import('/js/sync.js');S._setHttp(()=>Promise.reject(new TypeError('offline')));S._setSocket(()=>({close(){},send(){},readyState:3}));`); await sleep(1200);
     await on('a', `${E.D}const g=i=>D.db.get('docs',i),t=Date.now();await D.db.put('docs',{...(await g('${one}')),title:'RENAMED',modified:t});await D.db.put('docs',{...(await g('${two}')),folderId:'${fold}',modified:t});await D.db.put('docs',{...(await g('${three}')),trashed:t,modified:t});`);
     await settle(); // device A has sent its changes
-    for (const id of [one, two, three]) { await on('b', `location.hash='#/d/${id}'`); await edOn('b'); await sleep(300); await on('b', `for(let i=0;i<2;i++){document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'PageDown',bubbles:true}));await new Promise(r=>setTimeout(r,600));}`); await sleep(1100); }
+    for (const id of [one, two, three]) { await on('b', `location.hash='#/d/${id}'`); await edOn('b'); await sleep(300); await on('b', `const vp=document.querySelector('.vp');for(let i=0;i<3;i++){vp.dispatchEvent(new WheelEvent('wheel',{deltaY:600,bubbles:true,cancelable:true}));await new Promise(r=>setTimeout(r,350));}`); await sleep(1100); }
     await on('b', `location.hash='#/'`); await edOn('b', false); await sleep(300);
     await on('b', `const S=await import('/js/sync.js');S._setHttp((u,o)=>fetch(u,o));S._setSocket(u=>new WebSocket(u));await S.initSync();`); await sleep(2500);
     await on('b', `await (await import('/js/sync.js')).syncNow(false)`);
