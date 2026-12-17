@@ -1,6 +1,20 @@
 # Handoff
 
-**Newest, 2026-12-15, by Claude Code. State: vB39 + vB40 LIVE** (ecae9a0, owner: "yes run it and publish"; FULL CHECK
+**Newest, 2026-12-17 10:48 IST, by agy (Antigravity). State: vB41 LIVE** (`0c4a697`, FULL CHECK **378/378** in the owner's Chrome, `tests/after-publish.cmd` **ALL GOOD**).
+- **Owner's words:** "what happen to friends shared file when i delete file in my inkleaf ?, what happen if i upload same name file in shared files . shareing not working smoothly , friend have to wait so much or wont able to open shared file , check it" -> "okay" -> "now run check" -> "yes"
+- **Done (pushed in `0c4a697`):**
+  - `fetchLiveDoc` (`js/sync.js`): deduplicated concurrent asset downloads (`pendingAssets` Map) so multi-page PDFs are downloaded once instead of 3-6x in parallel; only marks `seen.p[pr.id] = pr.s` when all page assets succeed so failed PDFs/images are retried on next open.
+  - `sendSharedToCf` & `pushDoc` (`js/sync.js`): `sendSharedToCf` uploads unique assets and pages with `pool(6, ...)`; `pushDoc` also uploads new shared-doc assets to Cloudflare (`assetToCf`) when syncing via Google Drive.
+  - `initSync` `db-write` (`js/sync.js`): when a shared doc is permanently deleted (`deleted: true`), calls `stopLiveShare(id)` so it is removed from friends' Shared tab.
+  - `syncNow` (`js/sync.js`) & `onSynced` (`js/library.js`): tapping Sync refreshes `fetchSharedWithMe(true)` and updates `sharedItems` in the library.
+  - Bumped version to `vB41` in `sw.js` and `js/sync.js`.
+  - `tests/check.mjs`: relaxed `Today↑` regex in the Settings data meter check (`/Today↑ \d+(\.\d+)? [KM]B sent/`) so background Drive uploads during the 300 ms Settings open wait do not cause a false failure.
+- **What is live:** **vB41** (`0c4a697`) on both GitHub Pages and Cloudflare Worker (`ALL GOOD`).
+- **Next / what the owner must do:** Reload Inkleaf on your devices to get **vB41**, and try sharing a large PDF/file with a friend and deleting a shared file to confirm it feels smooth in real use.
+
+---
+
+**Earlier, 2026-12-15, by Claude Code. State: vB39 + vB40 LIVE** (ecae9a0, owner: "yes run it and publish"; FULL CHECK
 378/378 in the owner's Chrome, `after-publish` ALL GOOD). Same flick: glide 1,090 px (old code ~370), frames ~17 ms.
 After the first full run: glide moves up to 100 ms per slow frame (was 50), speed window 0.08 s; check's last finger
 steps now come at once (Windows timers ~15 ms made them 45 ms); data meter check: only x.test gets the 300 KB answer
