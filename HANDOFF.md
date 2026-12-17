@@ -1,5 +1,12 @@
 # Handoff
 
+**Newest, 2026-12-17 night, by Claude Code. State: vB48 LIVE** (b0d652b, FULL CHECK 386/386, after-publish ALL GOOD; pushed on the owner's "yes run the check and publish").
+- **Owner's words:** "notebooks are showing on ipad now, make available notebook, folder which is opened on screen, focus on that document first".
+- **Done:** sync.js pullChanges picks each step by focusOrder(): pages of the notebook(s) open in the editor first (in the notebook's page order; a step holds only those while any are left), then notebooks in the folder open in the library and its subfolders (focusFolder from 'folder-open'), then the rest. Test hooks _focusDoc, window.__pullLog; new check in "two devices".
+- **Next:** owner tries it on a new device / browser.
+
+---
+
 **Newest, 2026-12-17 night, by Claude Code. State: vB47 LIVE** (pushed a030a34 on the owner's "yes run the check and publish"; FULL CHECK 385/385, after-publish ALL GOOD).
 - **Owner's words:** "signed in on a new browser, not syncing even after 20 minutes" -> "chrome on ipad and in safari also, no notebooks showing at all".
 - **Cause (measured with the owner's own account from the laptop):** the server holds everything (4,625 changes: 36 notebooks, 7 folders, 3,870 pages, 712 files). A new device fetched every record ONE BY ONE (~0.8 s each = ~53 min, longer on iPad), and the library was redrawn only after the very end; cursor/state saved only at the end, so a closed/reloaded iPad tab started over. Not the Cloudflare limit (2% rows read), not "Google Drive only" (laptop is on Auto).
