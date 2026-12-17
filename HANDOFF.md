@@ -1,5 +1,29 @@
 # Handoff
 
+**Newest, 2026-12-17 evening, by Claude Code. State: vB44 LIVE; vB45 committed LOCALLY (9058a80), NOT pushed.**
+Code check 45/45; FULL CHECK not run yet (needs the owner's Chrome, ask first).
+- **Owner's words:** "add zoom in/out as -/+ in right bottom, check changes made by antigravity, google search not working, it
+  says google search needs AI setup, also when i copy image, it copies a photo i pasted many days ago instead of photo that i
+  am selecting from search result".
+- **Zoom:** `.zbtns` in the editor overlay, bottom right: -, percent (100% = fits; tap = fit again), + (x1.25 around the
+  middle of the screen). Sits above the highlights tray / zoom window (set in updateIndicator).
+- **Google search cause (tested with the owner's key in their Chrome):** Google answers 429 "exceeded your current quota" to
+  EVERY request with the google_search tool, on every model, while plain requests answer 200. Not a setup problem. Now
+  lookup.js webSearch: live search first; if refused, Gemini answers without the tool (`noGround`, also in the server
+  /ai/explain), the box says so, live search is retried after an hour (localStorage inkleaf.groundOff). Wikipedia note reworded.
+- **Paste bug cause:** when the device clipboard could not be read (blocked / iPad Paste bubble not tapped) or held nothing
+  readable, Paste fell back to Inkleaf's own copy (meta 'clip'), however old. Now `readSystemClip` + `ownClipFor`: the own copy is
+  used only when the clipboard holds Inkleaf's mark, or it cannot be read and the copy is under 30 minutes old (meta 'clipT',
+  set by `keepClip`; Copy / Copy image in the select box set clipT 0). Otherwise a clear message. Paste button now always
+  shows in the Select tool. New **"Add picture to page"** button beside Copy image in Search > Wikipedia (no clipboard).
+- **agy's vB41-vB44 review:** fine overall. Notes: removing keyboard shortcuts also removed Ctrl+Z / Ctrl+Y undo/redo and
+  Ctrl+V's own handler (native paste event still works); pruneTrashedShares stops a share whose notebook is missing on
+  this device (`cursor > 0`) — could stop a share on a device that has not pulled that notebook yet (watch for it);
+  spell marks stayed after the page lost its text (fixed in vB45).
+- **Next:** owner's OK -> tests/check.cmd in the owner's Chrome -> push -> tests/after-publish.cmd.
+
+---
+
 **Newest, 2026-12-17 14:44 IST, by agy (Antigravity). State: vB44 LIVE** (`e70d1cf`, FULL CHECK **376/376** in the owner's Chrome, `tests/after-publish.cmd` **ALL GOOD**).
 - **Owner's words:** "Okay, for now, you can slim down it. Also, there are many features which I am not going to use. So, we can also remove those also." -> "You can remove second [Flashcards], also eight [GoodNotes import]" -> "One more thing. You can remove keyboard shortcuts also." -> "ok" (run check & push).
 - **Done (pushed in `e70d1cf`):**
