@@ -1,6 +1,16 @@
 # Handoff
 
-**Newest, 2026-12-23, by Claude Code. State: vB50 committed LOCALLY, NOT pushed** (FULL CHECK 406/406, "ready to publish"; live is still vB49).
+**Newest, 2026-12-23, by Claude Code, handed over to agy (Antigravity) on the owner's words "save handoff and refer to antigravity".**
+**State: vB50 committed LOCALLY, NOT pushed; live is still vB49.** FULL CHECK was 406/406 at e2be2bf. After that js/voice.js changed once more (leftover pieces, below) and 2 checks were added: **the full check has NOT been run on this last commit.**
+
+**agy, do this next, in this order:**
+1. `git status`, `git log --oneline -6`: a clean tree, local commits ahead of origin/main, nothing half-done.
+2. Ask the owner, then run the full check: `tests/check.cmd` (about 5 minutes, tab in front), or `node tests/check.mjs --wait` for your own browser. 408 checks are expected. New and never run yet: "with the real recorder of the browser both parts can be played..." (uses MediaStreamTrackGenerator, Chrome only) and "a piece left behind by a saved recording is cleared away...". If one fails, find out first whether the check or the app is wrong.
+3. **The owner has NOT said yes to publishing vB50.** They were asked, and answered with this handoff. Ask again before `git push`; the version is already vB50 in sw.js and js/sync.js.
+4. After the push: `tests/after-publish.cmd` must say ALL GOOD. Then the owner reloads each device (vB50 in Settings).
+5. Ask the owner, one question at a time: did the lost iPad recording come back after reopening Inkleaf in the same browser and notebook? Does a 12-minute test recording on the iPad give a main sign and a small sign "2", and do both play? Is the zooming while scrolling gone after long reading? Is the stopwatch right?
+
+**What is in vB50:**
 - **Owner's words:** "when i reading a notebook, and after long time while scrolling it keep zooming in and out while scrolling" -> "yes fix it and run the check".
 - **Cause:** a finger whose lift the device never reported stayed in `ptrs` (editor.js) until the notebook was closed, so every later one-finger scroll was taken for a pinch. Reproduced with the app's own touch code (100% -> 20% -> 100% in each scroll); not seen on the owner's device, and what loses the lift there is not known.
 - **Done:** editor.js `dropLostFingers`: forgets old fingers when a first finger (`isPrimary`) lands, when touchstart says only one finger is on the screen, and when the app goes to the background. 3 new checks in "writing" (lost finger, leaving the app, a real pinch still zooms).
@@ -10,7 +20,8 @@
   - *Parts:* every 10 minutes (`partLen`) `nextPart` starts a second recorder on the same microphone, stops the old one 0.25 s later and saves it. Items have `grp` (id of the first sign) and `gn` (1, 2, 3...); gn > 1 is drawn smaller, in an empty place (`freeSpot`) near what is being read, or beside the last sign when another notebook or the library is open. A marked part delays the change until it ends. The main sign (gn 1, shown with "+") plays, shares and deletes all parts; each part also alone. Main sign with its own sound deleted: `gone: 1`, label "All".
   - Erasing or lasso-deleting the main sign takes only that sign; the small ones then play alone.
   - *Not tested on a real iPad:* two recorders at once for 0.25 s (if the second cannot start, the first goes on and it is tried again after a minute).
-- **Next:** ask whether the lost iPad recording came back after reopening; a 12-minute test recording on the iPad after publishing; owner's OK to push, then `tests/after-publish.cmd`; owner reloads each device, and says if the zooming is gone after long reading and if the stopwatch is right.
+  - *Random tests (outside the browser, pretend microphone and storage; the script was temporary and is not in the repo):* 128 recordings, 265 parts, with pauses, marks, slow / stuck / failing storage, a refused second recorder, a lost microphone, deleted pages and crashes: no saved sound lost, no endless saving. They found one bug, fixed in the last commit: a piece written very late stayed on the device for good; `recoverRecordings` now clears such pieces when the recording's file is there (and keeps them when it is not).
+- **Next:** the numbered list above.
 
 ---
 

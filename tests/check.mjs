@@ -1689,6 +1689,22 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
       noErrors('recordings in parts');
     }
     await c.ev(`window.MediaRecorder=window.__real.MR;navigator.mediaDevices.getUserMedia=window.__real.gum;delete window.__wav;${noPops}`);
+    { // vB50: the browser's real recorder (a made-up tone for a microphone): two parts, both can be played, nothing missing between
+      const rl = await c.ev(`${E.D}const V=await import('/js/voice.js'),wait=ms=>new Promise(r=>setTimeout(r,ms));
+        const gen=new MediaStreamTrackGenerator({kind:'audio'}),w=gen.writable.getWriter(),t0=performance.now();let at=0,on=true;
+        const feed=(async()=>{while(on){while(at/48000*1000<performance.now()-t0+60){const f=new Float32Array(960);for(let i=0;i<960;i++)f[i]=0.3*Math.sin((at+i)*2*Math.PI*440/48000);await w.write(new AudioData({format:'f32',sampleRate:48000,numberOfFrames:960,numberOfChannels:1,timestamp:Math.round(at/48000*1e6),data:f}));at+=960;}await wait(10);}})().catch(()=>{});
+        const gum=navigator.mediaDevices.getUserMedia;navigator.mediaDevices.getUserMedia=async()=>new MediaStream([gen]);V._setVoice({part:3});
+        try{const d=await D.createDoc({title:'Real recorder'}),get=async()=>(await D.db.byDoc(d.id)).flatMap(p=>p.items).filter(i=>i.t==='vo').sort((a,b)=>a.gn-b.gn);
+          await V.startRecording({docId:d.id,pageId:d.pages[0],x:100,y:100});const s0=performance.now();for(let i=0;i<80&&(await get()).length<2;i++)await wait(100);await wait(1500);const ran=(performance.now()-s0)/1000;await V.stopRecording();
+          const out=[];for(const it of await get()){const a=await D.db.get('assets',it.a),b=await new OfflineAudioContext(1,1,48000).decodeAudioData(a.data.slice(0)),x=b.getChannelData(0);let loud=0,n=0;for(let i=0;i+480<x.length;i+=480){let m=0;for(let k=0;k<480;k++)m=Math.max(m,Math.abs(x[i+k]));n++;if(m>0.1)loud++;}out.push({s:+b.duration.toFixed(2),loud:+(loud/n).toFixed(2),mime:a.mime});}
+          return {ran:+ran.toFixed(2),out,sum:+out.reduce((q,o)=>q+o.s,0).toFixed(2)};}
+        finally{on=false;V._setVoice({part:600});navigator.mediaDevices.getUserMedia=gum;gen.stop();}`);
+      console.log('        real recorder: ' + JSON.stringify(rl));
+      ok('with the real recorder of the browser both parts can be played and no sound is missing between them (vB50)', rl.out.length === 2 && rl.out.every(o => o.s > 1 && o.loud > 0.9) && rl.sum >= rl.ran - 0.15 && rl.sum < rl.ran + 1.2, rl);
+      const lp = await c.ev(`${E.D}const V=await import('/js/voice.js');await D.db.put('assets',{id:'lateone',mime:'audio/mp4',name:'x',data:new ArrayBuffer(9),modified:1},true);await D.db.setMeta('rec:lateone:3',new ArrayBuffer(3));await D.db.setMeta('rec:nofile:0',new ArrayBuffer(3));await V.recoverRecordings(0);
+        const k=(await D.db.keys('meta')).filter(x=>/^rec:(lateone|nofile)/.test(x));await D.db.delMeta(k);return k`);
+      ok('a piece left behind by a saved recording is cleared away, one whose sound was never saved is kept (vB50)', lp.join() === 'rec:nofile:0', lp);
+    }
     // vB18 (owner: a pasted photo shows its original size, a slider changes its resolution with the picture and the new
     // size shown at once; the original is kept only until Inkleaf closes; the picture can still be moved and resized)
     const spItems = async want => (await until(async () => { const v = await c.ev(`${E.D}return (await D.db.byDoc('${spDoc}'))[0].items`); return want(v) && v; }, 6000)) || [];

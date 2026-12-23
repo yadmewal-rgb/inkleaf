@@ -617,6 +617,12 @@ export async function recoverRecordings(stale = STALE) {
       else if (Date.now() - ((await db.getMeta(k)) || {}).beat >= stale) await one();
     } catch (e) { console.warn('A cut-off recording could not be saved', e); }
   }
+  // A piece written very late, after its recording was saved and cleared away, would stay for good.
+  const loose = new Map();
+  for (const k of all) { const m = /^rec:([^:]+):\d+$/.exec(String(k)); if (m && !ids.includes('rec:' + m[1])) loose.set(m[1], [...(loose.get(m[1]) || []), k]); }
+  for (const [id, ks] of loose) {
+    try { const a = !isRecording(id) && await db.get('assets', id); if (a && (a.data || a.deleted)) await db.delMeta(ks); } catch (e) { console.warn('Old pieces', e); }
+  }
   if (n) toast(n === 1 ? 'A recording that was cut off has been saved.' : `${n} recordings that were cut off have been saved.`, 5000);
   return n;
 }
