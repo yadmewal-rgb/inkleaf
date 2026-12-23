@@ -1,5 +1,13 @@
 # Handoff
 
+**Newest, 2026-12-23, by Claude Code. State: vB50 committed LOCALLY, NOT pushed** (FULL CHECK 391/391, "ready to publish"; live is still vB49).
+- **Owner's words:** "when i reading a notebook, and after long time while scrolling it keep zooming in and out while scrolling" -> "yes fix it and run the check".
+- **Cause:** a finger whose lift the device never reported stayed in `ptrs` (editor.js) until the notebook was closed, so every later one-finger scroll was taken for a pinch. Reproduced with the app's own touch code (100% -> 20% -> 100% in each scroll); not seen on the owner's device, and what loses the lift there is not known.
+- **Done:** editor.js `dropLostFingers`: forgets old fingers when a first finger (`isPrimary`) lands, when touchstart says only one finger is on the screen, and when the app goes to the background. 3 new checks in "writing" (lost finger, leaving the app, a real pinch still zooms).
+- **Next:** owner's OK to push, then `tests/after-publish.cmd`; owner reloads each device and says if the zooming is gone after long reading.
+
+---
+
 **Newest, 2026-12-17 night, by Claude Code. State: vB49 LIVE** (8e082f3, FULL CHECK 388/388, after-publish ALL GOOD; pushed on the owner's "yes push it").
 - **Owner's words:** "when new book is loading ... load all blank page first and then show data in pages, is it only way" -> "yes build loading in parts and progress on pages".
 - **Cause:** a PDF was downloaded whole before any page of it could be drawn.

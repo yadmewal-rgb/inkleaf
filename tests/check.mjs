@@ -1703,6 +1703,30 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('a fast flick glides on after the finger lifts (several screens)', fl && fl.glide > 250 * fl.v1, fl);
     ok('a finger that stops before lifting leaves the page still', fl && fl.paused < 5, fl);
     ok('a touch during the glide stops it', fl && fl.ran > 100 && fl.stopped < 2, fl);
+    // vB50 (owner: "after long time while scrolling it keeps zooming in and out"): a finger whose lift the device never
+    // reported must not turn later one-finger scrolls into a pinch; a real pinch still zooms.
+    const gh = await c.ev(`const v=document.querySelector('.vp'),w=document.querySelector('.world'),wait=ms=>new Promise(r=>setTimeout(r,ms));
+      const P=(t,id,x,y,first)=>v.dispatchEvent(new PointerEvent(t,{pointerId:id,pointerType:'touch',isPrimary:!!first,clientX:x,clientY:y,button:t==='pointermove'?-1:0,buttons:t==='pointerup'?0:1,bubbles:true,cancelable:true}));
+      const T=(id,x,y)=>v.dispatchEvent(new TouchEvent('touchstart',{touches:[new Touch({identifier:id,target:v,clientX:x,clientY:y})],bubbles:true,cancelable:true}));
+      const Z=()=>parseInt(document.querySelector('.zb-pct').textContent,10),Y=()=>+(/translate\\([^,]+,\\s*(-?[\\d.]+)px/.exec(w.style.transform)||[0,0])[1];
+      const scroll=async(id,first,touch)=>{const z0=Z(),y0=Y();let far=0;P('pointerdown',id,620,300,first);if(touch)T(id,620,300);
+        for(let y=300;y<=660;y+=40){P('pointermove',id,620,y,first);await wait(40);far=Math.max(far,Math.abs(Z()-z0));}
+        const moved=Math.round(Math.abs(Y()-y0));await wait(300);P('pointerup',id,620,660,first);await wait(100);return {far,moved};};
+      const o={};await wait(300);
+      P('pointerdown',901,600,500,true);await wait(50);o.first=await scroll(902,true,false);
+      P('pointerdown',903,600,500,true);await wait(50);o.touch=await scroll(904,false,true);
+      P('pointerdown',905,600,500,true);await wait(50);
+      Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>'hidden'});document.dispatchEvent(new Event('visibilitychange'));delete document.visibilityState;await wait(300);
+      o.away=await scroll(906,false,false);
+      const z0=Z();P('pointerdown',907,500,500,true);P('pointerdown',908,600,500,false);
+      for(let i=1;i<=10;i++){P('pointermove',908,600+i*10,500,false);await wait(30);}
+      o.pinch=+(Z()/z0).toFixed(2);P('pointerup',908,700,500,false);await wait(300);P('pointerup',907,500,500,true);await wait(300);
+      document.querySelector('.zb-pct').click();await wait(400);return o`);
+    console.log('        lost finger: ' + JSON.stringify(gh));
+    const still = s => s && s.far <= 1 && s.moved > 100;
+    ok('a finger lift the device never reported does not make scrolling zoom (vB50)', gh && still(gh.first) && still(gh.touch), gh);
+    ok('leaving the app forgets fingers whose lift was not reported (vB50)', gh && still(gh.away), gh);
+    ok('two real fingers still zoom (vB50)', gh && gh.pinch > 1.7, gh);
     await c.ev(more + `const m=[...document.querySelectorAll('.pop .mi')].find(b=>/^Pages: down/.test(b.textContent.trim()));m.click()`); await sleep(900);
     const where = () => c.ev(`await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const n=document.querySelector('.pageind').textContent.trim();const vr=document.querySelector('.vp').getBoundingClientRect();const pg=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50&&r.height>50);const mid=vr.left+vr.width/2;const off=Math.min(...pg.map(r=>Math.abs(r.left+r.width/2-mid)));return {n,off:Math.round(off)}`);
     const a = await where();

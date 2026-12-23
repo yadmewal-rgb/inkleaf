@@ -1637,8 +1637,35 @@ export async function mountEditor(root, docId, opts = {}) {
     holdPos = null;
   }
 
+  // vB50 (owner: "after long time while scrolling it keeps zooming in and out"): the device sometimes never says that a
+  // finger lifted. That finger stayed in ptrs for good, so every one-finger scroll after it was taken for a pinch.
+  // Forgets every remembered finger except `keep`, with the gesture it was part of. true = there was one.
+  function dropLostFingers(keep = null) {
+    const lost = [...ptrs.values()].filter(q => q.type === 'touch' && q.id !== keep);
+    if (!lost.length) return false;
+    for (const q of lost) ptrs.delete(q.id);
+    const gone = id => lost.some(q => q.id === id);
+    clearPointerHold();
+    multiTap = null;
+    if (tsDrag && gone(tsDrag.pid)) endTextDrag();
+    if (action && gone(action.pid)) cancelAction();
+    if (pan && gone(pan.pid)) { pan = null; pullHint.hidden = true; }
+    if (pinch && (gone(pinch.a) || gone(pinch.b))) { pinch = null; zooming = false; applyView(); }
+    return true;
+  }
+
+  // The browser's own list of fingers on the screen: only one, so any other remembered finger is a lost one.
+  // (Comes just after pointerdown; for a browser that does not mark the new finger as the first one.)
+  function onTouchStart(e) {
+    if (!e.touches || e.touches.length !== 1) return;
+    const p = [...ptrs.values()].pop();
+    if (!p || p.type !== 'touch' || !dropLostFingers(p.id)) return;
+    if (!p.ignored && !action && !pan) startPan(p);
+  }
+
   function onDown(e) {
     if (e.pointerType === 'mouse' && e.button === 2) return;
+    if (e.pointerType === 'touch' && e.isPrimary) dropLostFingers(); // the first finger down: no other is on the screen
     holdGen++;
     holdFired = false;
     measure();
@@ -7970,6 +7997,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   function onVisibility() {
     if (document.visibilityState !== 'hidden') { if (full) keepAwake(true); return; } // the lock is dropped while hidden
+    dropLostFingers(); // a finger lifted while another app is in front is never reported
     commitText();
     // saving triggers the upload; then the notebook's picture, if page 1 changed (a phone or iPad app is often
     // closed straight from a notebook, so waiting for the notebook to be shut left a deleted page as its picture)
@@ -8146,6 +8174,7 @@ export async function mountEditor(root, docId, opts = {}) {
   // on iPad they can swallow the start of quick pen strokes.
   const stopNative = e => { if (e.cancelable) e.preventDefault(); };
   for (const t of ['touchstart', 'touchmove', 'gesturestart', 'gesturechange', 'dblclick']) vp.addEventListener(t, stopNative, { passive: false });
+  vp.addEventListener('touchstart', onTouchStart, { passive: true });
   window.addEventListener('keydown', onEsc);
   window.addEventListener('paste', onNativePaste);
   document.addEventListener('visibilitychange', onVisibility);
