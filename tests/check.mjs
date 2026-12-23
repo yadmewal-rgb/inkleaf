@@ -1507,6 +1507,10 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     const pressAt = (dx, dy) => c.ev(`${noPops}const v=document.querySelector('.vp'),q=v.getBoundingClientRect();const P=t=>v.dispatchEvent(new PointerEvent(t,{pointerId:9,pointerType:'mouse',clientX:q.left+q.width/2+${dx},clientY:q.top+${dy},button:0,buttons:t==='pointerup'?0:1,bubbles:true}));
       P('pointerdown');await new Promise(r=>setTimeout(r,900));P('pointerup');await new Promise(r=>setTimeout(r,200));return [...document.querySelectorAll('.pop button')].map(b=>b.textContent.trim());`);
     const pick = t => c.ev(`const b=[...document.querySelectorAll('.pop button,.vo-dock button')].find(b=>b.textContent.trim()==='${t}');if(b)b.click();return !!b`);
+    await pressAt(120, 420); // vB53: the first right click after a press-and-hold opened nothing
+    const rcm = await c.ev(`${noPops}const v=document.querySelector('.vp'),q=v.getBoundingClientRect(),o={pointerId:9,pointerType:'mouse',clientX:q.left+q.width/2+120,clientY:q.top+420,button:2,bubbles:true,cancelable:true};
+      v.dispatchEvent(new PointerEvent('pointerdown',{...o,buttons:2}));v.dispatchEvent(new PointerEvent('pointerup',{...o,buttons:0}));v.dispatchEvent(new MouseEvent('contextmenu',o));await new Promise(r=>setTimeout(r,200));return [...document.querySelectorAll('.pop button')].map(b=>b.textContent.trim())`);
+    ok('a right click opens the menu, also just after a press-and-hold, with "Record a call" (vB53)', rcm.includes('Record a call'), rcm);
     const vm1 = await pressAt(120, 420);
     await pick('Record voice note');
     const v1 = await vos(v => v.length === 1 && !v[0].a), left1 = await until(recLeft, 3000);

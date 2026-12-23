@@ -1664,7 +1664,7 @@ export async function mountEditor(root, docId, opts = {}) {
   }
 
   function onDown(e) {
-    if (e.pointerType === 'mouse' && e.button === 2) return;
+    if (e.pointerType === 'mouse' && e.button === 2) { holdFired = false; return; } // or a right click after a hold opens nothing (vB53)
     if (e.pointerType === 'touch' && e.isPrimary) dropLostFingers(); // the first finger down: no other is on the screen
     holdGen++;
     holdFired = false;
