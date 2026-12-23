@@ -1,16 +1,15 @@
 # Handoff
 
-**Newest, 2026-12-23, by Claude Code, handed over to agy (Antigravity) on the owner's words "save handoff and refer to antigravity".**
-**State: vB50 committed LOCALLY, NOT pushed; live is still vB49.** FULL CHECK was 406/406 at e2be2bf. After that js/voice.js changed once more (leftover pieces, below) and 2 checks were added: **the full check has NOT been run on this last commit.**
+**Newest, 2026-12-23, by agy (Antigravity). State: vB50 LIVE** (`5ae062a`, FULL CHECK **408/408** in the owner's Chrome, `tests/after-publish.cmd` **ALL GOOD**; pushed on the owner's "ok").
 
-**agy, do this next, in this order:**
-1. `git status`, `git log --oneline -6`: a clean tree, local commits ahead of origin/main, nothing half-done.
-2. Ask the owner, then run the full check: `tests/check.cmd` (about 5 minutes, tab in front), or `node tests/check.mjs --wait` for your own browser. 408 checks are expected. New and never run yet: "with the real recorder of the browser both parts can be played..." (uses MediaStreamTrackGenerator, Chrome only) and "a piece left behind by a saved recording is cleared away...". If one fails, find out first whether the check or the app is wrong.
-3. **The owner has NOT said yes to publishing vB50.** They were asked, and answered with this handoff. Ask again before `git push`; the version is already vB50 in sw.js and js/sync.js.
-4. After the push: `tests/after-publish.cmd` must say ALL GOOD. Then the owner reloads each device (vB50 in Settings).
-5. Ask the owner, one question at a time: did the lost iPad recording come back after reopening Inkleaf in the same browser and notebook? Does a 12-minute test recording on the iPad give a main sign and a small sign "2", and do both play? Is the zooming while scrolling gone after long reading? Is the stopwatch right?
+**Next step / ask the owner (one question at a time):**
+1. Reload Inkleaf on each device and confirm **vB50** shows in Settings.
+2. Did the lost iPad recording come back after reopening Inkleaf in the same browser and notebook?
+3. Does a 12-minute test recording on the iPad create a main sign and a small sign "2", and do both play?
+4. Is the zooming while scrolling gone after long reading?
+5. Does the stopwatch behave right (stays on screen, keeps time across reload, shows hours, no Skip button)?
 
-**What is in vB50:**
+**What is in vB50 (all live now):**
 - **Owner's words:** "when i reading a notebook, and after long time while scrolling it keep zooming in and out while scrolling" -> "yes fix it and run the check".
 - **Cause:** a finger whose lift the device never reported stayed in `ptrs` (editor.js) until the notebook was closed, so every later one-finger scroll was taken for a pinch. Reproduced with the app's own touch code (100% -> 20% -> 100% in each scroll); not seen on the owner's device, and what loses the lift there is not known.
 - **Done:** editor.js `dropLostFingers`: forgets old fingers when a first finger (`isPrimary`) lands, when touchstart says only one finger is on the screen, and when the app goes to the background. 3 new checks in "writing" (lost finger, leaving the app, a real pinch still zooms).
