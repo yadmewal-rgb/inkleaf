@@ -1,9 +1,10 @@
 # Handoff
 
-**Newest, 2026-12-23, by Claude Code. State: vB51 "Record a call" LOCAL ONLY, committed, NOT pushed** (live is vB50). The owner asked for it "on this laptop only": publishing needs their OK and a FULL CHECK first (only --only=code was run, 45/45).
+**Newest, 2026-12-23, by Claude Code. State: vB51 + vB52 "Record a call" LOCAL ONLY, committed, NOT pushed** (live is vB50). The owner asked for it "on this laptop only": publishing needs their OK and a FULL CHECK first (only --only=code was run, 45/45).
 - **Owner's words:** "when I'm on Zoom call or on Google Meet ... using earbuds ... can it record in Inkleaf" -> "yes, add Record a call on this laptop only".
 - **Done:** voice.js `startRecording(where, true)`: getDisplayMedia (tab or whole-computer sound) mixed with the microphone (`mixed`, `boost.call`) into one ordinary voice note; parts, marks and Follow as usual. In the long-press menu and in More > under Voice notes; Chrome/Edge on a computer only (`canRecordCall`). Hidden while the notebook is read-only. If the call or the microphone ends, the other goes on.
 - **Tested** in a hidden Chrome with a pretend Meet tab and pretend microphone: both sounds in the file, parts, call closed midway, share cancelled, no sound shared, Follow. **Not tested:** a real Meet or Zoom call, Bluetooth earbuds.
+- **vB52:** the owner did not find the option, so on a computer the mic button in the tool bar now opens a small menu: Record my voice / Record a call (phones and the iPad: one tap records, as before).
 - **Known:** places for Follow are noted only while the Inkleaf tab is visible (`place()`). In the hidden test Chrome went to the shared tab in spite of setFocusBehavior; not known if a real Chrome does.
 - **Next:** the owner tries a 1-minute Meet call at http://localhost:8080 (start.cmd).
 

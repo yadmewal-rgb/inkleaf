@@ -4805,6 +4805,13 @@ export async function mountEditor(root, docId, opts = {}) {
   }
   function micTap(e) {
     const s = recState();
+    if (!s && canRecordCall()) { // a computer: the owner looked for Record a call here (vB52)
+      popMenu(e.currentTarget, [
+        { label: 'Record my voice', icon: I.mic, onClick: () => startRecording(voiceTop()) },
+        { label: 'Record a call', icon: I.mic, onClick: () => startRecording(voiceTop(), true) }
+      ]);
+      return;
+    }
     if (!s) { startRecording(voiceTop()); return; }
     popMenu(e.currentTarget, [
       s === 'on' ? { label: 'Pause the recording', icon: I.pause, onClick: pauseRecording } : { label: 'Go on recording', icon: I.mic, onClick: resumeRecording },
