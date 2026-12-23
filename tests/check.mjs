@@ -1736,6 +1736,43 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     for (const [w, h, n] of [[834, 1194, 'iPad'], [412, 915, 'phone']]) { await c.size(w, h); await sleep(700); ok(`no sideways scrolling (${n})`, !await c.ev(`const x=document.documentElement;return x.scrollWidth>x.clientWidth+1`)); }
     await c.size(1194, 834);
     noErrors('screen sizes');
+    { // vB50 (owner: "first check stopwatch"): it vanished in the next notebook, lost its time on a reload, showed no hours,
+      // had a dead Skip button, and saving its settings set it back to zero
+      const see = `const t=document.querySelector('.timer');if(!t)return null;const cards=[...t.querySelectorAll('.flip-card')].filter(x=>x.offsetWidth);
+        const s=cards.map(x=>x.querySelector('.flip-digits').textContent),r=t.getBoundingClientRect(),n=s.map(Number);
+        return {text:s.join(':'),sec:n.reduce((q,x)=>q*60+x,0),fits:cards.every(x=>x.querySelector('.flip-digits').offsetWidth<=x.clientWidth)&&r.left>=0&&r.right<=innerWidth+1,
+          skip:!!t.querySelector('[title="Skip to next stage"]').offsetWidth};`;
+      const press = title => c.ev(`document.querySelector('.timer [title="${title}"]').click()`);
+      const has = f => until(async () => { const v = await c.ev(see); return v && f(v) && v; }, 6000);
+      const old = await c.ev(`return localStorage.getItem('inkleaf.tm')`);
+      await reopen();
+      await c.ev(`const {TM}=await import('/js/editor-consts.js');TM.type='stopwatch';TM.acc=0;TM.running=false;[...document.querySelectorAll('button')].find(b=>b.title==='Timer').click()`);
+      const zero = await has(v => v.text === '00:00');
+      await press('Start / Pause');
+      await c.ev(`const {TM}=await import('/js/editor-consts.js');TM.t0-=7265000`);
+      const two = await has(v => v.sec >= 7265);
+      ok('the stopwatch shows hours, its digits fit, and it has no Skip button (vB50)', zero && !zero.skip && two && /^2:01:\d\d$/.test(two.text) && two.fits && !two.skip, { zero, two });
+      await press('Timer Settings');
+      await c.ev(`const m=document.querySelector('dialog.modal');m.querySelector('input[type=text]').value='Law';[...m.querySelectorAll('button')].find(b=>b.textContent==='Save').click()`);
+      const named = await has(v => v.sec >= 7265);
+      ok('changing only the tag name keeps the stopwatch time (vB50)', named && await c.ev(`return document.querySelector('.pomo-tag-text').textContent`) === 'Law', named);
+      await press('Start / Pause'); await press('Start / Pause'); // pausing and going on saves the time
+      await reopen();
+      const next = await has(v => v.sec >= 7265);
+      ok('the stopwatch stays on the screen when a notebook opens (vB50)', next, next);
+      await c.go(WEB + '/' + await c.ev(`return location.search`)); // the same test library, loaded again
+      const back = await c.ev(`const {TM}=await import('/js/editor-consts.js');return TM.open===false&&TM.running===false`); // a fresh start
+      await open();
+      const again = await has(v => v.sec >= 7265);
+      ok('the stopwatch goes on after a reload (vB50)', back && again && again.sec < 7400, { back, again });
+      await press('Reset');
+      const reset = await has(v => v.text === '00:00');
+      await press('Close timer');
+      await reopen(); await sleep(400);
+      ok('Reset gives 00:00, and a closed stopwatch stays closed (vB50)', reset && await c.ev(see) === null, reset);
+      await c.ev((old ? `localStorage.setItem('inkleaf.tm',${JSON.stringify(old)});` : `localStorage.removeItem('inkleaf.tm');`) + `const {TM}=await import('/js/editor-consts.js');TM.type='pomodoro';TM.acc=0;TM.running=false;`);
+      noErrors('the stopwatch');
+    }
     // nothing left behind
     const left = await c.ev(`const u=await import('/js/util.js');const W=async f=>{for(let t=0;t<6000&&!f();t+=50)await new Promise(r=>setTimeout(r,50));await new Promise(r=>setTimeout(r,250));};const on=()=>{${edReady}},off=()=>{${edGone}};location.hash='#/';await W(off);const real=u.bus.on;let n=0;u.bus.on=(...x)=>{n++;const off=real.apply(u.bus,x);let z=false;return()=>{if(!z){z=true;n--;}return off();};};for(let i=0;i<3;i++){location.hash='#/d/${id}';await W(on);location.hash='#/x'+i;await W(off);}const a=n;location.hash='#/d/${id}';await W(on);location.hash='#/y';await W(off);u.bus.on=real;return n-a`);
     ok('opening notebooks leaves nothing behind', left === 0, `${left} listeners per visit`);

@@ -1,10 +1,11 @@
 # Handoff
 
-**Newest, 2026-12-23, by Claude Code. State: vB50 committed LOCALLY, NOT pushed** (FULL CHECK 391/391, "ready to publish"; live is still vB49).
+**Newest, 2026-12-23, by Claude Code. State: vB50 committed LOCALLY, NOT pushed** (FULL CHECK 397/397, "ready to publish"; live is still vB49).
 - **Owner's words:** "when i reading a notebook, and after long time while scrolling it keep zooming in and out while scrolling" -> "yes fix it and run the check".
 - **Cause:** a finger whose lift the device never reported stayed in `ptrs` (editor.js) until the notebook was closed, so every later one-finger scroll was taken for a pinch. Reproduced with the app's own touch code (100% -> 20% -> 100% in each scroll); not seen on the owner's device, and what loses the lift there is not known.
 - **Done:** editor.js `dropLostFingers`: forgets old fingers when a first finger (`isPrimary`) lands, when touchstart says only one finger is on the screen, and when the app goes to the background. 3 new checks in "writing" (lost finger, leaving the app, a real pinch still zooms).
-- **Next:** owner's OK to push, then `tests/after-publish.cmd`; owner reloads each device and says if the zooming is gone after long reading.
+- **Also in vB50, the stopwatch** (owner: "first check stopwatch" -> "yes" to five fixes; pomodoro.js, editor.js `toggleTimer`): it stays on the screen in the next notebook (the wrapper dropped its argument, so the open timer was switched off; same for the Pomodoro); its time is kept in localStorage `inkleaf.tm` (`sw`) and goes on after a reload, also counting while the app was closed; an hours card after 60 minutes; no Skip button; saving settings with only the name, colour or "next round" changed keeps the time. 6 new checks. The Pomodoro's own time is still not kept over a reload.
+- **Next:** owner's OK to push, then `tests/after-publish.cmd`; owner reloads each device, and says if the zooming is gone after long reading and if the stopwatch is right.
 
 ---
 

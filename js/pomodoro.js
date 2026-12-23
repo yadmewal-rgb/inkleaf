@@ -17,6 +17,13 @@ try {
     if (typeof saved.compact === 'boolean') TM.compact = saved.compact;
     if (typeof saved.autoStart === 'boolean') TM.autoStart = saved.autoStart;
     if (saved.type === 'pomodoro' || saved.type === 'stopwatch') TM.type = saved.type;
+    // vB50: a stopwatch goes on after a reload (iPadOS closes tabs in the background), also while the app was closed
+    const w = saved.sw;
+    if (w && TM.type === 'stopwatch' && Number.isFinite(w.acc) && w.acc >= 0 && Number.isFinite(w.t0)) {
+      TM.acc = w.acc;
+      TM.t0 = Math.min(w.t0, Date.now());
+      TM.running = w.running === true;
+    }
   }
 } catch {}
 
@@ -31,7 +38,8 @@ function saveTmPrefs() {
       loops: TM.loops,
       compact: TM.compact,
       autoStart: TM.autoStart,
-      type: TM.type
+      type: TM.type,
+      sw: TM.type === 'stopwatch' ? { acc: TM.acc, t0: TM.t0, running: TM.running, open: TM.open } : null
     }));
   } catch {}
 }
@@ -58,6 +66,7 @@ export function createPomodoro({ overlay, timerBtn }) {
 
   function toggleTimer(open = !TM.open) {
     TM.open = open;
+    saveTmPrefs();
     timerBtn.classList.toggle('on', open);
     clearInterval(timerInt);
     clearTimeout(peekTimeout);
@@ -79,7 +88,9 @@ export function createPomodoro({ overlay, timerBtn }) {
 
     const leftCard = h('div', { class: 'flip-card' }, statusTag, leftDigits, roundTag);
     const rightCard = h('div', { class: 'flip-card' }, rightDigits);
-    const cards = h('div', { class: 'flip-cards', title: 'Tap: Peek Clock (1.5s) · Double-tap: Toggle Size' }, leftCard, rightCard);
+    const hourDigits = h('span', { class: 'flip-digits' }, '0');
+    const hourCard = h('div', { class: 'flip-card flip-hours', style: 'display: none;' }, hourDigits); // a stopwatch past 60 minutes
+    const cards = h('div', { class: 'flip-cards', title: 'Tap: Peek Clock (1.5s) · Double-tap: Toggle Size' }, hourCard, leftCard, rightCard);
 
     const tagDot = h('span', { class: 'pomo-tag-dot', style: `background: ${TM.activeColor || '#e03131'};` });
     const tagText = h('span', { class: 'pomo-tag-text' }, TM.activeTag || 'Focus');
@@ -175,7 +186,7 @@ export function createPomodoro({ overlay, timerBtn }) {
       const nameField = h('div', { class: 'field' }, h('label', null, 'Tag name'), nameInp);
       const colorField = chipGroup('Tag color', SEC_COLORS.map(c => ({ v: c, label: '', swatch: c })), selColor, c => { selColor = c; });
 
-      const durVal = initPreset ? initPreset.dur : Math.round((TM.dur || 25 * 60000) / 60000);
+      const durVal = initPreset ? initPreset.dur : Math.round((TM.focusDur || TM.dur || 25 * 60000) / 60000);
       const breakVal = initPreset ? initPreset.breakDur : Math.round((TM.breakDur || 5 * 60000) / 60000);
       const loopsVal = initPreset ? initPreset.loops : (TM.loops || 4);
 
@@ -207,17 +218,23 @@ export function createPomodoro({ overlay, timerBtn }) {
               const breakDur = Math.max(1, parseInt(breakInp.value, 10) || 5);
               const loops = Math.max(1, parseInt(loopsInp.value, 10) || 4);
 
+              // Only the name, the colour or "next round" changed: the time goes on (vB50).
+              const keep = selMode === TM.type && (selMode === 'stopwatch' ||
+                (dur * 60000 === TM.focusDur && breakDur * 60000 === TM.breakDur && loops === TM.loops));
               TM.type = selMode;
               TM.activeTag = name;
               TM.activeColor = selColor;
-              TM.dur = TM.focusDur = dur * 60000;
+              TM.focusDur = dur * 60000;
               TM.breakDur = breakDur * 60000;
               TM.loops = loops;
               TM.autoStart = selAutoStart;
-              TM.mode = 'focus';
-              TM.round = 1;
-              TM.acc = 0;
-              TM.running = false;
+              if (!keep) {
+                TM.dur = TM.focusDur;
+                TM.mode = 'focus';
+                TM.round = 1;
+                TM.acc = 0;
+                TM.running = false;
+              }
 
               if (!TM.presets) TM.presets = [];
               const existing = TM.presets.find(p => p.name.toLowerCase() === name.toLowerCase());
@@ -244,6 +261,7 @@ export function createPomodoro({ overlay, timerBtn }) {
         TM.t0 = Date.now();
         TM.running = true;
       }
+      saveTmPrefs();
       tick();
     };
 
@@ -281,6 +299,7 @@ export function createPomodoro({ overlay, timerBtn }) {
     const onReset = () => {
       TM.acc = 0; TM.t0 = Date.now(); TM.running = false;
       if (timerEl) timerEl.classList.remove('done');
+      saveTmPrefs();
       tick();
     };
 
@@ -347,11 +366,27 @@ export function createPomodoro({ overlay, timerBtn }) {
     timerEl.addEventListener('pointerup', onPointerEnd);
     timerEl.addEventListener('pointercancel', onPointerEnd);
 
+    // The box gets wider with the hours card: one moved to the right edge stays on the screen.
+    const showHours = on => {
+      const d = on ? '' : 'none';
+      if (hourCard.style.display === d) return;
+      hourCard.style.display = d;
+      if (on && TM.pos && timerEl.offsetWidth) {
+        const max = (overlay.clientWidth || window.innerWidth) - timerEl.offsetWidth - 6;
+        if (TM.pos.left > max) { TM.pos.left = Math.max(6, max); timerEl.style.left = TM.pos.left + 'px'; }
+      }
+    };
+
     const tick = () => {
       if (!timerEl) return;
-      if (TM.type === 'stopwatch') {
-        const s = Math.floor(tmNow() / 1000);
-        leftDigits.textContent = String(Math.floor(s / 60)).padStart(2, '0');
+      const isWatch = TM.type === 'stopwatch';
+      skipBtn.style.display = isWatch ? 'none' : ''; // a stopwatch has no next stage
+      if (!isWatch) showHours(false);
+      if (isWatch) {
+        const s = Math.max(0, Math.floor(tmNow() / 1000));
+        hourDigits.textContent = String(Math.floor(s / 3600));
+        showHours(s >= 3600);
+        leftDigits.textContent = String(Math.floor(s / 60) % 60).padStart(2, '0');
         rightDigits.textContent = String(s % 60).padStart(2, '0');
         roundTag.style.display = 'none';
         statusTag.textContent = 'STOPWATCH';

@@ -6086,9 +6086,15 @@ export async function mountEditor(root, docId, opts = {}) {
 
   // --- Retro Flip Pomodoro & Clock (lazy-loaded from js/pomodoro.js)
   let pomo = null;
-  const toggleTimer = async () => {
-    if (!pomo) pomo = (await import('./pomodoro.js')).createPomodoro({ overlay, timerBtn });
-    pomo.toggleTimer();
+  const toggleTimer = async open => { // open = true: show it (the next notebook, a reload); nothing = switch
+    const { createPomodoro } = await import('./pomodoro.js');
+    if (destroyed) return;
+    if (!pomo) pomo = createPomodoro({ overlay, timerBtn });
+    pomo.toggleTimer(open);
+  };
+  // A stopwatch that was on the screen when the app was closed or reloaded (pomodoro.js keeps its time).
+  const watchWasOpen = () => {
+    try { const w = JSON.parse(localStorage.getItem('inkleaf.tm') || 'null'); return !!(w && w.sw && w.sw.open); } catch { return false; }
   };
   const destroyTimer = () => { if (pomo) pomo.destroy(); };
 
@@ -8156,7 +8162,7 @@ export async function mountEditor(root, docId, opts = {}) {
   bmBtn.classList.add('wide'); // on a phone the bookmark star lives in the pages panel only
   drawTabs();
   setReadOnly(readOnly, true);
-  if (TM.open && !split) toggleTimer(true);
+  if (!split && (TM.open || watchWasOpen())) toggleTimer(true);
 
   vp.addEventListener('pointerdown', onDown);
   vp.addEventListener('pointermove', onMove);
