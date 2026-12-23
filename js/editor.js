@@ -11,7 +11,7 @@ import { popMenu, popover, confirmBox, promptText, toast, modal, chipGroup, temp
 import { isGuestDoc, syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta, sendGuestLiveDelta, sendLiveCursor, guestTookIn } from './sync.js';
 import { matchPage, matchSync, hwOn, pageIndex, warmDocIndexes, queuePages, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { pageGroups, wordAt, nearestWord, lineRuns, selText } from './textsel.js';
-import { addVoiceHost, withShare, fitted, openVoice, voiceMenu, startRecording, pauseRecording, resumeRecording, stopRecording, recState } from './voice.js';
+import { addVoiceHost, withShare, pastedVoice, fitted, openVoice, voiceMenu, startRecording, pauseRecording, resumeRecording, stopRecording, recState } from './voice.js';
 import { LANGS, translate, meaning, wiki, askAi, webSearch, askQuestion, imagePngBlob, ocrPhotoLines, getDeepPageContext } from './lookup.js';
 import {
   GAP, MIN_S, MAX_S, COARSE, MAXPX, REGION_PX, REGION_PAD, PULL_PX, PALM_MS, INK, INK_ON_DARK, PEN_COLORS, HL_COLORS, SHAPES,
@@ -2982,7 +2982,8 @@ export async function mountEditor(root, docId, opts = {}) {
     const dx = clamp(vx - u.w / 2, 4, Math.max(4, pg.w - u.w - 4)) - u.x, dy = clamp(vy - u.h / 2, 4, Math.max(4, pg.h - u.h - 4)) - u.y;
     await Promise.all(src.filter(it => it.t === 'im').map(it => R.loadImage(it.a)));
     // a pasted voice note is "Only me" again: this may be another notebook, with other friends (vB30)
-    const items = src.map(it => ({ ...R.transformItem(it.t === 'vo' ? withShare(it, guestDoc()) : it, 1, 0, 0, dx, dy), id: uid(), z: nextZ() }));
+    const items = src.map(voiceCopy).filter(Boolean).map(it => ({ ...R.transformItem(it, 1, 0, 0, dx, dy), id: uid(), z: nextZ() }));
+    if (!items.length) return;
     addItems(pg, items);
     pushUndo({ pageId: pg.id, add: items, remove: [] });
     dirty(pg);
@@ -3004,7 +3005,8 @@ export async function mountEditor(root, docId, opts = {}) {
       const u = R.unionBounds(src);
       const dx = px - u.x, dy = py - u.y;
       await Promise.all(src.filter(it => it.t === 'im').map(it => R.loadImage(it.a)));
-      const items = src.map(it => ({ ...R.transformItem(it.t === 'vo' ? withShare(it, guestDoc()) : it, 1, 0, 0, dx, dy), id: uid(), z: nextZ() }));
+      const items = src.map(voiceCopy).filter(Boolean).map(it => ({ ...R.transformItem(it, 1, 0, 0, dx, dy), id: uid(), z: nextZ() }));
+      if (!items.length) return;
       addItems(pv.page, items);
       pushUndo({ pageId: pv.page.id, add: items, remove: [] });
       dirty(pv.page);
@@ -4746,6 +4748,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   // --- voice notes (voice.js)
   const guestDoc = () => !!(opts.liveShare || isGuestDoc(doc));
+  const voiceCopy = it => (it.t === 'vo' ? pastedVoice(withShare(it, guestDoc()), pages) : it);
   const mayRecord = () => !readOnly; // a friend who may write may record too (vB30)
   const playVoice = (pv, it) => openVoice({ docId: doc.id, pageId: pv.page.id, it, edit: !readOnly, guest: guestDoc() });
   // A place for a new voice note: on the page, and not on top of another one.
@@ -7218,7 +7221,7 @@ export async function mountEditor(root, docId, opts = {}) {
   async function pastePages(i) {
     const src = (await db.getMeta('clipPages')) || [];
     if (!src.length) { toast('No pages copied yet. Use Select pages, then Actions > Copy.'); return; }
-    const copies = src.map(p => { const c = clonePage(p, doc.id); delete c.trashed; delete c.ti; c.items = (c.items || []).map(it => (it.t === 'vo' ? withShare(it, guestDoc()) : it)); return c; });
+    const copies = src.map(p => { const c = clonePage(p, doc.id); delete c.trashed; delete c.ti; c.items = (c.items || []).map(voiceCopy).filter(Boolean); return c; });
     await Promise.all(copies.flatMap(p => [p.bg && R.loadImage(p.bg.a), ...p.items.filter(it => it.t === 'im').map(it => R.loadImage(it.a))]));
     const at = clamp(i, -1, pages.length - 1) + 1;
     pages.splice(at, 0, ...copies);

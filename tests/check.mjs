@@ -1633,6 +1633,61 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await vb('Back to the list'); await vb('Go to it');
     ok('"Go to it" closes the list and shows the place', await c.ev(`return !document.querySelector('.vo-view')&&!!window.__went`));
     await c.ev(`(await import('/js/voice.js')).closePlayer();HTMLMediaElement.prototype.play=window.__play;`);
+    { // vB50 (owner: "keep saving in every 10 minutes, first audio with normal sign, after that smaller sign ... on the page I am
+      // reading"; the main sign plays, shares and deletes all, each part also alone; "Saving…" for good on the iPad)
+      const was = await c.ev('return location.hash');
+      const g = await c.ev(`${E.D}const V=await import('/js/voice.js');V._setVoice({part:2,lim:{write:1500,stop:1500,save:1500}});
+        window.__play2=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){return Promise.resolve();};
+        const d=await D.createDoc({title:'Parts'});const ps=[d.pages[0]];for(let i=0;i<2;i++){const p=D.newPage(d.id,{w:d.w,h:d.h,template:'ruled'});
+          if(i)p.items=[{id:'txmid',t:'tx',x:60,y:0,w:470,h:d.h,s:Array(60).fill('Words that must stay free of any sign on them').join('\\n'),fs:12,c:'#000000',z:1,m:Date.now()}];
+          await D.db.put('pages',p);ps.push(p.id);}
+        d.pages=ps;await D.db.put('docs',d);return {doc:d.id,ps};`);
+      const go = async q => { await c.ev(`location.hash='#/x'`); await until(() => c.ev(edGone), 6000); await c.ev(`location.hash='#/d/${g.doc}${q}'`); await until(() => c.ev(edReady)); await sleep(300); };
+      const signs = async want => (await until(async () => { const v = await c.ev(`${E.D}return (await D.db.byDoc('${g.doc}')).flatMap(p=>p.items.filter(i=>i.t==='vo').map(i=>({...i,pg:p.id}))).sort((a,b)=>(a.gn||0)-(b.gn||0))`); return want(v) && v; }, 9000)) || c.ev(`${E.D}return (await D.db.byDoc('${g.doc}')).flatMap(p=>p.items.filter(i=>i.t==='vo'))`);
+      await go('?p=1');
+      await c.ev(`const V=await import('/js/voice.js');await V.startRecording({docId:'${g.doc}',pageId:'${g.ps[0]}',x:300,y:200})`);
+      await go('?p=3');
+      await signs(v => v.some(i => i.gn === 2));
+      const barText = await c.ev(`return document.querySelector('.vo-bar').textContent`);
+      await c.ev(`(await import('/js/voice.js')).stopRecording()`);
+      const p3 = await signs(v => v.length >= 2 && v.every(i => i.a)), m1 = p3[0], s2 = p3[1] || {};
+      ok('a long recording is saved in parts: the main sign where it began, a smaller one on the page being read, each with its own sound (vB50)',
+        p3.length >= 2 && p3.every((i, k) => i.gn === k + 1 && i.grp === m1.id && i.a) && new Set(p3.map(i => i.a)).size === p3.length && m1.pg === g.ps[0] && s2.pg === g.ps[2] && s2.h < m1.h && /Part 2/.test(barText), { barText, p3: p3.map(i => [i.gn, i.pg === g.ps[2], i.x, i.y, i.w, i.h, !!i.a]) });
+      const words = await c.ev(`const R=await import('/js/render.js');const b=R.unionBounds?R.unionBounds([(await (await import('/js/db.js')).db.get('pages','${g.ps[2]}')).items.find(i=>i.id==='txmid')]):null;return b`);
+      ok('the small signs do not lie on the writing nor on each other (vB50)', p3.filter(i => i.pg === g.ps[2]).every((i, k, all) => (i.x + i.w <= 61 || i.x >= 300) && all.every(o => o === i || i.x >= o.x + o.w || o.x >= i.x + i.w || i.y >= o.y + o.h || o.y >= i.y + i.h)), { words, at: p3.map(i => [i.x, i.y, i.w]) });
+      const spots = await c.ev(`const V=await import('/js/voice.js'),R=await import('/js/render.js'),D=await import('/js/db.js');const pg=D.newPage('x',{w:595,h:842,template:'ruled'});const a=await V.freeSpot(pg,{x:300,y:400});pg.items=[{id:'im1',t:'sh',x:0,y:0,w:0,h:0}].slice(1);pg.items.push({id:'v9',t:'vo',gn:2,x:a.x,y:a.y,w:60,h:18,d:5,a:'q',c:'#a5d8ff',s:'',z:1});const b=await V.freeSpot(pg,{x:300,y:400});return {a,b}`);
+      ok('on an empty ruled page the sign goes right where one is reading; a second one beside it (vB50)', Math.abs(spots.a.y - 392) < 12 && Math.abs(spots.a.x - 270) < 25 && (spots.b.x !== spots.a.x || spots.b.y !== spots.a.y) && Math.abs(spots.b.y - 392) < 40, spots);
+      // sharing: all from the main sign, or one alone
+      const sh = await c.ev(`const V=await import('/js/voice.js');await V.shareGroup('${g.doc}','${m1.grp}',true)`).then(() => signs(v => v.every(i => i.sh === 1)));
+      await c.ev(`const V=await import('/js/voice.js');await V.shareVoice('${g.doc}','${s2.a}',false)`);
+      const sh2 = await signs(v => v.some(i => !i.sh));
+      ok('sharing goes for all parts at once, and for one alone (vB50)', sh.every(i => i.sh === 1) && sh2.filter(i => !i.sh).map(i => i.gn).join() === '2', sh2.map(i => [i.gn, i.sh]));
+      // playing and deleting
+      const tap = () => c.ev(`const V=await import('/js/voice.js'),D=await import('/js/db.js');const pg=await D.db.get('pages','${g.ps[0]}'),it=pg.items.find(i=>i.t==='vo');await V.openVoice({docId:'${g.doc}',pageId:pg.id,it,edit:true});await new Promise(r=>setTimeout(r,300));const st=document.querySelector('.vo-step b');return {id:V.playing()&&V.playing().id,step:st&&st.textContent}`);
+      const del = async (label, yes) => { await c.ev(`document.querySelector('.vo-card button[title="More"]').click();await new Promise(r=>setTimeout(r,200))`); const did = await pick(label); await sleep(250); await c.ev(`[...document.querySelectorAll('dialog button')].find(b=>b.textContent.trim()==='${yes}').click()`); return did; };
+      const t1 = await tap();
+      const nx = await c.ev(`document.querySelector('.vo-next').click();await new Promise(r=>setTimeout(r,400));return (await import('/js/voice.js')).playing().id`);
+      ok('the main sign plays all parts, one after the other (vB50)', t1.id === m1.id && t1.step === '1 of ' + p3.length && nx === s2.id, { t1, nx });
+      await c.ev(`(await import('/js/voice.js')).closePlayer()`); await tap();
+      await del('Delete only part 1', 'Delete');
+      const gone = await signs(v => v.some(i => i.gone)), t2 = await tap();
+      ok('with only the first part deleted the main sign stays and plays the rest (vB50)', gone.length === p3.length && gone[0].gone === 1 && !gone[0].a && t2.id === s2.id && t2.step === '1 of ' + (p3.length - 1), { gone: gone.map(i => [i.gn, i.gone, !!i.a]), t2 });
+      await del('Delete all parts', 'Delete all');
+      const none = await signs(v => v.length === 0);
+      ok('"Delete all parts" from the main sign takes every sign away (vB50)', none.length === 0, none.length);
+      // the device stops answering while the file is saved
+      await c.ev(`const V=await import('/js/voice.js'),{db}=await import('/js/db.js');V._setVoice({part:600});window.__put=db.put;db.put=(st,...x)=>st==='assets'?new Promise(()=>{}):window.__put(st,...x);await V.startRecording({docId:'${g.doc}',pageId:'${g.ps[0]}',x:300,y:200});await new Promise(r=>setTimeout(r,300));V.stopRecording()`);
+      const lost = await until(() => c.ev(`const b=document.querySelector('.vo-lost');return b&&b.textContent`), 9000);
+      await pick('Save as a file'); await sleep(200);
+      const filed = await c.ev(`return !!document.querySelector('.vo-lost button[title^="Close"]')`);
+      await c.ev(`(await import('/js/db.js')).db.put=window.__put`); await pick('Try again');
+      const saved = await signs(v => v.length === 1 && v[0].a);
+      ok('a device that does not answer: no endless "Saving", but "Try again" (which saves it) and "Save as a file" (vB50)', /Not saved yet/.test(lost || '') && filed && saved.length === 1 && !!saved[0].a && await c.ev(`return !document.querySelector('.vo-lost')&&!document.querySelector('.vo-bar')`), { lost, filed, saved: saved.length });
+      await c.ev(`const V=await import('/js/voice.js');V.closePlayer();V._setVoice({part:600,lim:{write:8000,stop:6000,save:15000}});HTMLMediaElement.prototype.play=window.__play2;location.hash='#/x'`);
+      await until(() => c.ev(edGone), 6000);
+      await c.ev('location.hash=' + JSON.stringify(was)); await until(() => c.ev(edReady)); await sleep(500);
+      noErrors('recordings in parts');
+    }
     await c.ev(`window.MediaRecorder=window.__real.MR;navigator.mediaDevices.getUserMedia=window.__real.gum;delete window.__wav;${noPops}`);
     // vB18 (owner: a pasted photo shows its original size, a slider changes its resolution with the picture and the new
     // size shown at once; the original is kept only until Inkleaf closes; the picture can still be moved and resized)

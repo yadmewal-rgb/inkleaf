@@ -162,6 +162,8 @@ async function filesHere(ids) {
 export const db = {
   pageList, // every page without its content (see above)
   filesHere, // (see above)
+  // The device stopped answering (iPadOS can do that without any error): the next reading or writing opens a new connection.
+  reopen: () => { const p = dbp; dbp = null; if (p) p.then(d => d.close()).catch(() => {}); },
   _close: () => open().then(d => d.close()), // for tests: what a phone does to a backgrounded app
   get: (s, id) => withDb(d => req(d.transaction(s).objectStore(s).get(id))),
   all: s => withDb(d => req(d.transaction(s).objectStore(s).getAll())),

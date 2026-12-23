@@ -1,11 +1,16 @@
 # Handoff
 
-**Newest, 2026-12-23, by Claude Code. State: vB50 committed LOCALLY, NOT pushed** (FULL CHECK 397/397, "ready to publish"; live is still vB49).
+**Newest, 2026-12-23, by Claude Code. State: vB50 committed LOCALLY, NOT pushed** (FULL CHECK 406/406, "ready to publish"; live is still vB49).
 - **Owner's words:** "when i reading a notebook, and after long time while scrolling it keep zooming in and out while scrolling" -> "yes fix it and run the check".
 - **Cause:** a finger whose lift the device never reported stayed in `ptrs` (editor.js) until the notebook was closed, so every later one-finger scroll was taken for a pinch. Reproduced with the app's own touch code (100% -> 20% -> 100% in each scroll); not seen on the owner's device, and what loses the lift there is not known.
 - **Done:** editor.js `dropLostFingers`: forgets old fingers when a first finger (`isPrimary`) lands, when touchstart says only one finger is on the screen, and when the app goes to the background. 3 new checks in "writing" (lost finger, leaving the app, a real pinch still zooms).
 - **Also in vB50, the stopwatch** (owner: "first check stopwatch" -> "yes" to five fixes; pomodoro.js, editor.js `toggleTimer`): it stays on the screen in the next notebook (the wrapper dropped its argument, so the open timer was switched off; same for the Pomodoro); its time is kept in localStorage `inkleaf.tm` (`sw`) and goes on after a reload, also counting while the app was closed; an hours card after 60 minutes; no Skip button; saving settings with only the name, colour or "next round" changed keeps the time. 6 new checks. The Pomodoro's own time is still not kept over a reload.
-- **Next:** owner's OK to push, then `tests/after-publish.cmd`; owner reloads each device, and says if the zooming is gone after long reading and if the stopwatch is right.
+- **Also in vB50, recordings** (owner: "when i recorded audio in ipad ... it failed to save, it was showing saving only for a very long time" -> chose the design themselves -> "yes build it and run the check"; voice.js):
+  - *Endless "Saving…":* a storage write or the recorder's stop that the iPad never answers was waited for without limit (shown by simulation; which one it was on the iPad is not known). Now every step has a time limit (`LIM`), a second try on a new connection (`db.reopen`), later pieces go on after a stuck one, recovery uses every piece there is, and a recording that cannot be saved shows "Try again" / "Save as a file".
+  - *Parts:* every 10 minutes (`partLen`) `nextPart` starts a second recorder on the same microphone, stops the old one 0.25 s later and saves it. Items have `grp` (id of the first sign) and `gn` (1, 2, 3...); gn > 1 is drawn smaller, in an empty place (`freeSpot`) near what is being read, or beside the last sign when another notebook or the library is open. A marked part delays the change until it ends. The main sign (gn 1, shown with "+") plays, shares and deletes all parts; each part also alone. Main sign with its own sound deleted: `gone: 1`, label "All".
+  - Erasing or lasso-deleting the main sign takes only that sign; the small ones then play alone.
+  - *Not tested on a real iPad:* two recorders at once for 0.25 s (if the second cannot start, the first goes on and it is tried again after a minute).
+- **Next:** ask whether the lost iPad recording came back after reopening; a 12-minute test recording on the iPad after publishing; owner's OK to push, then `tests/after-publish.cmd`; owner reloads each device, and says if the zooming is gone after long reading and if the stopwatch is right.
 
 ---
 

@@ -621,8 +621,15 @@ function drawNote(ctx, it) {
 // {t: 'vo', x, y, w, h, s (title), c, d (seconds), from/to (a marked part), a (the sound; none yet = being recorded)}
 export const VOICE_H = 24;
 const VOICE_FONT = 'system-ui, sans-serif', VOICE_MAX = 200;
+// vB50, a long recording in parts: grp = the first sign's id, gn = 1 (the main sign), 2, 3 ... (smaller signs);
+// gone = the main sign's own sound was deleted, the other parts are still there.
+const VOICE_SMALL = 0.72;
 const voiceTime = it => {
+  if (it.gone) return 'All';
   const s = Math.round(it.d || 0);
+  return (it.gn > 1 ? it.gn + ' · ' : '') + voiceLen(it, s) + (it.grp && it.gn === 1 ? '+' : '');
+};
+const voiceLen = (it, s) => {
   return it.a || it.d ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : 'REC';
 };
 let voiceCtx = null;
@@ -632,7 +639,8 @@ export function voiceSize(it) {
   voiceCtx.font = `600 11px ${VOICE_FONT}`;
   let w = 22 + voiceCtx.measureText(voiceTime(it)).width + 8;
   if (it.s) { voiceCtx.font = `11px ${VOICE_FONT}`; w += Math.min(VOICE_MAX - w, voiceCtx.measureText(it.s).width + 6); }
-  return { w: Math.ceil(w), h: VOICE_H };
+  const k = it.gn > 1 ? VOICE_SMALL : 1;
+  return { w: Math.ceil(w * k), h: VOICE_H * k };
 }
 function drawVoice(ctx, it) {
   const k = Math.abs(ctx.getTransform().a) || 1, q = it.h / VOICE_H, H = VOICE_H, W = it.w / q;
@@ -640,7 +648,7 @@ function drawVoice(ctx, it) {
   ctx.translate(it.x, it.y);
   ctx.scale(q, q);
   ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 3 * k; ctx.shadowOffsetY = 1 * k;
-  ctx.fillStyle = it.a || it.to != null ? it.c || '#a5d8ff' : '#ff8787'; // red while it is recorded
+  ctx.fillStyle = it.a || it.gone || it.to != null ? it.c || '#a5d8ff' : '#ff8787'; // red while it is recorded
   ctx.beginPath(); ctx.roundRect(0, 0, W, H, H / 2); ctx.fill();
   ctx.shadowColor = 'transparent';
   ctx.strokeStyle = ctx.fillStyle = '#26282c'; ctx.lineWidth = 1.2; ctx.lineCap = 'round';
