@@ -11,7 +11,7 @@ import { popMenu, popover, confirmBox, promptText, toast, modal, chipGroup, temp
 import { isGuestDoc, syncNow, syncStatus, mergePage, mergeDoc, shareNotebook, sendLiveDelta, sendGuestLiveDelta, sendLiveCursor, guestTookIn } from './sync.js';
 import { matchPage, matchSync, hwOn, pageIndex, warmDocIndexes, queuePages, getActiveHwModel, formatModelName } from './hwsearch.js';
 import { pageGroups, wordAt, nearestWord, lineRuns, selText } from './textsel.js';
-import { addVoiceHost, withShare, pastedVoice, fitted, openVoice, voiceMenu, startRecording, pauseRecording, resumeRecording, stopRecording, recState } from './voice.js';
+import { addVoiceHost, withShare, pastedVoice, fitted, openVoice, voiceMenu, startRecording, pauseRecording, resumeRecording, stopRecording, recState, canRecordCall } from './voice.js';
 import { LANGS, translate, meaning, wiki, askAi, webSearch, askQuestion, imagePngBlob, ocrPhotoLines, getDeepPageContext } from './lookup.js';
 import {
   GAP, MIN_S, MAX_S, COARSE, MAXPX, REGION_PX, REGION_PAD, PULL_PX, PALM_MS, INK, INK_ON_DARK, PEN_COLORS, HL_COLORS, SHAPES,
@@ -3333,7 +3333,7 @@ export async function mountEditor(root, docId, opts = {}) {
       b('Search', I.search, () => tselAnswer('search'), 'search'),
       b('Ask AI', I.sparkle, () => tselAnswer('ask'), 'ask'),
       'speechSynthesis' in window ? b('Read aloud', I.play, () => speak(t)) : null,
-      ...(mayRecord() ? voiceMenu(tselSpot).map(m => b(m.label === 'Record voice note' ? 'Record' : m.label, m.icon, () => { m.onClick(); clearTextSel(); })) : []),
+      ...(mayRecord() ? voiceMenu(tselSpot).filter(m => m.label !== 'Record a call').map(m => b(m.label === 'Record voice note' ? 'Record' : m.label, m.icon, () => { m.onClick(); clearTextSel(); })) : []),
       navigator.share ? b('Share', I.share, () => { navigator.share({ text: t }).catch(() => {}); }) : null,
       !all ? b('Select all', I.lasso, () => { tsel.a = 0; tsel.b = tsel.group.words.length - 1; drawTextSel(); showTselBar(); }) : null
     ].filter(Boolean));
@@ -7757,6 +7757,7 @@ export async function mountEditor(root, docId, opts = {}) {
       { label: 'Study guide', icon: I.list, onClick: async () => { commitText(); await flush().catch(saveFailed); (await import('./studyguide.js')).openStudyGuide(doc.id, { openPage: (n, id) => { const i = pages.findIndex(p => p.id === id); scrollToPage(i >= 0 ? i : n - 1); } }); } },
       { label: 'Highlights', icon: I.hl, onClick: () => highlightsDialog() },
       { label: 'Voice notes' + (nVoice ? ` (${nVoice})` : ''), icon: I.mic, onClick: async () => { voiceListMod = await import('./voicelist.js'); voiceListMod.openVoiceList({ docId: doc.id, getPages: () => pages, edit: !readOnly, guest: guestDoc(), goTo: goToRect }); } },
+      mayRecord() && !recState() && canRecordCall() ? { label: 'Record a call', icon: I.mic, onClick: () => startRecording(voiceTop(), true) } : null,
       { label: 'Tagged items', icon: I.tag, onClick: tagsDialog },
       { label: 'Replay this page', icon: I.play, onClick: replayDialog },
       { label: 'Earlier versions of this notebook', icon: I.history, onClick: versionsDialog },

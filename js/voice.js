@@ -149,7 +149,7 @@ function pickType() {
   return '';
 }
 async function mic() {
-  if (stream && stream.getAudioTracks().some(t => t.readyState === 'live')) return boost ? boost.out : stream;
+  if (stream && stream.getAudioTracks().some(t => t.readyState === 'live')) return boost && !boost.call ? boost.out : stream;
   // One channel: the owner's iPad and phone give a web page no stereo, so it went again in vB33, with its L and R lines.
   // Nothing is taken out of the sound (vB31): a voice filter treats quiet reading, a lecture or a voice from across the room
   // as noise. On the iPad (Safari's engine) it comes with echo cancellation and cut 75% of the owner's reading to silence
@@ -161,6 +161,50 @@ async function mic() {
   stream = s;
   if (natural) await lifted(s).catch(e => console.warn('The sound is not lifted', e)); // then it is recorded as it comes
   return boost ? boost.out : stream;
+}
+// Record a call (vB51, owner: "using earbuds to listen and speak ... can it record in Inkleaf"): the microphone and the
+// sound of a Chrome tab (Google Meet) or of the whole computer (the Zoom app), mixed into one voice note. Only Chrome and
+// Edge on a computer can hand that sound to a web page; phones and the iPad cannot.
+const live = s => !!s && s.getAudioTracks().some(t => t.readyState === 'live');
+export const canRecordCall = () => !SAFARI && !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) && /Chrome\//.test(navigator.userAgent) && !/Android|Mobile|CriOS/.test(navigator.userAgent);
+// Must be the first thing after the tap: Chrome opens its window only then. null = no sound was shared.
+async function callSound() {
+  const raw = { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, o = {
+    video: { frameRate: 1 }, audio: raw, systemAudio: 'include', selfBrowserSurface: 'exclude', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'include'
+  };
+  if (window.CaptureController && CaptureController.prototype.setFocusBehavior) {
+    o.controller = new CaptureController();
+    // Inkleaf stays in front: only then is the place on the page noted for "Follow"
+    for (const b of ['focus-capturing-application', 'no-focus-change']) try { o.controller.setFocusBehavior(b); break; } catch { /* an older Chrome knows only the second */ }
+  }
+  const s = await navigator.mediaDevices.getDisplayMedia(o);
+  for (const t of s.getVideoTracks()) t.enabled = false; // the picture is never used; ending it could end the sound too
+  if (live(s)) return s;
+  for (const t of s.getTracks()) t.stop();
+  return null;
+}
+async function mixed(call) {
+  const ctx = new AudioContext();
+  ctx.resume().catch(() => {});
+  for (let i = 0; i < 80 && ctx.state !== 'running'; i++) await new Promise(r => setTimeout(r, 25));
+  if (ctx.state !== 'running') { ctx.close().catch(() => {}); throw new Error('the sound could not be mixed'); }
+  const sum = ctx.createGain(), top = ctx.createDynamicsCompressor(), an = ctx.createAnalyser(), out = ctx.createMediaStreamDestination();
+  sum.channelCount = out.channelCount = 1;
+  sum.channelCountMode = out.channelCountMode = 'explicit';
+  an.fftSize = 8192;
+  top.threshold.value = -10; top.ratio.value = 20; top.attack.value = 0.003; // two voices at once do not crackle
+  for (const s of [stream, call]) ctx.createMediaStreamSource(s).connect(sum);
+  sum.connect(top); top.connect(an); top.connect(out);
+  boost = { ctx, out: out.stream, an, timer: 0, call };
+  ctx.onstatechange = () => { if (boost && boost.ctx === ctx) micChanged(); };
+  for (const t of call.getAudioTracks()) t.onended = () => { if (boost && boost.call === call) soundLost('The call\'s sound has ended. Only your microphone is recorded now.'); };
+  return out.stream;
+}
+// The call was closed, or the earbuds went off: the other of the two goes on; with neither, what there is gets saved.
+function soundLost(text) {
+  if (!live(stream) && !(boost && live(boost.call))) { for (const x of [...recs]) stopRec(x); return; }
+  toast(text, 6000);
+  drawBar();
 }
 // Lifts the raw sound of the iPad's microphone before it is recorded: by how loud the voice was in the last seconds, so
 // pauses between words are not blown up, and a limiter for what is suddenly loud.
@@ -202,7 +246,7 @@ let ear = null; // { ctx, an, buf, heard: last time something was loud enough, s
 function deaf() {
   const old = boost;
   boost = null;
-  if (old) { clearInterval(old.timer); old.ctx.close().catch(() => {}); }
+  if (old) { clearInterval(old.timer); old.ctx.close().catch(() => {}); if (old.call) for (const t of old.call.getTracks()) t.stop(); }
   if (ear && !(old && ear.ctx === old.ctx)) ear.ctx.close().catch(() => {});
   ear = null;
 }
@@ -354,7 +398,7 @@ async function nextPart(r) {
   try {
     const spot = await late(nextSpot(r), 4000, 'Finding a place').catch(() => null) || { docId: r.docId, pageId: r.pageId, guest: r.guest, x: r.x, y: r.y + 28 };
     if (top() !== r || !r.run || r.mark || r.mr.state !== 'recording' || !stream) return; // stopped or paused meanwhile
-    const nu = makeRec(spot, boost ? boost.out : stream, { shared: r.shared, sh: r.sh, grp: r.grp || r.itemId, no: r.no + 1, base: r.base + len(r) });
+    const nu = makeRec(spot, r.mr.stream || stream, { shared: r.shared, sh: r.sh, grp: r.grp || r.itemId, no: r.no + 1, base: r.base + len(r) });
     nu.mr.start(SLICE); // if this fails, the old one simply goes on
     r.grp = nu.grp;
     recs[recs.length - 1] = nu;
@@ -423,21 +467,36 @@ function stopped(r) {
 }
 
 // where: { docId, pageId, x, y } in page units
-export async function startRecording(where) {
+// call: also the sound of a call on this computer (Record a call)
+export async function startRecording(where, call = false) {
   if (starting || recState() === 'on') return false;
+  if (call && recs.length) { toast('Stop and save the paused recording first, then record the call.', 4000); return false; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
     toast('This browser cannot record sound.', 4000);
     return false;
   }
   starting = true;
+  let other = null;
   try {
     closePlayer();
-    const s = await mic();
+    if (call) {
+      try { other = await callSound(); } catch (e) {
+        if (e.name !== 'NotAllowedError') throw e;
+        toast('The call is not being recorded: nothing was chosen to share.', 4000);
+        return false;
+      }
+      if (!other) { toast('Not recording: the call\'s sound was not shared. Try again, choose the Meet tab (or Entire screen for Zoom) and switch on "Also share audio".', 9000); return false; }
+    }
+    let s = await mic();
+    if (other) s = await mixed(other);
     const shared = !where.guest && await isSharedDoc(where.docId).catch(() => false);
     const r = makeRec(where, s, { shared, sh: !!where.guest || (shared && localStorage.getItem(SHARE_KEY) === '1') });
     for (const t of stream.getAudioTracks()) {
       t.onmute = t.onunmute = micChanged;
-      t.onended = () => { for (const x of [...recs]) stopRec(x); }; // pulled out: what there is, is saved
+      t.onended = () => { // pulled out: what there is, is saved; a call goes on without it
+        if (boost && boost.call) soundLost('The microphone is gone. Only the call\'s sound is recorded now.');
+        else for (const x of [...recs]) stopRec(x);
+      };
     }
     r.mr.start(SLICE);
     recs.push(r);
@@ -450,6 +509,7 @@ export async function startRecording(where) {
   } catch (e) {
     console.warn('Recording did not start', e);
     micOff();
+    if (other) for (const t of other.getTracks()) t.stop();
     toast(e.name === 'NotAllowedError' ? 'Inkleaf may not use the microphone. Allow it for this website in the browser\'s settings, then try again.'
       : e.name === 'NotFoundError' ? 'No microphone was found on this device.' : 'The recording could not start: ' + e.message, 6000);
     return false;
@@ -657,9 +717,14 @@ function drawBar() {
     if (r.mr.state === 'inactive' && !r.stopped) stopRec(r); // it ended by itself
     if (r.run && !saving && !r.mark && len(r) >= Math.max(partLen, r.nextTry || 0)) nextPart(r);
     if (r.run && !r.n && len(r) > 20 && !r.told) { r.told = true; toast('No sound has arrived yet. Stop and record again to be safe.', 6000); }
-    const s = r.run && !saving ? hear() : null, bad = s ? s.word : '';
+    const s = r.run && !saving ? hear() : null;
+    let bad = s ? s.word : '';
     level.style.width = Math.round((s ? s.level : 0) * 100) + '%';
+    const call = !!boost && !!boost.call && r.mr.stream === boost.out;
+    if (call && bad === 'quiet') bad = ''; // nobody speaks for a while: normal in a call
     word.textContent = saving ? 'Saving…' : held ? 'Waiting: another app has the microphone' : !r.run ? 'Paused'
+      : call && !live(boost.call) ? 'Recording your voice only: the call\'s sound has ended' : call && !live(stream) ? 'Recording the call only: no microphone'
+      : call ? (bad ? 'No sound from the call or the microphone' : 'Recording the call')
       : bad === 'none' ? 'No sound! Is a call using the microphone?' : bad === 'quiet' ? 'Very quiet: bring it closer' : 'Recording';
     word.classList.toggle('bad', held || !!bad);
     time.textContent = fmtTime(r.base + len(r));
@@ -1044,7 +1109,8 @@ export async function openVoice({ docId, pageId, it, edit, guest, again, onEnd, 
 
 // The menu entry for "here" (long press, text bar, Insert), as the state of the microphone asks for.
 export function voiceMenu(where) {
-  if (recState() !== 'on') return [{ label: 'Record voice note', icon: I.mic, onClick: () => startRecording(where()) }];
+  if (recState() !== 'on') return [{ label: 'Record voice note', icon: I.mic, onClick: () => startRecording(where()) },
+    ...(canRecordCall() && !recState() ? [{ label: 'Record a call', icon: I.mic, onClick: () => startRecording(where(), true) }] : [])];
   return [
     { label: 'Mark this part', icon: I.mic, onClick: () => markPart(where()) },
     ...(markOpen() ? [{ label: 'End the marked part', icon: I.stop, onClick: () => endMark() }] : [])

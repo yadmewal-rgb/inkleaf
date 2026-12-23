@@ -1701,6 +1701,15 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         finally{on=false;V._setVoice({part:600});navigator.mediaDevices.getUserMedia=gum;gen.stop();}`);
       console.log('        real recorder: ' + JSON.stringify(rl));
       ok('with the real recorder of the browser both parts can be played and no sound is missing between them (vB50)', rl.out.length === 2 && rl.out.every(o => o.s > 1 && o.loud > 0.9) && rl.sum >= rl.ran - 0.15 && rl.sum < rl.ran + 1.2, rl);
+      // vB51 Record a call: a tone for the microphone (1000 Hz) and one for the call (440 Hz) end up in one voice note
+      const cl = await c.ev(`${E.D}const V=await import('/js/voice.js'),wait=ms=>new Promise(r=>setTimeout(r,ms)),m=navigator.mediaDevices,old=[m.getUserMedia,m.getDisplayMedia],ctx=new AudioContext(),tone=f=>{const o=ctx.createOscillator(),g=ctx.createGain(),d=ctx.createMediaStreamDestination();g.gain.value=.1;o.frequency.value=f;o.connect(g).connect(d);o.start();return d.stream;};
+        const call=tone(440);m.getUserMedia=async()=>tone(1000);m.getDisplayMedia=async()=>call;
+        try{await ctx.resume();const d=await D.createDoc({title:'Call check'}),w={docId:d.id,pageId:d.pages[0],x:100,y:100},vo=async()=>(await D.db.byDoc(d.id)).flatMap(p=>p.items).filter(i=>i.t==='vo');
+          await V.startRecording(w,true);await wait(1800);const word=document.querySelector('.vo-bar').textContent;await V.stopRecording();const its=await vo(),x=(await new OfflineAudioContext(1,1,48000).decodeAudioData((await D.db.get('assets',its[0].a)).data.slice(0))).getChannelData(0);
+          const lv=f=>{let c=0,s=0;for(let i=0;i<24000;i++){c+=x[24000+i]*Math.cos(2*Math.PI*f*i/48000);s+=x[24000+i]*Math.sin(2*Math.PI*f*i/48000);}return +(2*Math.hypot(c,s)/24000).toFixed(3);};
+          const o={word,mic:lv(1000),call:lv(440),none:lv(700),ended:call.getAudioTracks()[0].readyState};m.getDisplayMedia=async()=>new MediaStream();o.silent=await V.startRecording(w,true);o.n=(await vo()).length;return o;}
+        finally{[m.getUserMedia,m.getDisplayMedia]=old;ctx.close();}`);
+      ok('"Record a call" puts the microphone and the call into one voice note, lets go of the call after, and does not start without its sound (vB51)', /Recording the call/.test(cl.word) && cl.mic > 0.03 && cl.call > 0.03 && cl.none < 0.01 && cl.ended === 'ended' && cl.silent === false && cl.n === 1, cl);
       const lp = await c.ev(`${E.D}const V=await import('/js/voice.js');await D.db.put('assets',{id:'lateone',mime:'audio/mp4',name:'x',data:new ArrayBuffer(9),modified:1},true);await D.db.setMeta('rec:lateone:3',new ArrayBuffer(3));await D.db.setMeta('rec:nofile:0',new ArrayBuffer(3));await V.recoverRecordings(0);
         const k=(await D.db.keys('meta')).filter(x=>/^rec:(lateone|nofile)/.test(x));await D.db.delMeta(k);return k`);
       ok('a piece left behind by a saved recording is cleared away, one whose sound was never saved is kept (vB50)', lp.join() === 'rec:nofile:0', lp);
