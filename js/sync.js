@@ -1925,11 +1925,12 @@ function cfSource(id, item) {
     for (let n = 0; n < parts; n++) {
       const u = await part(n);
       out.set(u, n * PART);
-      got.delete(n); // the copy in out is enough now
+      got.set(n, Promise.resolve(out.subarray(n * PART, n * PART + u.byteLength))); // the copy in out is enough; the screen may ask again (vB54)
       done += u.byteLength;
       onStep(done);
     }
     src.setWhole(out);
+    got.clear();
     return out;
   };
   return src;

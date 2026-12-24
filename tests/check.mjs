@@ -2318,13 +2318,14 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
         setTimeout(()=>{window.fetch=F;},15000);
         const R=await import('/js/pdfrender.js');const c=await R.renderPdfPage('${up.id}',0,1);const ms=Math.round(performance.now()-t0);
         const x=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let dark=0;for(let i=0;i<x.length;i+=4)if(x[i]<128)dark++;c.width=0;
-        return JSON.stringify({ms,dark,log:log.slice()});`));
+        await new Promise(r=>setTimeout(r,500));const src=await (await import('/js/sync.js'))._streams.get('${up.id}');const again=!!src&&!src.whole;if(src)await src.read(0,1000); // vB54: the screen asks for the first piece again while the middle one is still coming
+        return JSON.stringify({ms,dark,again,log:log.slice()});`));
       ok('a PDF not on this device yet shows its first page before the whole file has come (vB49)', up.parts === 3 && r.dark > 50 && r.ms < 5000, JSON.stringify({ ...r, parts: up.parts }));
       const have = () => on('b', `${E.D}const a=await D.db.get('assets','${up.id}');return a&&a.data?a.data.byteLength:0`).catch(() => 0);
       await until(async () => await have() === up.size, 20000);
       const log = JSON.parse(await on('b', `return JSON.stringify({log:window.__partLog,pp:window.__pp})`));
       const once = [0, 1, 2].every(n => log.log.filter(x => x === n).length === 1);
-      ok('the whole file still arrives, each piece fetched only once, with progress for the pages (vB49)', await have() === up.size && once && log.pp >= 3, JSON.stringify(log));
+      ok('the whole file still arrives, each piece fetched only once, with progress for the pages (vB49)', await have() === up.size && once && r.again && log.pp >= 3, JSON.stringify({ ...log, again: r.again }));
     }
     const whole = await on('b', `let n=0;const g=IDBObjectStore.prototype.getAll;IDBObjectStore.prototype.getAll=function(...a){if(this.name==='pages'&&!a[1])n++;return g.apply(this,a);};
       try{const S=await import('/js/sync.js'),H=await import('/js/hwsearch.js');${E.D}await S.syncNow(false);await D.purgeTrash(false);await H.indexAll();}finally{IDBObjectStore.prototype.getAll=g;}return n;`);
