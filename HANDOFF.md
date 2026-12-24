@@ -1,11 +1,13 @@
 # Handoff
 
-**Newest, 2026-12-24, by Claude Code. State: vB54 "Stabilisation" committed LOCALLY, NOT pushed. Live is still vB53.**
+**Newest, 2026-12-24, by Claude Code. State: vB54 "Stabilisation" LIVE** (`e8c97bd`, FULL CHECK **415/415** in the owner's Chrome, after-publish **ALL GOOD**; pushed on the owner's "yes").
 - **Owner's words:** "inkleaf, add stroke stabilisation, tell me how will you do it" -> plan (build on the laptop, show pictures, do not publish yet) -> "ok".
 - **Done:** a slider 0-100 for the pen and one for the highlighter (`prefs.pen.stab`, `prefs.hl.stab`; 0 = off = as before, the default). On the tool bar ("Stabilisation: off", off-screen to the right at iPad width) and, for the pen, in the menu of a second tap on the pen. editor.js `steady` / `steadyStep` / `steadyRest` / `finishAt`: the line follows the pen with a delay, longer when slow; `a.raw` keeps the hand's own path for straighten, shapes, scribble-to-erase and PDF text marks. Not used along the ruler.
 - **Tested in a hidden Chrome, parts run side by side:** 414 passed, 3 failed. The 3 (marked part of a voice note shows its length; new version offered; Reload loads it) fail the same way on the vB53 code there, so not from this change; why they fail in the hidden Chrome is not known.
 - **Known:** at 50-100 small letters lose their shape; 20-30 is for handwriting.
-- **Next:** ask the owner, then `tests/check.cmd` in their Chrome (about 2 minutes), push only on "ready to publish", then after-publish. Then ask how it feels with the Apple Pencil.
+- **Also in vB54:** a piece of a book that the screen asked for again while the book was still downloading was fetched twice (since vB49; sync.js `cfSource.all`); fixed, and its check now forces that case.
+- **Next:** ask how stabilisation feels with the Apple Pencil.
+- **Inkleaf 2 (owner's idea, 2026-12-24, nothing started):** rebuild from scratch at a separate link, keeping all features, in a systematic structure. Suggested to the owner: list all features and lessons first (owner marks keep/change/remove), plan the structure, build the core, then groups of features; own storage and copies of notebooks only, no sync with the real library until well tested (GitHub Pages sites of one account share one origin, so the database name must differ); the old app stays. Owner: no Swift Playgrounds, so no Pencil squeeze/double tap. Asked and not answered yet: may the feature list be started, and may helper agents be used for reading and testing.
 
 ---
 
