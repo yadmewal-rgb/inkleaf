@@ -64,10 +64,10 @@ export const DEFAULTS = {
   laser: { color: '#ff2d2d' },
   flow: 'v',      // 'v' = pages run down the screen, 'h' = side by side, one at a time
   tool: 'pen',
-  pen: { color: INK, size: mmToPt(0.7), style: 'fountain' },
+  pen: { color: INK, size: mmToPt(0.7), style: 'fountain', stab: 0 }, // stab: stabilisation 0-100, 0 = off
   scribble: true, // a zigzag over ink erases it
   favs: [],       // favourite pens: [{color, size, style}]
-  hl: { color: '#ffd43b', size: mmToPt(5.5), mode: 'free' }, // mode: free, or follow PDF text as hl / ul / st
+  hl: { color: '#ffd43b', size: mmToPt(5.5), mode: 'free', stab: 0 }, // mode: free, or follow PDF text as hl / ul / st
   hlTray: false,  // false = keep highlights tray closed by default; open on demand from More > Highlights
   hlSort: 'marked', // 'marked' = in order marked (Page 1, 11, 9...), 'page' = notebook page order (1, 9, 11...)
   eraser: { size: mmToPt(5.5), mode: 'stroke', only: 'all' },

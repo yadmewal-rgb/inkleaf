@@ -1,6 +1,16 @@
 # Handoff
 
-**Newest, 2026-12-23, by Claude Code. State: vB53 "Record a call" (vB51-vB53) pushed** on the owner's "just push it", with the full check at **408 passed, 1 failed**.
+**Newest, 2026-12-24, by Claude Code. State: vB54 "Stabilisation" committed LOCALLY, NOT pushed. Live is still vB53.**
+- **Owner's words:** "inkleaf, add stroke stabilisation, tell me how will you do it" -> plan (build on the laptop, show pictures, do not publish yet) -> "ok".
+- **Done:** a slider 0-100 for the pen and one for the highlighter (`prefs.pen.stab`, `prefs.hl.stab`; 0 = off = as before, the default). On the tool bar ("Stabilisation: off", off-screen to the right at iPad width) and, for the pen, in the menu of a second tap on the pen. editor.js `steady` / `steadyStep` / `steadyRest` / `finishAt`: the line follows the pen with a delay, longer when slow; `a.raw` keeps the hand's own path for straighten, shapes, scribble-to-erase and PDF text marks. Not used along the ruler.
+- **Tested in a hidden Chrome, parts run side by side:** 414 passed, 3 failed. The 3 (marked part of a voice note shows its length; new version offered; Reload loads it) fail the same way on the vB53 code there, so not from this change; why they fail in the hidden Chrome is not known.
+- **Known:** at 50-100 small letters lose their shape; 20-30 is for handwriting.
+- **Next:** ask the owner, then `tests/check.cmd` in their Chrome (about 2 minutes), push only on "ready to publish", then after-publish. Then ask how it feels with the Apple Pencil.
+
+---
+
+
+**2026-12-23, by Claude Code. State: vB53 "Record a call" (vB51-vB53) pushed** on the owner's "just push it", with the full check at **408 passed, 1 failed**.
 - **After the push:** the full check run again gave **409 passed, 0 failed, ready to publish**, and after-publish said **ALL GOOD** (1e4dfbc). The one failure before (holding on a photo that is still being read) did not come back; it came in a run where the check tab had been out of sight. The "Record a call" check was not run in the owner's Chrome (it needs one click inside the check tab); it passed in a hidden Chrome.
 - **Owner's words:** "when I'm on Zoom call or on Google Meet ... using earbuds ... can it record in Inkleaf" -> "yes, add Record a call on this laptop only".
 - **Done:** voice.js `startRecording(where, true)`: getDisplayMedia (tab or whole-computer sound) mixed with the microphone (`mixed`, `boost.call`) into one ordinary voice note; parts, marks and Follow as usual. In the long-press menu and in More > under Voice notes; Chrome/Edge on a computer only (`canRecordCall`). Hidden while the notebook is read-only. If the call or the microphone ends, the other goes on.

@@ -2252,7 +2252,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   function straighten(a) {
     if (action !== a || a.line) return;
-    const P = a.pts, n = P.length / 3;
+    const P = a.raw || a.pts, n = P.length / 3;
     if (n < 4) return;
     const x0 = P[0], y0 = P[1], x1 = P[P.length - 3], y1 = P[P.length - 2];
     const len = Math.hypot(x1 - x0, y1 - y0);
@@ -2274,7 +2274,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   // A closed outline held still at the end is tidied into a circle/ellipse, rectangle, triangle or four-sided shape.
   function snapShape(a) {
-    const P = a.pts, pts = [];
+    const P = a.raw || a.pts, pts = [];
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, len = 0;
     for (let i = 0; i < P.length; i += 3) {
       const x = P[i], y = P[i + 1];
@@ -2345,7 +2345,7 @@ export async function mountEditor(root, docId, opts = {}) {
 
   // A zigzag drawn over existing ink erases it instead of adding more ink. Returns the items to erase, or null.
   function scribbleTargets(a) {
-    const P = a.pts, n = P.length / 3;
+    const P = a.raw || a.pts, n = P.length / 3;
     if (n < 14) return null; // A real scribble has many points sampled along multiple zigzags
 
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, len = 0;
@@ -2444,6 +2444,11 @@ export async function mountEditor(root, docId, opts = {}) {
     a.rule = !a.map && ruler ? ruleFor(a.pv, e.clientX, e.clientY, a.size) : null;
     if (a.rule) [x, y] = onRule(a.rule, x, y);
     a.pts = [x, y, a.sp];
+    a.stab = a.rule ? 0 : clamp(Number(t.stab) || 0, 0, 100) / 100;
+    if (a.stab) {
+      a.raw = [x, y, a.sp]; // the hand's own path: shapes, straight lines and scribble-to-erase go by this
+      a.st = { x, y, tx: x, ty: y, v: 0, t: e.timeStamp, e };
+    }
     holdCheck(a, e);
     a.lw = R.pw({ w: a.size }, a.sp);
     a.lx = x;
@@ -2475,13 +2480,55 @@ export async function mountEditor(root, docId, opts = {}) {
       if (ruler) rulerLabel(Math.hypot(x - P[0], y - P[1]));
     }
     holdCheck(a, e);
-    const px = P[n - 3], py = P[n - 2];
-    if (Math.hypot(x - px, y - py) < 0.7 / a.sc) return;
-    const dx = x - px, dy = y - py;
     // light smoothing: steadier lines without visible lag
     const k = a.ptype === 'pen' ? 0.78 : 0.6;
-    x = px + dx * k;
-    y = py + dy * k;
+    if (a.stab) {
+      const W = a.raw, w = W.length, rx = x - W[w - 3], ry = y - W[w - 2];
+      if (Math.hypot(rx, ry) >= 0.7 / a.sc) W.push(W[w - 3] + rx * k, W[w - 2] + ry * k, a.sp);
+      steady(a, e, x, y);
+      return;
+    }
+    const px = P[n - 3], py = P[n - 2];
+    if (Math.hypot(x - px, y - py) < 0.7 / a.sc) return;
+    addPoint(a, e, px + (x - px) * k, py + (y - py) * k, x - px, y - py);
+  }
+
+  // Stabilisation (vB54, the owner asked for it; prefs.pen.stab / prefs.hl.stab, 0-100, 0 = off). The line follows the
+  // pen with a delay that is longest while the hand is slow, where shaking shows, and short while it is fast. Speed is
+  // measured on the screen, so it feels the same at every zoom.
+  function steady(a, e, x, y) {
+    const s = a.st, dt = clamp(e.timeStamp - s.t || 4, 1, 50) / 1000;
+    s.v += (Math.hypot(x - s.tx, y - s.ty) * a.sc / dt - s.v) * (dt / (dt + 0.04));
+    s.t = e.timeStamp;
+    s.tx = x;
+    s.ty = y;
+    s.e = e;
+    steadyStep(a, dt);
+    clearTimeout(s.timer);
+    s.timer = setTimeout(() => steadyRest(a), 40);
+  }
+
+  function steadyStep(a, dt) {
+    const s = a.st, P = a.pts, n = P.length;
+    const wait = (0.008 + 0.13 * Math.pow(a.stab, 1.4)) / (1 + s.v / 450);
+    const k = 1 - Math.exp(-dt / wait);
+    s.x += (s.tx - s.x) * k;
+    s.y += (s.ty - s.y) * k;
+    const dx = s.x - P[n - 3], dy = s.y - P[n - 2];
+    if (Math.hypot(dx, dy) >= 0.7 / a.sc) addPoint(a, s.e, s.x, s.y, dx, dy);
+  }
+
+  // The pen rests without lifting: the line comes up to it.
+  function steadyRest(a) {
+    const s = a.st;
+    if (action !== a || a.line || a.snap) return;
+    s.v = 0;
+    steadyStep(a, 0.016);
+    if (Math.hypot(s.tx - s.x, s.ty - s.y) > 0.7 / a.sc) s.timer = setTimeout(() => steadyRest(a), 16);
+  }
+
+  function addPoint(a, e, x, y, dx, dy) {
+    const P = a.pts;
     a.sp += (inkPressure(a, e, dx, dy) - a.sp) * 0.35; // pressure is eased in, so the line swells and thins gradually
     P.push(x, y, a.sp);
     if (a.tool === 'hl') {
@@ -2518,10 +2565,20 @@ export async function mountEditor(root, docId, opts = {}) {
     return o;
   }
 
+  function finishAt(a, ex, ey) {
+    if (a.raw) a.raw.push(ex, ey, a.sp);
+    const P = a.pts, n = P.length, x = P[n - 3], y = P[n - 2], d = Math.hypot(ex - x, ey - y) * a.sc;
+    if (d <= 0.5) return;
+    // A steadied line may still be well behind: it already points at the pen, so it runs on to it in small steps.
+    const steps = a.stab ? Math.max(1, Math.ceil(d / 3)) : 1;
+    for (let i = 1; i <= steps; i++) P.push(x + (ex - x) * i / steps, y + (ey - y) * i / steps, a.sp);
+  }
+
   // e is null when the stroke is closed without a proper pen-up (the system cancelled or lost it).
   function endStroke(a, e) {
     const page = a.pv.page;
     clearTimeout(a.holdT);
+    if (a.st) clearTimeout(a.st.timer);
     // A quick tap on a linked item (a picture in a highlights notebook, an excerpt) follows the link, leaving no dot.
     if (e && !a.far && !a.map && performance.now() - a.t0 < 350) {
       const lk = itemLinkAt(a.pv, a.x0, a.y0);
@@ -2533,9 +2590,8 @@ export async function mountEditor(root, docId, opts = {}) {
       // Smoothing trails slightly behind the tip, so finish exactly where the pen lifted.
       let [ex, ey] = apt(a, e);
       if (a.rule) [ex, ey] = onRule(a.rule, ex, ey);
-      const n = a.pts.length;
-      if (Math.hypot(ex - a.pts[n - 3], ey - a.pts[n - 2]) > 0.5 / a.sc) a.pts.push(ex, ey, a.sp);
-    }
+      finishAt(a, ex, ey);
+    } else if (a.st && !a.line && !a.snap) finishAt(a, a.st.tx, a.st.ty);
     if (a.rule && ruler) rulerLabel();
     const gone = a.tool === 'pen' && !a.line && !a.snap && !a.rule && prefs.scribble !== false ? scribbleTargets(a) : null;
     if (gone) {
@@ -2588,7 +2644,7 @@ export async function mountEditor(root, docId, opts = {}) {
   }
 
   function markupItems(page, t, a, mode) {
-    const P = a.pts, n = P.length, r2 = v => Math.round(v * 100) / 100;
+    const P = a.raw || a.pts, n = P.length, r2 = v => Math.round(v * 100) / 100;
     let sx = P[0], sy = P[1], ex = P[n - 3], ey = P[n - 2], x0 = Infinity, x1 = -Infinity;
     for (let i = 0; i < n; i += 3) { x0 = Math.min(x0, P[i]); x1 = Math.max(x1, P[i]); }
     if (sy > ey) { [sx, ex] = [ex, sx]; [sy, ey] = [ey, sy]; }
@@ -7359,6 +7415,7 @@ export async function mountEditor(root, docId, opts = {}) {
         onClick: () => { prefs.pen.style = v; savePrefs(); renderOpts(); }
       })),
       '-',
+      { label: stabName('pen') + '...', icon: I.pen, onClick: () => stabPopover(anchor, 'pen') },
       {
         label: `Apple Pencil only: ${prefs.applePencilOnly ? 'ON' : 'OFF'}`,
         icon: I.pen,
@@ -7597,6 +7654,33 @@ export async function mountEditor(root, docId, opts = {}) {
     });
   }
 
+  // Stabilisation: a button in the tool bar with the current value, which opens a slider (vB54).
+  const stabName = key => 'Stabilisation: ' + (prefs[key].stab || 'off');
+  function stabBtn(key) {
+    return h('button', {
+      class: 'mm stab', type: 'button', title: 'Stabilisation: steadier lines, less hand shake',
+      onclick: e => stabPopover(e.currentTarget, key)
+    }, stabName(key));
+  }
+
+  function stabPopover(anchor, key) {
+    const val = h('b', null, String(prefs[key].stab || 0));
+    const rng = h('input', {
+      type: 'range', class: 'mm-range', min: 0, max: 100, step: 5, value: prefs[key].stab || 0, 'aria-label': 'Stabilisation',
+      oninput: () => {
+        prefs[key].stab = Number(rng.value);
+        val.textContent = rng.value;
+        const pill = optsEl.querySelector('.stab'); // the tool bar may have been redrawn since the slider opened
+        if (pill) pill.textContent = stabName(key);
+      },
+      onchange: () => savePrefs()
+    });
+    popover(anchor, h('div', { class: 'mm-pop' },
+      h('div', { class: 'mm-head' }, h('span', null, 'Stabilisation'), val), rng,
+      h('div', { class: 'stab-hint' }, '0 is off. 20 to 30 suits handwriting. Higher is for long, steady curves: the line then follows a little behind the pen.')
+    ), { onClose: () => { savePrefs(); renderOpts(); } });
+  }
+
   const seg = (items, cur, onPick) => h('div', { class: 'seg' }, items.map(([v, label]) =>
     h('button', { class: v === cur ? 'on' : '', type: 'button', onclick: () => onPick(v) }, label)));
 
@@ -7644,7 +7728,7 @@ export async function mountEditor(root, docId, opts = {}) {
       kids = [
         ...favPens(), h('div', { class: 'vsep' }),
         ...swatches('pen', PEN_COLORS), h('div', { class: 'vsep' }),
-        ...sizes('pen', [0.3, 0.5, 0.7, 1.0], 3)
+        ...sizes('pen', [0.3, 0.5, 0.7, 1.0], 3), stabBtn('pen')
       ];
     }
     else if (t === 'hl') {
@@ -7652,7 +7736,7 @@ export async function mountEditor(root, docId, opts = {}) {
       kids = [
         ...swatches('hl', HL_COLORS),
         h('div', { class: 'vsep' }),
-        ...sizes('hl', [3.5, 5.5, 8.5], 14)
+        ...sizes('hl', [3.5, 5.5, 8.5], 14), stabBtn('hl')
       ];
       if (hasPdf) {
         kids.push(

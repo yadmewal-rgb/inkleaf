@@ -1821,6 +1821,37 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     for (const [w, h, n] of [[834, 1194, 'iPad'], [412, 915, 'phone']]) { await c.size(w, h); await sleep(700); ok(`no sideways scrolling (${n})`, !await c.ev(`const x=document.documentElement;return x.scrollWidth>x.clientWidth+1`)); }
     await c.size(1194, 834);
     noErrors('screen sizes');
+    { // vB54 (owner: "add stroke stabilisation"): steadier lines that still end at the pen; 0 = as before
+      const sid = await c.ev(`${E.D}const d=await D.createDoc({title:'Steady'});return d.id`);
+      await c.ev(noPops + `location.hash='#/'`); await closed();
+      await c.ev(`location.hash='#/d/${sid}'`); await until(() => c.ev(edReady)); await sleep(400); await tool('Pen');
+      const st = await c.ev(`${E.D}${pointer(83, 'pen')}const wait=ms=>new Promise(r=>setTimeout(r,ms)),o={};
+        const items=async()=>{await wait(900);return (await D.db.byDoc('${sid}'))[0].items;};
+        const shut=async()=>{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));await wait(250);};
+        const set=async v=>{document.querySelector('.stab').click();await wait(150);const r=document.querySelector('.pop .mm-range');r.value=v;r.dispatchEvent(new Event('input',{bubbles:true}));r.dispatchEvent(new Event('change',{bubbles:true}));await shut();};
+        const play=async(f,dur,hold)=>{P('pointerdown',...f(0,0));const t0=performance.now();for(;;){await wait(6);const t=performance.now()-t0;if(t>=dur)break;P('pointermove',...f(t/dur,t));}P('pointermove',...f(1,dur));if(hold)await wait(hold);P('pointerup',...f(1,dur));await wait(60);};
+        const turn=p=>{let s=0;for(let i=6;i<p.length;i+=3){let d=Math.abs(Math.atan2(p[i-2]-p[i-5],p[i-3]-p[i-6])-Math.atan2(p[i+1]-p[i-2],p[i]-p[i-3]));if(d>Math.PI)d=2*Math.PI-d;s+=d;}return +s.toFixed(1);};
+        const shaky=y=>(u,t)=>[330+250*u,u===1?y:y+3*Math.sin(t/22)+1.5*Math.sin(t/13+1)];
+        const line=async(v,y)=>{await set(v);await play(shaky(y),1200);const p=(await items()).at(-1).p;return {turn:turn(p),x:p.at(-3),n:p.length};};
+        o.off=await line(0,240);o.low=await line(25,290);o.high=await line(100,340);o.pill=document.querySelector('.stab').textContent;
+        await play((u,t)=>[330+250*u,400+2*Math.sin(t/20)*(u<1)],600,800);const l=(await items()).at(-1);o.straight=l.p&&l.p.length;
+        await play(u=>[420+50*Math.cos(2*Math.PI*u),480+50*Math.sin(2*Math.PI*u)],800,800);o.shape=(await items()).at(-1).k;
+        await play(u=>[640+40*u,480],150);const a=(await items()).length;
+        const z=u=>{const k=u*8,i=Math.min(7,Math.floor(k)),q=k-i,X=j=>635+j*2+(j%2?40:0);return [X(i)+(X(i+1)-X(i))*q,470+k*2.5];};await play(z,700);o.scribble=[a,(await items()).length];
+        const pct=()=>parseInt(document.querySelector('.zb-pct').textContent,10),z0=pct();const plus=[...document.querySelectorAll('button')].find(b=>/^Zoom in/.test(b.title)&&b.offsetParent);
+        if(plus){for(let i=0;i<4;i++){plus.click();await wait(200);}await wait(500);}o.zoom=[z0,pct()];
+        const zl=await line(100,560);o.zoomed=zl;
+        await set(0);[...document.querySelectorAll('.toolset .tool')].find(b=>b.title.startsWith('Pen')).click();await wait(200);
+        o.menu=[...document.querySelectorAll('.pop .mi')].some(b=>/Stabilisation: off/.test(b.textContent));await shut();return o`);
+      console.log('        stabilisation: ' + JSON.stringify(st));
+      ok('stabilisation makes a shaky line steadier, more at 100 than at 25 (vB54)', st.low.turn < st.off.turn * 0.9 && st.high.turn < st.low.turn * 0.6, st);
+      ok('a steadied line still ends where the pen lifted (vB54)', Math.abs(st.high.x - st.off.x) < 1 && Math.abs(st.low.x - st.off.x) < 1, st);
+      ok('stabilisation works when zoomed in (vB54)', st.zoom[1] > st.zoom[0] && st.zoomed.turn < st.off.turn * 0.6, st);
+      ok('at 100, hold-to-straighten, shapes and scribble-to-erase still work (vB54)', st.straight === 6 && st.shape === 'ellipse' && st.scribble[1] === st.scribble[0] - 1, st);
+      ok('stabilisation is on the tool bar and in the pen menu (vB54)', st.pill === 'Stabilisation: 100' && st.menu, st);
+      noErrors('stabilisation');
+      await c.ev(noPops + `location.hash='#/'`); await closed(); await open();
+    }
     { // vB50 (owner: "first check stopwatch"): it vanished in the next notebook, lost its time on a reload, showed no hours,
       // had a dead Skip button, and saving its settings set it back to zero
       const see = `const t=document.querySelector('.timer');if(!t)return null;const cards=[...t.querySelectorAll('.flip-card')].filter(x=>x.offsetWidth);
