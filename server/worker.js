@@ -205,6 +205,14 @@ function pageFiles(pg) {
   return out;
 }
 
+// The name beside a live cursor (vB56, owner: "name on cursor movement should show name of friend"): made from the
+// address, but not the address itself, so friends in one notebook know each other by name only:
+// rahul.kumar92@... -> Rahul Kumar. '' when nothing is left (only digits).
+function nameOf(email) {
+  return String(email || '').split('@')[0].split('+')[0].replace(/[^\p{L}]+/gu, ' ').trim()
+    .replace(/(^|\s)\p{L}/gu, c => c.toUpperCase()).slice(0, 24).trim();
+}
+
 // Which of Cloudflare's free daily limits refused (v109): the app then stops only what needs that limit.
 function quotaLimit(msg) {
   if (/Exceeded allowed rows written/i.test(msg)) return 'rowsWritten';
@@ -335,8 +343,8 @@ export class User extends DurableObject {
     for (const b of bufs) { out.set(b, o); o += b.length; }
     try { return await decodeRec(out, gz); } catch { return null; }
   }
-  async guestEmailOf(req) {
-    const t = ((req.headers.get('Authorization') || '').match(/^Bearer\s+(\S+)$/) || [])[1] || '';
+  async guestEmailOf(req, key = '') {
+    const t = key || ((req.headers.get('Authorization') || '').match(/^Bearer\s+(\S+)$/) || [])[1] || '';
     const sub = t.split('.')[0];
     if (!sub || !/^\d+$/.test(sub)) return '';
     try { return String(await this.env.USER.get(this.env.USER.idFromName(sub)).emailFor(t) || '').toLowerCase(); } catch { return ''; }
@@ -843,6 +851,7 @@ export class User extends DurableObject {
       // WebSocket connection for live guest: /live/:shareId/ws
       if (p[2] === 'ws') {
         if (req.headers.get('Upgrade') !== 'websocket') return json({ error: 'websocket' }, 426);
+        if (!guestEmail && url.searchParams.get('token')) guestEmail = await this.guestEmailOf(req, url.searchParams.get('token')); // "Anyone with link": for the name on the cursor (vB56)
         const pair = new WebSocketPair();
         this.ctx.acceptWebSocket(pair[1]);
         pair[1].serializeAttachment({ ok: true, guest: true, docId: sh.docId, canWrite: !!sh.canWrite, secret, email: guestEmail || '' });
@@ -1641,10 +1650,6 @@ Return ONLY the valid JSON array without commentary or code fences.`;
     const raw = typeof msg === 'string' ? msg : JSON.stringify(msg);
     let guestRaw = raw; // vB30: "Only me" voice notes are not streamed to friends
     const add = msg && msg.delta && msg.delta.add;
-    if (msg && msg.byGuest) { // vB55: friends do not see each other's name (it comes from the address); the owner does
-      const { byGuest, ...rest } = msg;
-      guestRaw = JSON.stringify({ ...rest, who: 'Friend' });
-    }
     if (Array.isArray(add) && add.some(onlyMe)) guestRaw = JSON.stringify({ ...msg, delta: { ...msg.delta, add: add.filter(it => !onlyMe(it)) } });
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === excludeWs) continue;
@@ -1674,12 +1679,11 @@ Return ONLY the valid JSON array without commentary or code fences.`;
     if (m.live && m.docId) {
       if (m.type === 'cursor') {
         if (a.guest && (!a.canWrite || m.docId !== a.docId)) return;
-        const rawWho = String(a.email || (a.guest ? 'Friend' : 'Owner')).split('@')[0] || (a.guest ? 'Friend' : 'Owner');
         this.broadcastLive(m.docId, {
           live: true, type: 'cursor', docId: m.docId, pageId: m.pageId,
           x: Number(m.x), y: Number(m.y),
           cid: String(m.cid || 'peer').slice(0, 32),
-          who: rawWho.slice(0, 24), ...(a.guest ? { byGuest: 1 } : {})
+          who: nameOf(a.email) || (a.guest ? 'Friend' : 'Owner')
         }, ws);
         return;
       }

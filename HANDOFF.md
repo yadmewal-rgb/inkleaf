@@ -1,5 +1,13 @@
 # Handoff
 
+**Newest, 2026-12-31, by Claude Code. State: vB56 built LOCALLY, not published** (waiting for the owner's yes; then the full check in the owner's Chrome, push, after-publish).
+- **Owner's words:** "name on cursor movement should show name of friend, instead of 'friend', when we already shared a notebook, no logic to hide name at that stage".
+- **Done:** worker.js `nameOf`: the cursor shows a name made from the address (rahul.kumar92@ -> Rahul Kumar) to everybody in the notebook, never the address; also for signed-in friends on an "Anyone with link" link. Not signed in = "Friend". vB55 had hidden names between friends: don't bring that back.
+- **Tested, hidden Chrome:** code+server 117/117, devices 84/84.
+- **Owner's laptop after vB55:** own journal is back (44 pages, 28 with writing, nothing missing against the 28 Dec snapshot). iPad and phone not seen yet. Inkleaf 2 not looked at for the same journal fault.
+
+---
+
 **Newest, 2026-12-31, by Claude Code. State: vB55 LIVE** (`cc23899`, FULL CHECK **426/426** in the owner's Chrome, after-publish **ALL GOOD**; pushed on the owner's "ok").
 - **Owner's words:** "a friend shared their journal to me, and my own journal is now deleted. Automatically ... solve this and also don't show B's email address to C ... to me, I can see all"; "can you recover that file also?"
 - **Cause (journal):** everybody's journal has the fixed id `journal`. `fetchLiveDoc` wrote the friend's record over the person's own and marked the own pages deleted ("removed by the owner"); `applyRemote` then merged that record into the account, so other devices hid the journal as a friend's notebook. Names of notebooks or PDFs do not matter (their ids are random). A journal received as an .inkleaf file merged into the own one too.

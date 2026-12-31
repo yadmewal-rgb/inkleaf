@@ -280,7 +280,7 @@ if (want('server') || want('devices')) await tstep('', 'the server starts', asyn
   mf = new Miniflare({
     modules: [{ type: 'ESModule', path: 'entry.mjs', contents: ENTRY }, { type: 'ESModule', path: 'worker.js', contents: read('server/worker.js') }],
     compatibilityDate: '2025-09-01', durableObjects: { USER: { className: 'User', useSQLite: true } },
-    bindings: { ORIGINS: WEB, QUOTA_MB: '500', OWNER_QUOTA_MB: '2000', ALLOWED: 'owner@test.local,friend@test.local,other@test.local' }, host: '127.0.0.1', port: 0
+    bindings: { ORIGINS: WEB, QUOTA_MB: '500', OWNER_QUOTA_MB: '2000', ALLOWED: 'owner@test.local,friend@test.local,other@test.local,rahul.kumar92@test.local' }, host: '127.0.0.1', port: 0
   });
   API = (await mf.ready).toString().replace(/\/$/, '').replace('127.0.0.1', 'localhost');
   ok('the server starts', true);
@@ -396,8 +396,25 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
   wsS.send(JSON.stringify({ live: true, type: 'cursor', docId: 'doc1', pageId: 'pg0', x: 1, y: 2, cid: 'priv1' }));
   await sleep(400);
   const gotF = JSON.stringify(wsF.got), curF = wsF.got.find(m => m.cid === 'priv1'), curO = ws.got.find(m => m.cid === 'priv1');
-  ok('live messages to a friend carry no addresses; the owner still sees who is writing', wsF.got.some(m => m.type === 'perm') && !gotF.includes('@') && curF?.who === 'Friend' && curO?.who === 'other', { curF, curO });
-  wsF.close(); wsS.close();
+  ok('live messages to a friend carry no addresses', wsF.got.some(m => m.type === 'perm') && !gotF.includes('@'));
+  // vB56 (owner: "name on cursor movement should show name of friend, instead of 'friend'")
+  await call(own.token, '/share/doc1/permission', { method: 'PUT', body: JSON.stringify({ canWrite: true, allowedEmails: 'friend@test.local, other@test.local, rahul.kumar92@test.local' }) });
+  const rk = await auth('55555', 'rahul.kumar92'), wsR = socket(`/live/${sh.shareId}/ws?token=${encodeURIComponent(rk.token)}`);
+  await sleep(900);
+  wsR.send(JSON.stringify({ live: true, type: 'cursor', docId: 'doc1', pageId: 'pg0', x: 1, y: 2, cid: 'nm1' }));
+  await sleep(400);
+  const nm = [ws, wsF].map(s => s.got.find(m => m.cid === 'nm1')?.who);
+  ok('a moving cursor shows the name of the friend to everybody in the notebook, without the address', curF?.who === 'Other' && curO?.who === 'Other' && nm.join() === 'Rahul Kumar,Rahul Kumar', { curF, curO, nm });
+  await put('d', 'open1', { id: 'open1', pages: ['pg0'] });
+  const osh = await js(await call(own.token, '/share/open1', { method: 'POST', body: JSON.stringify({ canWrite: true }) }));
+  const wsA = socket(`/live/${osh.shareId}/ws?token=${encodeURIComponent(rk.token)}`), wsN = socket(`/live/${osh.shareId}/ws`);
+  await sleep(900);
+  wsA.send(JSON.stringify({ live: true, type: 'cursor', docId: 'open1', pageId: 'pg0', x: 1, y: 2, cid: 'nm2' }));
+  wsN.send(JSON.stringify({ live: true, type: 'cursor', docId: 'open1', pageId: 'pg0', x: 1, y: 2, cid: 'nm3' }));
+  await sleep(400);
+  const an = ['nm2', 'nm3'].map(id => ws.got.find(m => m.cid === id)?.who);
+  ok('also through an "Anyone with link" link; someone not signed in is "Friend"', an.join() === 'Rahul Kumar,Friend', an);
+  for (const s of [wsF, wsS, wsR, wsA, wsN]) s.close();
   await call(fr.token, '/blob/d/fdoc?size=10&base=0', { method: 'PUT', body: '{"id":"fdoc","pages":[]}' });
   await call(fr.token, '/share/fdoc', { method: 'POST', body: JSON.stringify({ allowedEmails: 'pal@test.local' }) });
   await call(fr.token, '/share/fdoc', { method: 'DELETE' });
@@ -428,7 +445,7 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
     ok('but only in the shared notebook', !ws.got.some(m => m.docId === 'otherdoc'));
     g.send(JSON.stringify({ live: true, type: 'cursor', docId: 'doc1', pageId: 'pg0', x: 120, y: 240, cid: 'gcur1' }));
     await sleep(300);
-    ok('a guest cursor position reaches the owner live with their name', ws.got.some(m => m.type === 'cursor' && m.docId === 'doc1' && m.cid === 'gcur1' && m.who === 'friend'));
+    ok('a guest cursor position reaches the owner live with their name', ws.got.some(m => m.type === 'cursor' && m.docId === 'doc1' && m.cid === 'gcur1' && m.who === 'Friend'));
   } else ok('a guest connects', false);
   // vB15 (owner: "save their writing on the sync server, so it reaches you even if your devices are off")
   const sOf = async id => (await js(await call(own.token, `/meta/p/${id}`))).s;
