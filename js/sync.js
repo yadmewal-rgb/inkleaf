@@ -9,7 +9,7 @@
 // - Pulling: the service tells every open device about a change over a live connection (WebSocket), and the
 //   device asks for what changed. A page edited on two devices is merged stroke by stroke, so nothing is lost.
 // - Sign-in: Google, once per device. The service then gives this device its own key, which does not expire.
-import { db, assetIdsOf, itemFiles, loadPages } from './db.js';
+import { db, assetIdsOf, itemFiles, loadPages, newJournal, dayIndex } from './db.js';
 import { h, uid, bus, loadScript, downloadBlob, bufToB64, b64ToBuf, editedAt, ACCENTS, applyAppearance, getAppearance } from './util.js';
 import { modal, toast, confirmBox, busy, chipGroup } from './ui.js';
 import { I } from './icons.js';
@@ -24,7 +24,7 @@ import {
 export { updateHwUsageFromServer };
 
 // Version names (owner, 2026-12-03): the hundreds are a letter, A = 0, B = 1, C = 2 ...: v111 is vB11, v200 is vC00.
-export const APP_VER = 'vB54';
+export const APP_VER = 'vB55';
 const SERVER = 'https://inkleaf-sync.yadmewal.workers.dev';
 // drive.appdata: Inkleaf's hidden app folder (files it syncs); drive.file: only files Inkleaf itself creates, used
 // for the visible "Inkleaf" folder holding copies of the PDFs under their real names.
@@ -1193,6 +1193,7 @@ async function drivePull() {
   }
   for (const f of files) { const t = Date.parse(f.modifiedTime) || 0; if (t > dcur && t < held) dcur = t; }
   health.checked = Date.now();
+  await checkJournal();
   saveDriveState();
   applyBridge(route);
   return changed;
@@ -2220,6 +2221,7 @@ async function pullChanges() {
   }
   cursor = Math.max(cursor, since);
   health.checked = Date.now();
+  await checkJournal();
   saveState();
   return changed;
 }
@@ -2596,6 +2598,7 @@ export async function initSync() {
   dst = (await db.getMeta('driveState')) || {};
   dcur = (await db.getMeta('driveCursor')) || 0;
   driveSeal = (await db.getMeta('driveSeal')) || null;
+  await healJournal(); // vB55
   if (cfOut && cfOut.why === 'down') cfOut = null; // a fresh start asks Cloudflare again
   route = routeFor();
   if (route === 'drive') driveSince = Date.now() - SEED;
@@ -2947,7 +2950,7 @@ export function sendLiveCursor(docId, pageId, x, y, isGuest = false) {
   if (!isGuest && !liveShared.has(docId)) return;
   lastCursorSent = now;
   try {
-    sock.send(JSON.stringify({ live: true, type: 'cursor', docId, pageId, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, cid: cursorId }));
+    sock.send(JSON.stringify({ live: true, type: 'cursor', docId: isGuest ? wireId(docId) : docId, pageId, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, cid: cursorId }));
   } catch {}
 }
 
@@ -2978,6 +2981,88 @@ export function isGuestDoc(d) {
 // - the first open shows the notebook once its first pages are in (onFirst), the rest arrive behind it;
 // - a link the owner stopped, or one this account was taken off, removes the copy here (error .gone).
 const liveKey = shareId => 'live_' + shareId;
+
+// vB55 (owner, 2026-12-31: "a friend shared their journal to me, and my own journal is now deleted"): everybody's
+// journal has the id 'journal', so a friend's journal was written over the person's own, whose pages were then marked
+// deleted as "removed by the owner"; sync carried the overwritten record to the other devices. Now a friend's notebook
+// whose id is taken here is kept under an id of its own. seen.docId = the id here, seen.rid = the owner's id for it.
+const liveJournalId = shareId => 'journal_' + shareId;
+async function localIdFor(shareId, rid) {
+  if (rid === 'journal') return liveJournalId(shareId);
+  const cur = await db.get('docs', rid);
+  return cur && !cur.liveShare ? rid + '_' + shareId : rid;
+}
+const ridOf = seen => (seen && (seen.rid || seen.docId)) || '';
+
+// Puts right a journal that was overwritten before vB55: the friend's pages move to their own notebook, the person's own
+// pages come back (their writing was kept, only marked deleted; pages emptied by "Remove from Shared" are fetched
+// again), and the journal is the person's own again. Looks once per device, and whenever the journal carries a
+// friend's link (a device still on an older version can send that again).
+let healing = null;
+export const _journalSeen = seenOf; // the check
+export const healJournal = () => healing || (healing = healNow()
+  .catch(e => { console.warn('The journal could not be checked now', e); return false; }).finally(() => { healing = null; }));
+async function healNow() {
+  if (!session) return false;
+  const d = await db.get('docs', 'journal'), guest = isGuestDoc(d);
+  if (!guest && await db.getMeta('journalFixed')) return false;
+  const theirs = new Set();
+  for (const k of await db.keys('meta')) {
+    if (!String(k).startsWith('live_')) continue;
+    const shareId = String(k).slice(5), seen = await seenOf(shareId);
+    if (!seen || seen.docId !== 'journal') continue;
+    const to = liveJournalId(shareId), ids = Object.keys(seen.p || {});
+    for (const id of ids) {
+      theirs.add(id);
+      const p = await db.get('pages', id);
+      if (p && p.docId === 'journal') await db.put('pages', { ...p, docId: to }, true);
+    }
+    if (guest && !d.deleted && d.liveShare === shareId) {
+      await db.put('docs', { ...d, id: to, pages: (d.pages || []).filter(id => theirs.has(id)) }, true);
+      seen.docId = to; seen.rid = 'journal';
+    } else liveSeen.set(shareId, null); // fetched afresh when it is opened
+    await keepSeen(shareId);
+  }
+  const recs = await db.byDoc('journal'), byId = new Map(recs.map(p => [p.id, p]));
+  const known = id => !!(st['p_' + id] || dst['p_' + id]); // has been in this account: so not a friend's page
+  const back = [], again = [];
+  for (const p of recs) {
+    // A page the person deleted themselves keeps no template (erasePage, deleteDoc); one marked by the fault does.
+    if (!p.deleted || !('template' in p) || !known(p.id)) continue;
+    if ((p.items || []).length) { const r = { ...p }; delete r.deleted; back.push(r); } else again.push({ ...p, modified: 1 }); // older than any real copy
+  }
+  if (!guest && !back.length && !again.length) { await db.setMeta('journalFixed', true); return false; }
+  let base = guest || !d || d.deleted ? null : d;
+  if (!base) { // its folder, colour and name: from the newest snapshot on this device
+    for (const b of ((await db.getMeta('autobk')) || []).slice().reverse()) {
+      let o = null;
+      try { o = JSON.parse(await db.getMeta('autobk:' + b.t)); } catch { /* the next one */ }
+      base = ((o && o.docs) || []).find(x => x.id === 'journal' && !x.liveShare && !x.deleted) || null;
+      if (base) break;
+    }
+  }
+  const list = ((d && d.pages) || []).filter(id => !theirs.has(id) && (byId.has(id) || known(id))).map(id => byId.get(id) || { id });
+  const has = new Set(list.map(p => p.id)), returned = new Set([...back, ...again].map(p => p.id));
+  const add = recs.filter(p => !has.has(p.id) && !p.trashed && (returned.has(p.id) || (!p.deleted && (p.items || []).length)));
+  for (const p of add.sort((a, b) => String(a.day || '').localeCompare(String(b.day || '')))) list.splice(p.day ? dayIndex(list, p.day) : list.length, 0, p);
+  const doc = { ...newJournal(), ...(base || {}), id: 'journal', journal: true, pages: list.map(p => p.id), modified: Date.now() };
+  for (const k of ['liveShare', 'canWrite', 'shared', 'trashed', 'deleted', 'rd']) delete doc[k];
+  if (((await db.getMeta('my_shares')) || []).includes('journal')) doc.shared = true;
+  if (again.length) { // the next look at Cloudflare (and Drive) fetches these again
+    for (const p of again) { delete st['p_' + p.id]; delete dst['p_' + p.id]; }
+    cursor = 0; dcur = 0;
+    saveDriveState();
+  }
+  saveState();
+  await db.putMany('pages', [...back, ...again], true);
+  await db.put('docs', doc);
+  await db.setMeta('journalFixed', true);
+  bus.emit('remote-record', { kind: 'd', rec: doc });
+  bus.emit('synced');
+  return true;
+}
+// After taking in changes: an older version on another device may have sent the overwritten journal again.
+const checkJournal = async () => { if (isGuestDoc(await db.get('docs', 'journal'))) await healJournal(); };
 // seen = { docId, canWrite, d, p: {pageId: s}, m: {pageId: modified} }: m (vB15) is the page's `modified` when it last
 // matched Cloudflare's copy (fetched or sent); a page whose `modified` differs holds writing not sent yet.
 // One object per link in memory, so fetching and sending never overwrite each other's numbers.
@@ -3016,8 +3101,9 @@ async function liveBlob(shareId, k, id, page) {
 }
 
 export async function liveLocal(shareId) {
+  await healJournal();
   const seen = await seenOf(shareId);
-  if (!seen || !seen.docId) return null;
+  if (!seen || !seen.docId || seen.docId === 'journal') return null;
   const doc = await db.get('docs', seen.docId);
   if (!doc || doc.deleted || doc.liveShare !== shareId) return null;
   if (!(await loadPages(doc)).length) return null;
@@ -3025,8 +3111,9 @@ export async function liveLocal(shareId) {
 }
 // The copy of a link that has ended: gone from this device (only ever a friend's notebook, never the person's own).
 export async function dropLiveCopy(shareId) {
+  await healJournal();
   const seen = await seenOf(shareId);
-  const doc = seen && seen.docId ? await db.get('docs', seen.docId) : null;
+  const doc = seen && seen.docId && seen.docId !== 'journal' ? await db.get('docs', seen.docId) : null; // 'journal': the person's own pages are there too
   if (doc && doc.liveShare === shareId) {
     for (const p of await db.byDoc(doc.id)) await db.put('pages', { ...p, deleted: true, items: [], dels: {} }, true);
     await db.put('docs', { ...doc, deleted: true }, true);
@@ -3055,18 +3142,21 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
     if (own && !own.deleted) return { doc: own, canWrite: true, own: true };
   }
 
+  await healJournal();
   let seen = await seenOf(shareId);
-  if (!seen || seen.docId !== j.docId) { seen = { docId: j.docId, d: 0, p: {}, m: {} }; liveSeen.set(shareId, seen); }
+  const rid = j.docId, lid = mine ? rid : seen && ridOf(seen) === rid && seen.docId !== 'journal' ? seen.docId : await localIdFor(shareId, rid); // the owner's id, the id here
+  if (!seen || seen.docId !== lid) { seen = { docId: lid, rid, d: 0, p: {}, m: {} }; liveSeen.set(shareId, seen); }
   if (!seen.m) seen.m = {};
   const permChanged = seen.canWrite !== undefined && seen.canWrite !== !!j.canWrite;
   seen.canWrite = !!j.canWrite;
   const tell = (kind, rec) => bus.emit('remote-record', { kind, rec, guest: true }); // an open notebook takes it in
 
-  let docData = await db.get('docs', j.docId);
+  let docData = await db.get('docs', lid);
   const docS = j.doc && j.doc.s;
   if (!docData || docData.deleted || !docS || seen.d !== docS || (!mine && docData.liveShare !== shareId)) {
-    const docBlob = await fetchBlob('d', j.docId);
+    const docBlob = await fetchBlob('d', rid);
     docData = await decode(docBlob.bytes, docBlob.gz || !!(j.doc && j.doc.gz));
+    docData.id = lid;
     if (mine) delete docData.liveShare; else docData.liveShare = shareId;
     docData.canWrite = j.canWrite;
     await db.put('docs', docData, true);
@@ -3076,7 +3166,7 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
     docData = { ...docData, canWrite: j.canWrite };
     await db.put('docs', docData, true);
   }
-  if (permChanged) bus.emit('live-message', { live: true, type: 'perm', docId: j.docId, canWrite: !!j.canWrite });
+  if (permChanged) bus.emit('live-message', { live: true, type: 'perm', docId: lid, canWrite: !!j.canWrite });
 
   // Pages: only those whose number changed (or that this device lacks), in the notebook's order.
   const pageAssets = pg => {
@@ -3129,6 +3219,7 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
     try {
       const pBlob = await fetchBlob('p', pr.id);
       const pageData = await decode(pBlob.bytes, pBlob.gz || !!pr.gz);
+      pageData.docId = lid;
       const assetIds = pageAssets(pageData);
       let assetFailed = false;
       for (const aid of assetIds) {
@@ -3161,7 +3252,7 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
   await pool(6, rest, getPage);
   // Pages the owner removed (no longer listed) go away here too.
   const keep = new Set(listed.map(pr => pr.id));
-  for (const p of await db.byDoc(j.docId)) {
+  for (const p of await db.byDoc(lid)) {
     if (keep.has(p.id) || p.deleted) continue;
     const gone = { ...p, deleted: true };
     await db.put('pages', gone, true);
@@ -3174,6 +3265,7 @@ export async function fetchLiveDoc(shareId, { onProgress = null, onFirst = null,
 }
 
 let guestWs = null, guestShare = '', guestWait = 2000, guestT = 0;
+const wireId = docId => { const s = liveSeen.get(guestShare); return s && s.docId === docId ? ridOf(s) : docId; }; // vB55
 // The friend's live connection comes back by itself after a drop (it did not before), and says so: 'live-guest'
 // { state: 'live' | 'offline', again } (again: it had dropped, so what was missed is fetched).
 export function openLiveGuestSocket(shareId) {
@@ -3191,6 +3283,8 @@ export function openLiveGuestSocket(shareId) {
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.hello) { guestWait = 2000; bus.emit('live-guest', { state: 'live', again }); return; }
     if (m.live && m.type === 'perm') seenOf(shareId).then(s => { if (s) { s.canWrite = !!m.canWrite; return keepSeen(shareId); } }).catch(() => {}); // vB15
+    const s = liveSeen.get(shareId);
+    if (s && m.docId && m.docId === ridOf(s)) m.docId = s.docId; // vB55
     if (m.live) bus.emit('live-message', m);
   };
   sock.onclose = () => {
@@ -3269,13 +3363,14 @@ async function pushGuest(doc, only) {
     for (let tries = 0; ; tries++) {
       if (tries >= 4) throw new Error('This page keeps changing; it is sent on the next round.');
       await sendSounds(shareId, seen, p);
-      const { bytes, gz } = await encode(p);
+      const { bytes, gz } = await encode({ ...p, docId: ridOf(seen) });
       const r = await http(liveUrl(shareId, '/blob/p/' + encodeURIComponent(p.id) + '?base=' + seen.p[p.id] + (gz ? '&gz=1' : '')),
         { method: 'PUT', headers: { ...liveAuth(), 'Content-Type': 'application/octet-stream' }, body: bytes });
       if (r.ok) { seen.p[p.id] = (await r.json()).s; seen.m[p.id] = p.modified; sent++; health.sent = Date.now(); break; }
       if (r.status === 409) { // the owner (or another friend) changed it first
         const R0 = await liveBlob(shareId, 'p', p.id);
         const R = await decode(R0.bytes, R0.gz);
+        R.docId = doc.id;
         const L = (await db.get('pages', p.id)) || p;
         const m = mergePage(L, R);
         if (m !== L) {
@@ -3316,7 +3411,7 @@ export const _guestWhy = async docId => { // the check: why a friend's device wo
 export function sendGuestLiveDelta(docId, pageId, delta) {
   if (guestWs && guestWs.readyState === WebSocket.OPEN) {
     try {
-      guestWs.send(JSON.stringify({ live: true, docId, pageId, delta }));
+      guestWs.send(JSON.stringify({ live: true, docId: wireId(docId), pageId, delta }));
     } catch {}
   }
 }
@@ -3394,7 +3489,7 @@ function emailPicker({ title, isFolder, getLiveUrl, getFile, initialEmail = '', 
   const saveRecent = ems => {
     let list = getRecent();
     for (const em of ems) list = [em, ...list.filter(e => e.toLowerCase() !== em)];
-    localStorage.setItem('inkleaf.friends', JSON.stringify(list.slice(0, 8)));
+    localStorage.setItem('inkleaf.friends', JSON.stringify(list.slice(0, 30)));
   };
 
   let chosen = emailList(initialEmail);
@@ -3461,7 +3556,8 @@ function emailPicker({ title, isFolder, getLiveUrl, getFile, initialEmail = '', 
     }
     return ems;
   };
-  const mailTo = ems => 'mailto:' + ems.map(e => encodeURIComponent(e)).join(',');
+  // vB55: several people go in Bcc, so they do not see each other's address
+  const mailTo = ems => (ems.length === 1 ? 'mailto:' + encodeURIComponent(ems[0]) + '?' : 'mailto:?bcc=' + ems.map(e => encodeURIComponent(e)).join(',') + '&');
 
   const sendEmailLink = async () => {
     const ems = pick();
@@ -3475,7 +3571,7 @@ function emailPicker({ title, isFolder, getLiveUrl, getFile, initialEmail = '', 
       const body = encodeURIComponent(
         `Hi,\n\nHere is a private live link to view "${title}" on Inkleaf:\n\n${url}\n\nYou can open this link on your iPad, phone, or laptop and sign in to view.\n`
       );
-      window.open(`${mailTo(ems)}?subject=${subject}&body=${body}`, '_blank');
+      window.open(`${mailTo(ems)}subject=${subject}&body=${body}`, '_blank');
       toast(`Email draft opened for ${ems.join(', ')}`);
     } catch (e) {
       b.done();
@@ -3509,7 +3605,7 @@ function emailPicker({ title, isFolder, getLiveUrl, getFile, initialEmail = '', 
       const body = encodeURIComponent(
         `Hi,\n\nI have exported the Inkleaf ${isFolder ? 'folder' : 'notebook'} "${title}" for you (${file.name}).\n\nI've downloaded the file so you can attach it to this email. You can open and import it at https://yadmewal-rgb.github.io/inkleaf/ using the "Open a notebook file" option.\n`
       );
-      window.open(`${mailTo(ems)}?subject=${subject}&body=${body}`, '_blank');
+      window.open(`${mailTo(ems)}subject=${subject}&body=${body}`, '_blank');
       toast(`Downloaded ${file.name} & opened email draft for ${ems.join(', ')}`);
     } catch (e) {
       b.done();
@@ -3560,7 +3656,7 @@ export async function shareNotebook(docId) {
     }
     const info = await getLiveShare(docId);
     let restrictedTo = info.allowedEmails || (serverFriends.length === 1 ? serverFriends[0] : ''); // several: none ticked yet
-    let shareMode = (info.shared && info.allowedEmails) || (!info.shared && serverFriends.length > 0) ? 'friend' : 'anyone';
+    let shareMode = !info.shared || info.allowedEmails ? 'friend' : 'anyone';
     let initialCanWrite = false;
 
     const renderContent = () => {
@@ -4099,6 +4195,17 @@ export async function importBackup(file) {
     for (const a of data.assets || []) {
       const cur = await db.get('assets', a.id);
       if (!cur || (!cur.data && !cur.deleted && a.data)) await db.put('assets', a.data ? { ...a, data: b64ToBuf(a.data) } : a);
+    }
+    // vB55: a journal in a notebook or folder file comes in as a notebook of its own, never into the person's own journal.
+    if (data.kind === 'notebook' || data.kind === 'folder') for (const d of (data.docs || []).filter(x => x.id === 'journal')) {
+      d.id = uid();
+      const to = new Map();
+      for (const p of (data.pages || []).filter(x => x.docId === 'journal')) {
+        p.docId = d.id;
+        if (await db.get('pages', p.id)) { to.set(p.id, uid()); p.id = to.get(p.id); }
+      }
+      d.pages = (d.pages || []).map(id => to.get(id) || id);
+      for (const k of ['liveShare', 'canWrite', 'shared']) delete d[k];
     }
     const folderIds = new Set((data.folders || []).map(f => f.id));
     for (const [store, kind] of [['pages', 'p'], ['folders', 'f'], ['docs', 'd']]) {

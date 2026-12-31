@@ -384,7 +384,27 @@ if (API && want('server')) await tstep('server', 'server tests', async () => {
   await call(own.token, '/share/doc1/permission', { method: 'PUT', body: JSON.stringify({ allowedEmails: 'friend@test.local, other@test.local' }) });
   const inbox = await js(await call(st.token, '/shared-with-me'));
   ok('a notebook shared with two people opens for both, and is in both Shared tabs', (await open(fr.token)).status === 200 && (await open(st.token)).status === 200 && (inbox.shares || []).some(x => x.docId === 'doc1'), inbox);
-  await call(own.token, '/share/doc1/permission', { method: 'PUT', body: JSON.stringify({ allowedEmails: 'friend@test.local' }) });
+  // vB55 (owner, 2026-12-31: "don't show B's email address to C"): friends never get each other's address
+  const meF = await js(await call(fr.token, '/me')), meO = await js(await call(own.token, '/me'));
+  ok('a friend is not sent the addresses of other people; the owner is', Array.isArray(meF.friends) && !meF.friends.length && meO.friends.includes('friend@test.local') && meO.friends.includes('other@test.local'), { friend: meF.friends, owner: meO.friends });
+  const inboxF = await (await call(fr.token, '/shared-with-me')).text();
+  ok("a friend's Shared list does not name the other friends", inboxF.includes('friend@test.local') && !inboxF.includes('other@test.local'));
+  const wsF = socket(`/live/${sh.shareId}/ws?token=${encodeURIComponent(fr.token)}`), wsS = socket(`/live/${sh.shareId}/ws?token=${encodeURIComponent(st.token)}`);
+  await sleep(900);
+  await call(own.token, '/share/doc1/permission', { method: 'PUT', body: JSON.stringify({ canWrite: true, allowedEmails: 'friend@test.local, other@test.local' }) });
+  await sleep(300);
+  wsS.send(JSON.stringify({ live: true, type: 'cursor', docId: 'doc1', pageId: 'pg0', x: 1, y: 2, cid: 'priv1' }));
+  await sleep(400);
+  const gotF = JSON.stringify(wsF.got), curF = wsF.got.find(m => m.cid === 'priv1'), curO = ws.got.find(m => m.cid === 'priv1');
+  ok('live messages to a friend carry no addresses; the owner still sees who is writing', wsF.got.some(m => m.type === 'perm') && !gotF.includes('@') && curF?.who === 'Friend' && curO?.who === 'other', { curF, curO });
+  wsF.close(); wsS.close();
+  await call(fr.token, '/blob/d/fdoc?size=10&base=0', { method: 'PUT', body: '{"id":"fdoc","pages":[]}' });
+  await call(fr.token, '/share/fdoc', { method: 'POST', body: JSON.stringify({ allowedEmails: 'pal@test.local' }) });
+  await call(fr.token, '/share/fdoc', { method: 'DELETE' });
+  ok('a friend is offered the people they shared with themselves, also after that sharing ended', (await js(await call(fr.token, '/me'))).friends.join() === 'pal@test.local');
+  await call(own.token, '/share/doc1/permission', { method: 'PUT', body: JSON.stringify({ canWrite: false, allowedEmails: 'friend@test.local' }) });
+  const no = await (await open(st.token)).text();
+  ok('someone without access is not told who has it', !no.includes('friend@test.local'), no);
   ok('taking one person off leaves the other', (await open(st.token)).status === 403 && (await open(fr.token)).status === 200);
   ok('e-mail addresses cannot be read from outside', (await call('22222.fake', '/internal/email')).status === 404);
   ok('the share list cannot be written from outside', (await call('22222.fake', '/registry/add', { method: 'POST', body: '{"shareId":"x","targetEmail":"y"}' })).status === 404);
@@ -891,6 +911,20 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     await c.ev(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'y',ctrlKey:true,bubbles:true,cancelable:true}))`);
     const afterRedo = await items(v => v.length === nU);
     ok('Ctrl+Z undoes and Ctrl+Y redoes', afterUndo.length < nU && afterRedo.length === nU, { nU, undo: afterUndo.length, redo: afterRedo.length });
+    // Up / Down scroll the notebook (owner, 2026-12-31)
+    const arrow = async (key, on = 'window') => {
+      const top = `document.querySelector('.vp .pv,.vp .page')?.getBoundingClientRect().top`;
+      const t0 = await c.ev(`return ${top}`);
+      await c.ev(`${on}.dispatchEvent(new KeyboardEvent('keydown',{key:'${key}',bubbles:true,cancelable:true}))`);
+      await sleep(700);
+      return Math.round(await c.ev(`return ${top}`) - t0);
+    };
+    await arrow('ArrowUp'); await arrow('ArrowUp');
+    const ar = { down: await arrow('ArrowDown'), up: await arrow('ArrowUp') };
+    await c.ev(`const i=document.createElement('input');i.id='arrT';document.body.append(i);i.focus()`);
+    ar.typing = await arrow('ArrowDown', `document.getElementById('arrT')`);
+    await c.ev(`document.getElementById('arrT').remove()`);
+    ok('the Up and Down keys scroll the notebook, and not while typing', ar.down < -40 && ar.up > 40 && ar.typing === 0, ar);
     // zoom buttons, bottom right (owner, 2026-12-17)
     const zb = await c.ev(`const z=document.querySelector('.zbtns');if(!z)return null;const pct=()=>parseInt(z.querySelector('.zb-pct').textContent);
       const r=z.getBoundingClientRect(),v=document.querySelector('.vp').getBoundingClientRect();
@@ -2784,6 +2818,47 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ownLink.sent = (await pgOnCf()).includes('own1');
     ok('opening your own live link opens your own notebook, and it still syncs', ownLink.hash === `#/d/${one}` && !ownLink.marked && ownLink.sent, ownLink);
     await on('a', `location.hash='#/'`);
+    // vB55 (owner, 2026-12-31: "a friend shared their journal to me, and my own journal is now deleted"): every journal
+    // has the id 'journal'. b is the friend's device, with a journal of its own.
+    const jPage = (id, day, ink) => `{id:'${id}',docId:'journal',w:595,h:842,template:'ruled',paper:'white',pdf:null,bg:null,day:'${day}',items:[{id:'${ink}',t:'tx',x:1,y:1,w:9,h:9,s:'x',z:1,m:t}],dels:{},modified:t}`;
+    const mkJournal = (f, pgs) => on(f, `${E.D}const t=Date.now();const ps=[${pgs.map(p => jPage(...p)).join()}];await D.db.putMany('pages',ps);await D.db.put('docs',{...D.newJournal(t),pages:ps.map(p=>p.id)});return 1`);
+    const jInk = f => on(f, `${E.D}const d=await D.db.get('docs','journal');return (d.liveShare?'FRIEND:':'')+(await D.loadPages(d)).flatMap(p=>p.items.map(i=>i.id)).join()`);
+    await on('b', `location.hash='#/'`);
+    await until(() => on('b', `return !document.querySelector('.vp')`).catch(() => false), 6000);
+    await mkJournal('a', [['ownj1', '2026-12-01', 'oj1'], ['ownj2', '2026-12-03', 'oj2']]);
+    await mkJournal('b', [['frij1', '2026-12-01', 'fj1'], ['frij2', '2026-12-02', 'fj2']]);
+    await on('a', `${S_}await S.syncNow(false)`); await on('b', `${S_}await S.syncNow(false)`); await settle();
+    const jsh = await js(await call(s1.token, '/share/journal', { method: 'POST', body: JSON.stringify({ canWrite: true, allowedEmails: 'friend@test.local' }) }));
+    await call(s1.token, '/share/journal/permission', { method: 'PUT', body: JSON.stringify({ canWrite: true, allowedEmails: 'friend@test.local' }) });
+    await on('b', `location.hash='#/live/${jsh.shareId}'`);
+    await until(() => on('b', `return !!document.querySelector('.vp') && /up to date/i.test(document.querySelector('.live-pill')?.textContent||'')`).catch(() => false), 12000);
+    const jid = 'journal_' + jsh.shareId;
+    const jo = { mine: await jInk('b'), theirs: await on('b', `${E.D}return (await D.db.byDoc('${jid}')).filter(p=>!p.deleted).flatMap(p=>p.items.map(i=>i.id)).sort().join()`), open: await on('b', `return !!document.querySelector('.vp')`) };
+    ok("opening a friend's journal leaves your own journal as it was", jo.open && jo.mine === 'fj1,fj2' && jo.theirs === 'oj1,oj2', jo);
+    await on('b', `location.hash='#/'`);
+    await until(() => on('b', `return !document.querySelector('.vp')`).catch(() => false), 6000);
+    await on('b', `${E.D}${S_}const p=await D.db.get('pages','ownj1');const t=Date.now();p.items=[...p.items,{id:'fw1',t:'tx',x:5,y:5,w:9,h:9,s:'y',z:2,m:t}];p.modified=t;await D.db.put('pages',p);await S.syncNow(false)`);
+    await until(async () => { await on('a', `${S_}await S.syncNow(false)`); return /fw1/.test(await jInk('a')); }, 12000).catch(() => {});
+    ok("writing in a friend's journal reaches the friend's journal", (await jInk('a')) === 'oj1,fw1,oj2' && (await jInk('b')) === 'fj1,fj2', { a: await jInk('a'), b: await jInk('b') });
+    // the damage older versions did, put back on this device: the friend's record over the own one, own pages marked
+    // deleted (frij2 also emptied, as "Remove from Shared" did), the friend's pages under 'journal'
+    const jr = await on('b', `${E.D}${S_}const sid='${jsh.shareId}',k='live_'+sid;
+      const seen=await D.db.getMeta(k);seen.docId='journal';delete seen.rid;await D.db.setMeta(k,seen);
+      const g=await D.db.get('docs','${jid}');await D.db.put('docs',{...g,id:'journal',liveShare:sid},true);await D.db.put('docs',{id:'${jid}',deleted:true,pages:[],modified:1},true);
+      for(const p of await D.db.byDoc('${jid}'))await D.db.put('pages',{...p,docId:'journal'},true);
+      for(const id of ['frij1','frij2']){const p=await D.db.get('pages',id);await D.db.put('pages',{...p,deleted:true,...(id==='frij2'?{items:[]}:{})},true);}
+      await D.db.put('pages',{id:'erased1',docId:'journal',w:1,h:1,items:[],dels:{},deleted:true,modified:5},true);
+      Object.assign(await S._journalSeen(sid),seen);await S.healJournal();await S.syncNow(false);return 1`);
+    await until(async () => (await jInk('b')) === 'fj1,fj2', 12000).catch(() => {});
+    const jh = { ran: jr, mine: await jInk('b'), theirs: await on('b', `${E.D}return (await D.db.byDoc('${jid}')).filter(p=>!p.deleted).flatMap(p=>p.items.map(i=>i.id)).sort().join()`), erased: await on('b', `${E.D}return !!(await D.db.get('pages','erased1')).deleted`) };
+    ok('a journal overwritten by an older version comes back, emptied pages too; the pages of the friend move out', jh.mine === 'fj1,fj2' && jh.theirs === 'fw1,oj1,oj2' && jh.erased, jh);
+    // the overwritten record, sent by a device on an older version, arrives through sync
+    await on('b', `${E.D}${S_}const d=await D.db.get('docs','journal');await D.db.put('docs',{...d,liveShare:'${jsh.shareId}',modified:Date.now()},true);await S.healJournal();await S.syncNow(false);return 1`);
+    ok('...and again if another device sends the overwritten record', (await jInk('b')) === 'fj1,fj2', await jInk('b'));
+    // a journal sent as a file
+    const jf = await on('b', `${E.D}${S_}const t=Date.now();const ids=await S.importBackup(new File([JSON.stringify({app:'inkleaf',version:1,kind:'notebook',docs:[{...D.newJournal(t),pages:['filej1']}],pages:[${jPage('filej1', '2026-12-05', 'ff1')}],assets:[]})],'j.inkleaf'));
+      return JSON.stringify({ids,n:(await D.loadPages(await D.db.get('docs',ids[0]))).length})`).then(JSON.parse);
+    ok('a journal received as a file becomes a notebook of its own', jf.ids[0] !== 'journal' && jf.n === 1 && (await jInk('b')) === 'fj1,fj2', { ...jf, mine: await jInk('b') });
     // Moving a shared notebook to the Recycle bin stops sharing it automatically (friend's Shared tab drops it too).
     await on('a', `const D=await import('/js/db.js');const d=await D.db.get('docs','${one}');if(d){d.trashed=Date.now();await D.db.put('docs',d);}`);
     await until(async () => !(await call(s1.token, '/share/' + one).then(r => r.json()).catch(() => ({ shared: true }))).shared, 10000);

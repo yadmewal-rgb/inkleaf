@@ -1,5 +1,17 @@
 # Handoff
 
+**Newest, 2026-12-31, by Claude Code. State: vB55 built LOCALLY, not published** (waiting for the owner's yes).
+- **Owner's words:** "a friend shared their journal to me, and my own journal is now deleted. Automatically ... solve this and also don't show B's email address to C ... to me, I can see all"; "can you recover that file also?"
+- **Cause (journal):** everybody's journal has the fixed id `journal`. `fetchLiveDoc` wrote the friend's record over the person's own and marked the own pages deleted ("removed by the owner"); `applyRemote` then merged that record into the account, so other devices hid the journal as a friend's notebook. Names of notebooks or PDFs do not matter (their ids are random). A journal received as an .inkleaf file merged into the own one too.
+- **Fix:** a friend's notebook whose id is taken is kept under its own id (`seen.docId` here, `seen.rid` at the owner; translated for pages sent and live messages). `healJournal()` (at start, after pulls) puts an overwritten journal back.
+- **Owner's laptop, looked at read-only 2026-12-31:** 48 own journal pages there (28 with writing), only the notebook record carries the friend's link; snapshots of 13, 21 and 28 Dec hold the journal too.
+- **Cause (addresses):** `GET /me` sent every allowed address to everybody. Now only the owner gets all; others get people they shared with themselves (`sent_to`). Also removed: addresses in the "only shared with ..." message and in permission messages; friends see each other's cursor as "Friend"; e-mails to several people use Bcc. The person a notebook comes from is still shown ("Shared by").
+- **Also in vB55:** the Up and Down keys scroll the notebook (owner: "scroll with UP/down in a notebook"); side by side with a whole page on screen they turn pages. Only these keys; the other removed shortcuts stay removed.
+- **Tested in a hidden Chrome, part by part:** code+server 115/115, devices 84/84 (before the arrow keys were added), writing 187 of 188, library+opening 39 of 41. The 3 failures (menu while a photo is read; new version offered; Reload loads it) fail the same way on untouched vB54 there. **Still to do before the push:** `tests/check.cmd` in the owner's Chrome.
+- **Next:** publish on the owner's yes, then after-publish; then ask whether the journal is back on every device.
+
+---
+
 **Newest, 2026-12-24, by Claude Code. State: vB54 "Stabilisation" LIVE** (`e8c97bd`, FULL CHECK **415/415** in the owner's Chrome, after-publish **ALL GOOD**; pushed on the owner's "yes").
 - **Owner's words:** "inkleaf, add stroke stabilisation, tell me how will you do it" -> plan (build on the laptop, show pictures, do not publish yet) -> "ok".
 - **Done:** a slider 0-100 for the pen and one for the highlighter (`prefs.pen.stab`, `prefs.hl.stab`; 0 = off = as before, the default). On the tool bar ("Stabilisation: off", off-screen to the right at iPad width) and, for the pen, in the menu of a second tap on the pen. editor.js `steady` / `steadyStep` / `steadyRest` / `finishAt`: the line follows the pen with a delay, longer when slow; `a.raw` keeps the hand's own path for straighten, shapes, scribble-to-erase and PDF text marks. Not used along the ruler.

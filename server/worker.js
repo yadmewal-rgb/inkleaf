@@ -397,6 +397,16 @@ export class User extends DurableObject {
     if (this._kvCache) this._kvCache.delete(k);
     this.sql.exec('DELETE FROM kv WHERE k = ?', k);
   }
+  // The people this person has shared with, newest first (add: a comma-separated list just used).
+  sentTo(add = '') {
+    const split = s => String(s || '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
+    let kept = [];
+    try { const o = JSON.parse(this.kvGet('sent_to') || '[]'); if (Array.isArray(o)) kept = o; } catch { /* none */ }
+    if (!add) return [...new Set([...kept, ...this.sql.exec('SELECT allowedEmails FROM shares').toArray().flatMap(r => split(r.allowedEmails))])];
+    const next = [...new Set([...split(add), ...kept])].slice(0, 50);
+    if (JSON.stringify(next) !== JSON.stringify(kept)) this.kvSet('sent_to', JSON.stringify(next));
+    return next;
+  }
   seq() { return Number(this.kvGet('seq') || 0); }
   nextSeq() { const s = this.seq() + 1; this.kvSet('seq', s); return s; }
 
@@ -826,7 +836,7 @@ export class User extends DurableObject {
           return json({ error: 'signin-required', message: 'Could not verify your sign-in. Please sign in again.' }, 401);
         }
         if (guestEmail !== ownerEmail && !allowed.includes(guestEmail)) {
-          return json({ error: 'forbidden', message: `Signed in as ${guestEmail}, but this notebook is only shared with ${sh.allowedEmails}.` }, 403);
+          return json({ error: 'forbidden', message: `You are signed in as ${guestEmail}. This notebook is not shared with that account.` }, 403);
         }
       }
 
@@ -1004,6 +1014,7 @@ export class User extends DurableObject {
       let sh = this.sql.exec('SELECT secret, canWrite, allowedEmails, folderId, folderName FROM shares WHERE docId = ?', docId).toArray()[0];
       const secret = sh ? sh.secret : randomKey().slice(0, 16);
       const emails = String(allowedEmails || '').trim().toLowerCase();
+      if (emails) this.sentTo(emails);
       const effFolderId = folderId || (sh ? sh.folderId : '') || '';
       const effFolderName = folderName || (sh ? sh.folderName : '') || '';
       if (!sh) {
@@ -1094,12 +1105,13 @@ export class User extends DurableObject {
       let sh = this.sql.exec('SELECT secret, allowedEmails, folderId, folderName FROM shares WHERE docId = ?', docId).toArray()[0];
       const effFolderId = folderId || (sh ? sh.folderId : '') || '';
       const effFolderName = folderName || (sh ? sh.folderName : '') || '';
+      if (allowedEmails) this.sentTo(allowedEmails);
       if (allowedEmails !== undefined) {
         this.sql.exec('UPDATE shares SET canWrite = ?, allowedEmails = ?, folderId = ?, folderName = ? WHERE docId = ?', canWrite ? 1 : 0, String(allowedEmails || '').trim().toLowerCase(), effFolderId, effFolderName, docId);
       } else {
         this.sql.exec('UPDATE shares SET canWrite = ?, folderId = ?, folderName = ? WHERE docId = ?', canWrite ? 1 : 0, effFolderId, effFolderName, docId);
       }
-      this.broadcastLive(docId, { live: true, type: 'perm', docId, canWrite: !!canWrite, allowedEmails });
+      this.broadcastLive(docId, { live: true, type: 'perm', docId, canWrite: !!canWrite }); // no addresses: every friend gets this (vB55)
       // A friend taken off the list loses the live connection now, not when they reload (they could still see and send strokes).
       const stillAllowed = allowedEmails === undefined ? null : String(allowedEmails || '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
       const ownerEmail = String(this.kvGet('email') || '').toLowerCase();
@@ -1564,9 +1576,10 @@ Return ONLY the valid JSON array without commentary or code fences.`;
     if (p[0] === 'me' && req.method === 'GET') {
       const n = this.sql.exec('SELECT COUNT(*) AS c FROM sessions').toArray()[0].c;
       const myEmail = String(this.kvGet('email') || '').toLowerCase();
-      const allowedList = await allAllowedEmails(this.env);
-      const friends = allowedList.filter(e => e !== myEmail);
       const isOwner = !!ownerEmailOf(this.env) && myEmail === ownerEmailOf(this.env);
+      // vB55 (owner: "don't show B's email address to C"): everyone was sent every allowed address. Only the owner is now;
+      // others get the people they shared with themselves, like Gmail suggests addresses already written to.
+      const friends = (isOwner ? await allAllowedEmails(this.env) : this.sentTo()).filter(e => e !== myEmail);
       const u = this.trackUsage(false, 0, false);
       await this.syncGlobalUsage(true);
       let usageSummary = null;
@@ -1628,6 +1641,10 @@ Return ONLY the valid JSON array without commentary or code fences.`;
     const raw = typeof msg === 'string' ? msg : JSON.stringify(msg);
     let guestRaw = raw; // vB30: "Only me" voice notes are not streamed to friends
     const add = msg && msg.delta && msg.delta.add;
+    if (msg && msg.byGuest) { // vB55: friends do not see each other's name (it comes from the address); the owner does
+      const { byGuest, ...rest } = msg;
+      guestRaw = JSON.stringify({ ...rest, who: 'Friend' });
+    }
     if (Array.isArray(add) && add.some(onlyMe)) guestRaw = JSON.stringify({ ...msg, delta: { ...msg.delta, add: add.filter(it => !onlyMe(it)) } });
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === excludeWs) continue;
@@ -1662,7 +1679,7 @@ Return ONLY the valid JSON array without commentary or code fences.`;
           live: true, type: 'cursor', docId: m.docId, pageId: m.pageId,
           x: Number(m.x), y: Number(m.y),
           cid: String(m.cid || 'peer').slice(0, 32),
-          who: rawWho.slice(0, 24)
+          who: rawWho.slice(0, 24), ...(a.guest ? { byGuest: 1 } : {})
         }, ws);
         return;
       }

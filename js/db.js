@@ -334,11 +334,12 @@ export function newDayPage(doc, key) {
 }
 
 // Makes sure the journal and the page for that day exist. Returns the page's position in the notebook.
+export const newJournal = (t = Date.now()) => ({ id: 'journal', journal: true, title: 'Journal', folderId: null, cover: '#d98324', pages: [], template: 'ruled', paper: 'white', w: 595, h: 842, thumb: null, created: t, modified: t });
 export async function journalPage(key = dayKey()) {
   let d = await db.get('docs', 'journal');
   const t = Date.now();
   if (!d || d.deleted) {
-    d = { id: 'journal', journal: true, title: 'Journal', folderId: null, cover: '#d98324', pages: [], template: 'ruled', paper: 'white', w: 595, h: 842, thumb: null, created: t, modified: t };
+    d = newJournal(t);
     await db.put('docs', d);
   } else if (d.trashed) {
     d = { ...d, modified: t };

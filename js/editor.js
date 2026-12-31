@@ -7959,6 +7959,16 @@ export async function mountEditor(root, docId, opts = {}) {
       if (k === 'y' || e.shiftKey) redo(); else undo();
       return;
     }
+    // Up / Down scroll the notebook (owner, 2026-12-31); held down they keep going. The other shortcuts stay removed.
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if (e.defaultPrevented || (e.target.closest && e.target.closest('select'))) return;
+      e.preventDefault();
+      const down = e.key === 'ArrowDown' ? 1 : -1, cur = currentPv();
+      if (hz && cur && cur.page.h * scale <= vpRect.height + 2) { if (!e.repeat) goPage(down); return; } // side by side, whole page on screen: turn pages
+      if (fling || inertiaRaf) stopInertia();
+      glideBy(0, -down * (e.repeat ? 45 : 90));
+      return;
+    }
     if (e.key !== 'Escape') return;
     if (tsel) { e.preventDefault(); clearTextSel(); }
     else if (sel) clearSel();
