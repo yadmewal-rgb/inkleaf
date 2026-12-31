@@ -1205,7 +1205,10 @@ if (!process.argv.includes('--quick') && (want('library') || want('writing') || 
     ok('holding on a pasted photo or PDF photo selects words in blue, copies them, and caches OCR for instant reuse', imRes.ocrCalls === 1 && imRes.firstClip === 'Photosynthesis converts light' && imRes.hasSecond && pdfImRes.pdfOcrCalls === 1 && pdfImRes.pdfPhotoHit, { imRes, pdfImRes });
     // 2026-12-17 (owner: "sometimes tap and hold does not work", every device): reading a photo took long (Gemini's top
     // model sometimes never answered) and the hold menu waited for it. Now the menu opens at once, the words come later.
-    await c.ev(noPops + `location.hash='#/d/${imDoc.imDoc}'`);
+    // closed first (2026-12-31): the hold sometimes landed on the notebook before, just as it was closing (failed about every second run)
+    await c.ev(noPops + `location.hash='#/'`);
+    await until(() => c.ev(`return !document.querySelector('.vp')`), 6000);
+    await c.ev(`location.hash='#/d/${imDoc.imDoc}'`);
     await until(() => c.ev(`return [...document.querySelectorAll('.world > *')].some(e=>e.getBoundingClientRect().width>50)`), 5000);
     const slowHold = await c.ev(`${E.D}const pg=(await D.db.byDoc('${imDoc.imDoc}'))[0];
       const pr=[...document.querySelectorAll('.world > *')].map(e=>e.getBoundingClientRect()).filter(r=>r.width>50)[0],k=pr.width/pg.w;
